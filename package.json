@@ -9,6 +9,8 @@
   "scripts": {
     "dev:efp": "node script/efp/dev.mjs client",
     "dev:server": "node script/efp/dev.mjs server",
+    "dev:workflow": "node script/efp/dev.mjs workflow",
+    "build:workflow": "node script/efp/dev.mjs workflow-build",
     "test:efp": "node script/efp/dev.mjs test",
     "dev": "bun run --cwd packages/cli src/index.ts",
     "dev:live": "sh -c 'OPENCODE_TUI_CHANNEL=dev OPENCODE_PASSWORD=\"$(opencode service get password)\" exec bun run dev \"$@\" --server \"$(opencode service status)\"' --",

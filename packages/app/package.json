@@ -19,6 +19,8 @@
     "start": "vite",
     "dev": "vite",
     "build": "vite build",
+    "dev:workflow": "vite efp-workflow --config efp-workflow/vite.config.ts",
+    "build:workflow": "vite build efp-workflow --config efp-workflow/vite.config.ts",
     "serve": "vite preview",
     "test": "bun run test:unit && bun run test:browser",
     "test:unit": "bun test --conditions=browser --only-failures --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./src",

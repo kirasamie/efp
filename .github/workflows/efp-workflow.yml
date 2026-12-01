@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [develop, main]
   push:
-    branches: [develop, feature/workflow_ci]
+    branches: [develop, 'feature/workflow_*']
 permissions:
   contents: read
 jobs:
@@ -14,10 +14,15 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
       - run: npm install --prefix "$RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
       - run: echo "$RUNNER_TEMP/efp-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - run: bun run test:efp
+      - if: ${{ hashFiles('packages/app/efp-workflow/index.html') != '' }}
+        run: bun run build:workflow
       - name: Verify workflow service for checked-out revision
         env:
           EFP_REVISION: ${{ github.sha }}

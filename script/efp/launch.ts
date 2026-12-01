@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, statSync } from "node:fs"
 import { resolve } from "node:path"
 
+/** Builds the optional provider configuration and rejects incomplete credentials. */
 export function providerConfig(env: NodeJS.ProcessEnv) {
   const { AI_API_PROVIDER: provider, AI_API_KEY: key, AI_MODEL_ID: model } = env
   if (!provider && !model && !key) return undefined
@@ -22,10 +23,10 @@ export function providerConfig(env: NodeJS.ProcessEnv) {
 
 if (import.meta.main) {
   const repo = resolve(import.meta.dir, "../..")
-  const root = resolve(repo, "..")
+  const root = process.env.EFP_WORKSPACE_ROOT ?? repo
   const local = resolve(root, ".local")
   const args = Bun.argv.slice(2)
-  const preview = resolve(root, "preview")
+  const preview = resolve(root === repo ? local : root, "preview")
   if (!args.length) mkdirSync(preview, { recursive: true })
   if (args.length > 1) throw new Error("Pass a single workspace directory.")
   const dir = args.length ? resolve(args[0]) : preview

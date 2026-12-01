@@ -11,6 +11,8 @@ playground
 tmp
 dist
 dist-node
+/.local/
+/.tools/
 ts-dist
 .turbo
 .typecheck-profiles

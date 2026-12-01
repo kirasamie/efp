@@ -18,3 +18,4 @@ if (process.versions.bun !== expectedBunVersion) {
 }
 '
 bun run check
+bun run test:efp

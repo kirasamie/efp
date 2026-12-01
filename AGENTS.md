@@ -7,6 +7,18 @@ Use main for releases and develop for integration. Start feature/<short_descript
 
 After deployment of develop, the testing agent runs regression tests against the deployed revision, records results and evidence, and returns a verdict. Missing evidence, stale SHA, unavailable checks or regression block promotion to main. A passing report makes a release eligible for maintainer review. Push, merge and deploy require the authorization for the operation and environment.
 
+For `/push <next_name>`, load `.agents/skills/push/SKILL.md`. The argument names the successor of the feature being published.
+
+## EFP architecture and Effect
+
+- Before generating or changing EFP code, read the project skill `.agents/skills/efp-effect-development/SKILL.md`, the repository Effect skill and the guidance shipped with the pinned Effect package. Check the exact APIs against the official docs and source for that version.
+- Use the two architecture references identified in the project skill during implementation and review. The frontend reference defines the separation of views, Effect programs and API layers. The backend reference defines typed services and composition. Use local source for pattern inspection and record the files and the pattern applied in the task or review notes.
+- Keep EFP in the existing monorepo. Separate UI, state transitions, schemas, service contracts and implementations where they have different reasons to change. Compose layers at the entry point. Keep DTO decoding at the data boundary and business rules out of rendering and transport handlers.
+- Use the shared OpenCode ThemeProvider, semantic theme tokens and UI controls where they fit EFP web features. Verify system, light and dark color schemes for rendering changes.
+- Add concise TSDoc to new or changed schemas, exported functions, service methods and internal functions with non-obvious behavior. State the contract or invariant in one sentence when possible. Include failure, side effects or sequencing when they matter to callers. Verify comments during review.
+- Declare package commands in the owning workspace and invoke tools by their CLI names through the package runner. Keep EFP root scripts as entry points.
+- Keep reference code and corporate data local. Translate architecture patterns to the current EFP stack and verify changes independently when the approved project profile calls for it.
+
 ## Live TUI Testing
 
 - Run `bun run dev:live` from a development worktree to test its TUI against the currently elected `opencode` background server and live sessions.

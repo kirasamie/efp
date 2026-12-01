@@ -26,6 +26,8 @@
   },
   "include": [
     "src",
+    "efp-workflow/**/*.ts",
+    "efp-workflow/**/*.tsx",
     "component-tests",
     "playwright.components.config.ts",
     "../stories/playwright/*.ts",
