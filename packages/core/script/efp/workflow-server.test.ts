@@ -3,7 +3,7 @@ import { startWorkflowServer } from "./workflow-server"
 test("serves health and evaluates regression over loopback", async () => {
   const server = startWorkflowServer(0)
   try {
-    expect((await (await fetch(new URL("/health", server.url))).json()).status).toBe("ok")
+    expect(await (await fetch(new URL("/health", server.url))).json()).toMatchObject({ status: "ok" })
     const url = new URL("/regression/evaluate", server.url)
     const revision = "b".repeat(40)
     const report = { revision, checks: ["api", "client", "recovery"].map(name => ({ name, status: "passed", evidence: "fixture" })) }

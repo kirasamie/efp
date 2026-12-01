@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 import { evaluateRegression } from "./regression"
 
 export function startWorkflowServer(port = 4318) {
@@ -11,7 +12,7 @@ export function startWorkflowServer(port = 4318) {
       if (path !== "/regression/evaluate") return new Response(null, { status: 404 })
       if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } })
       try {
-        const { revision, report } = await req.json()
+        const { revision, report } = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))(await req.json())
         const verdict = evaluateRegression(revision, report, ["api", "client", "recovery"])
         return Response.json({ verdict })
       } catch {
