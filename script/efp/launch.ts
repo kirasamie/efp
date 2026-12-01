@@ -1,0 +1,43 @@
+import { existsSync, mkdirSync, statSync } from "node:fs"
+import { resolve } from "node:path"
+
+export function providerConfig(env: NodeJS.ProcessEnv) {
+  const { AI_API_PROVIDER: provider, AI_API_KEY: key, AI_MODEL_ID: model } = env
+  if (!provider && !model && !key) return undefined
+  if (provider !== "polza" || !key?.trim() || !model?.trim()) {
+    throw new Error("Configure AI_API_PROVIDER=polza, AI_MODEL_ID and AI_API_KEY together.")
+  }
+  return {
+    model: "efp/selected",
+    providers: {
+      efp: {
+        env: ["AI_API_KEY"],
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://polza.ai/api/v1" },
+        models: { selected: { modelID: model.trim() } },
+      },
+    },
+  }
+}
+
+if (import.meta.main) {
+  const repo = resolve(import.meta.dir, "../..")
+  const root = resolve(repo, "..")
+  const local = resolve(root, ".local")
+  const args = Bun.argv.slice(2)
+  const preview = resolve(root, "preview")
+  if (!args.length) mkdirSync(preview, { recursive: true })
+  if (args.length > 1) throw new Error("Pass a single workspace directory.")
+  const dir = args.length ? resolve(args[0]) : preview
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("Workspace directory does not exist.")
+  const config = providerConfig(process.env)
+  const env = { ...process.env }
+  for (const name of ["DATA", "CONFIG", "STATE", "CACHE"]) {
+    env[`XDG_${name}_HOME`] = resolve(local, name.toLowerCase())
+  }
+  if (config) env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
+  const child = Bun.spawn([process.execPath, "run", "dev", "--standalone", dir], {
+    cwd: repo, env, stdin: "inherit", stdout: "inherit", stderr: "inherit",
+  })
+  process.exitCode = await child.exited
+}

@@ -1,7 +1,11 @@
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`. Do not edit generated client files directly.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
-- The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
+## EFP Gitflow
+
+Use main for releases and develop for integration. Start feature/<short_description> from develop, using lowercase snake_case (example: feature/init_project). Feature PRs target develop. upstream/dev is the vendor baseline.
+
+After deployment of develop, the testing agent runs regression tests against the deployed revision, records results and evidence, and returns a verdict. Missing evidence, stale SHA, unavailable checks or regression block promotion to main. A passing report makes a release eligible for maintainer review. Push, merge and deploy require the authorization for the operation and environment.
 
 ## Live TUI Testing
 
