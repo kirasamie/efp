@@ -1,13 +1,25 @@
 import { SqliteClient } from "@effect/sql-sqlite-bun"
-import { WorkflowRun, type StartWorkflow } from "@opencode/schema/efp-workflow"
+import {
+  WorkflowRun,
+  type StartWorkflow,
+  type WorkflowRunCommand,
+  type WorkflowRunCommandResult,
+  type WorkflowRunEvent,
+} from "@opencode/schema/efp-workflow"
 import { Context, Data, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { mkdir, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { restrictToOwner } from "../../../src/database/file-access"
+import { createRunEventStore } from "./run-events-store"
 
 /** A storage failure mapped to a generic response without exposing local database details. */
 export class RunStoreError extends Data.TaggedError("EFP/RunStoreError") {}
+
+/** An operator command was stale, invalid, conflicting, or outside this repository. */
+export class RunCommandError extends Data.TaggedError("EFP/RunCommandError")<{
+  readonly code: "run-not-found" | "sequence-changed" | "invalid-transition" | "request-conflict"
+}> {}
 
 /** Filters accepted runs by normalized text and a descending SQLite sequence. */
 export interface RunPageFilter {
@@ -41,6 +53,19 @@ export class RunStore extends Context.Service<
     readonly list: (repoId: string, filter: RunPageFilter) => Effect.Effect<readonly StoredRun[], RunStoreError>
     /** Reads one run within the configured worktree. */
     readonly get: (repoId: string, runId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
+    /** Loads the next window of authorized journal entries. */
+    readonly events: (
+      repoId: string,
+      runId: string,
+      after: number,
+      limit: number,
+    ) => Effect.Effect<readonly WorkflowRunEvent[], RunStoreError>
+    /** Commits a matching status and event together, keeping the original receipt on retry. */
+    readonly command: (
+      repoId: string,
+      runId: string,
+      command: WorkflowRunCommand,
+    ) => Effect.Effect<WorkflowRunCommandResult, RunStoreError | RunCommandError>
   }
 >()("EFP/RunStore") {}
 
@@ -74,6 +99,8 @@ const storeLayer = Layer.effect(
     yield* sql`
       CREATE INDEX IF NOT EXISTS efp_runs_v1_repo_seq ON efp_runs_v1 (repo_id, seq DESC)
     `.pipe(Effect.mapError(storeError))
+    const journal = createRunEventStore(sql)
+    yield* journal.initialize.pipe(Effect.mapError(storeError))
 
     const projection = sql`
       seq AS sequence, repo_id AS repoId, run_id AS runId, branch,
@@ -102,6 +129,7 @@ const storeLayer = Layer.effect(
           `
             const row = yield* byRequest(run.repoId, command.requestId)
             if (!row) return yield* storeError()
+            yield* journal.initial(row)
 
             return row
           }),
@@ -125,7 +153,56 @@ const storeLayer = Layer.effect(
         Effect.mapError(storeError),
       )
 
-    return RunStore.of({ byRequest, admit, list, get })
+    const command = Effect.fn("EFP.RunStore.command")(function* (
+      repoId: string,
+      runId: string,
+      input: WorkflowRunCommand,
+    ) {
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const row = yield* get(repoId, runId)
+            if (!row) return yield* new RunCommandError({ code: "run-not-found" })
+
+            const eventType = input.command === "stop" ? "run.stopped" : "run.resumed"
+            const status = input.command === "stop" ? "stopped" : "accepted"
+            const run = { ...toWorkflowRun(row), status } satisfies WorkflowRun
+            const recorded = yield* journal.byCommand(runId, input.requestId)
+            if (recorded) {
+              if (recorded.type !== eventType || recorded.sequence !== input.expectedSequence + 1) {
+                return yield* new RunCommandError({ code: "request-conflict" })
+              }
+              return { run, event: recorded }
+            }
+
+            const latest = yield* journal.latest(runId)
+            if (latest !== input.expectedSequence) return yield* new RunCommandError({ code: "sequence-changed" })
+            if (row.status === status) return yield* new RunCommandError({ code: "invalid-transition" })
+
+            const event = {
+              runId,
+              sequence: latest + 1,
+              type: eventType,
+              revision: row.baseRevision,
+              occurredAt: Date.now(),
+            } satisfies WorkflowRunEvent
+            yield* journal.append(event, input.requestId)
+            yield* sql`UPDATE efp_runs_v1 SET status = ${status} WHERE repo_id = ${repoId} AND run_id = ${runId}`
+            return { run, event }
+          }),
+        )
+        .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
+    })
+
+    return RunStore.of({
+      byRequest,
+      admit,
+      list,
+      get,
+      events: (repoId, runId, after, limit) =>
+        journal.list(repoId, runId, after, limit).pipe(Effect.mapError(storeError)),
+      command,
+    })
   }),
 )
 

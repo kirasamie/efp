@@ -3,13 +3,16 @@ import type {
   WorkflowFailure,
   WorkflowRepository,
   WorkflowRun,
+  WorkflowRunCommand,
+  WorkflowRunCommandResult,
+  WorkflowRunEventPage,
   WorkflowRunPage,
 } from "@opencode/schema/efp-workflow"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { randomUUID } from "node:crypto"
 import { GitWorkspace, type GitWorkspaceError } from "./git-workspace"
 import { cursorScope, nextRunCursor, readRunCursor } from "./history-cursor"
-import { RunStore, normalizeRunSearch, toWorkflowRun, type RunStoreError } from "./run-store"
+import { RunStore, normalizeRunSearch, toWorkflowRun, type RunCommandError, type RunStoreError } from "./run-store"
 
 /** Reports a run command conflict or invalid history lookup. */
 export class WorkflowRunError extends Schema.TaggedError<WorkflowRunError>()("WorkflowRunError", {
@@ -23,7 +26,7 @@ export class WorkflowRunError extends Schema.TaggedError<WorkflowRunError>()("Wo
   currentRevision: Schema.optionalKey(Schema.String),
 }) {}
 
-type RunError = GitWorkspaceError | WorkflowRunError | RunStoreError
+type RunError = GitWorkspaceError | WorkflowRunError | RunStoreError | RunCommandError
 
 /** Search parameters decoded and bounded by the local HTTP boundary. */
 export interface RunHistoryInput {
@@ -44,6 +47,10 @@ export class RunService extends Context.Service<
     readonly history: (input: RunHistoryInput) => Effect.Effect<WorkflowRunPage, RunError>
     /** Opens the requested run only if it belongs to the configured worktree. */
     readonly get: (runId: string) => Effect.Effect<WorkflowRun, RunError>
+    /** Reads the journal in ascending order for the selected run. */
+    readonly events: (runId: string, after: number, limit: number) => Effect.Effect<WorkflowRunEventPage, RunError>
+    /** Applies a local pause or continuation while preserving optimistic sequence checks. */
+    readonly command: (runId: string, input: WorkflowRunCommand) => Effect.Effect<WorkflowRunCommandResult, RunError>
   }
 >()("EFP/RunService") {}
 
@@ -71,7 +78,7 @@ export const runServiceLayer = Layer.effect(
         return Effect.fail(new WorkflowRunError({ code: "request-conflict" }))
       }
 
-      return Effect.succeed(run)
+      return Effect.succeed({ ...run, status: "accepted" as const })
     }
 
     const start = Effect.fn("EFP.RunService.start")(function* (input: StartWorkflow) {
@@ -127,6 +134,29 @@ export const runServiceLayer = Layer.effect(
       return toWorkflowRun(row)
     })
 
-    return RunService.of({ repository: git.read, start: (input) => admission.withPermit(start(input)), history, get })
+    const events = Effect.fn("EFP.RunService.events")(function* (runId: string, after: number, limit: number) {
+      const repoId = yield* git.identify()
+      const run = yield* store.get(repoId, runId)
+      if (!run) return yield* new WorkflowRunError({ code: "run-not-found" })
+      const rows = yield* store.events(repoId, runId, after, limit)
+      const items = rows.slice(0, limit)
+
+      return { items, nextAfter: rows.length > items.length ? items[items.length - 1].sequence : null }
+    })
+
+    const command = Effect.fn("EFP.RunService.command")(function* (runId: string, input: WorkflowRunCommand) {
+      const repoId = yield* git.identify()
+
+      return yield* store.command(repoId, runId, input)
+    })
+
+    return RunService.of({
+      repository: git.read,
+      start: (input) => admission.withPermit(start(input)),
+      history,
+      get,
+      events,
+      command,
+    })
   }),
 )

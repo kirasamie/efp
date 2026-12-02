@@ -51,6 +51,7 @@ const modes = {
     "./script/efp/workflow-server.test.ts",
     "./script/efp/workflow/git-start.test.ts",
     "./script/efp/workflow/run-history.test.ts",
+    "./script/efp/workflow/run-events.test.ts",
     ...args,
   ],
 }

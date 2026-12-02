@@ -2,9 +2,12 @@ import {
   WorkflowFailure,
   WorkflowRepository,
   WorkflowRun,
+  WorkflowRunCommandResult,
+  WorkflowRunEventPage,
   WorkflowRunId,
   WorkflowRunPage,
   type StartWorkflow,
+  type WorkflowRunCommand,
 } from "@opencode/schema/efp-workflow"
 import { Context, Data, Effect, Layer, Schema } from "effect"
 
@@ -22,6 +25,11 @@ export class GitStartClient extends Context.Service<
     readonly start: (input: StartWorkflow) => Effect.Effect<WorkflowRun, GitStartError>
     readonly list: (input: RunPageQuery) => Effect.Effect<WorkflowRunPage, GitStartError>
     readonly run: (runId: string) => Effect.Effect<WorkflowRun, GitStartError>
+    readonly events: (runId: string, input: EventPageQuery) => Effect.Effect<WorkflowRunEventPage, GitStartError>
+    readonly command: (
+      runId: string,
+      input: WorkflowRunCommand,
+    ) => Effect.Effect<WorkflowRunCommandResult, GitStartError>
   }
 >()("EFP/GitStartClient") {}
 
@@ -30,12 +38,20 @@ const decodeRun = Schema.decodeUnknownEffect(WorkflowRun)
 const decodeRunPage = Schema.decodeUnknownEffect(WorkflowRunPage)
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeFailure = Schema.decodeUnknownEffect(WorkflowFailure)
+const decodeEvents = Schema.decodeUnknownEffect(WorkflowRunEventPage)
+const decodeCommandResult = Schema.decodeUnknownEffect(WorkflowRunCommandResult)
 
 /** Search and cursor values for one history page. */
 export type RunPageQuery = {
   readonly limit: number
   readonly query: string
   readonly cursor?: string
+}
+
+/** Continuation position for an ascending page of persisted run events. */
+export type EventPageQuery = {
+  readonly limit: number
+  readonly after?: number
 }
 
 /** Validates the HTTP envelope and propagates interruption to the browser request. */
@@ -71,6 +87,19 @@ function request<A>(path: string, init: RequestInit, decode: (body: unknown) => 
   })
 }
 
+/** Checks a run identifier before addressing one of its HTTP endpoints. */
+function runRequest<A>(
+  runId: string,
+  suffix: string,
+  init: RequestInit,
+  decode: (body: unknown) => Effect.Effect<A, Schema.SchemaError>,
+) {
+  return decodeRunId(runId).pipe(
+    Effect.mapError(() => new GitStartError({ code: "run-not-found" })),
+    Effect.flatMap((id) => request(`/api/efp/runs/${encodeURIComponent(id)}${suffix}`, init, decode)),
+  )
+}
+
 /** Real same-origin transport supplied to the panel at its runtime boundary. */
 export const gitStartHttpLayer = Layer.succeed(
   GitStartClient,
@@ -85,10 +114,24 @@ export const gitStartHttpLayer = Layer.succeed(
       const headers = query ? { "X-EFP-Query": encodeURIComponent(query.toWellFormed()) } : undefined
       return request(`/api/efp/runs?${params}`, { method: "GET", headers }, decodeRunPage)
     },
-    run: (runId) =>
-      decodeRunId(runId).pipe(
-        Effect.mapError(() => new GitStartError({ code: "run-not-found" })),
-        Effect.flatMap((id) => request(`/api/efp/runs/${encodeURIComponent(id)}`, { method: "GET" }, decodeRun)),
+    run: (runId) => runRequest(runId, "", { method: "GET" }, decodeRun),
+    events: (runId, { limit, after }) => {
+      const params = new URLSearchParams({ limit: String(limit) })
+
+      if (after !== undefined) params.set("after", String(after))
+
+      return runRequest(runId, `/events?${params}`, { method: "GET" }, decodeEvents)
+    },
+    command: (runId, input) =>
+      runRequest(
+        runId,
+        "/commands",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        },
+        decodeCommandResult,
       ),
     start: (input) =>
       request(
@@ -129,4 +172,20 @@ export const readGitRun = Effect.fnUntraced(function* (runId: string) {
   const client = yield* GitStartClient
 
   return yield* client.run(runId)
+})
+
+/** Reads the current run status and one page of its persisted journal. */
+export const readGitJournal = Effect.fnUntraced(function* (runId: string, input: EventPageQuery) {
+  const client = yield* GitStartClient
+  const events = yield* client.events(runId, input)
+  const run = yield* client.run(runId)
+
+  return { run, events }
+})
+
+/** Applies an explicit control action to the run at an observed journal position. */
+export const sendGitRunCommand = Effect.fnUntraced(function* (runId: string, input: WorkflowRunCommand) {
+  const client = yield* GitStartClient
+
+  return yield* client.command(runId, input)
 })

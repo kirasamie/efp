@@ -1,3 +1,4 @@
+import type { WorkflowRun } from "@opencode/schema/efp-workflow"
 import type { Run, Scenario } from "../model/contract"
 
 export const scenarioLabels: Record<Scenario, string> = {
@@ -25,4 +26,9 @@ export function runStatus(run: Run) {
 /** Gives incomplete, paused, and terminal runs distinct labels. */
 export function runLabel(run: Run) {
   return phaseLabels[runStatus(run)]
+}
+
+/** Labels the server's admission state for a Git-pinned run. */
+export function workflowRunStatus(status: WorkflowRun["status"]) {
+  return status === "stopped" ? "Остановлен" : "Принят"
 }
