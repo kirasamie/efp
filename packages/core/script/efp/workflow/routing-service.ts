@@ -49,7 +49,7 @@ const loadProfile = Effect.fnUntraced(
     if (hasUniqueAssignments(profile)) return profile
   },
   Effect.scoped,
-  Effect.catch(() => Effect.succeed(undefined)),
+  Effect.orElseSucceed(() => undefined),
 )
 
 /** Pins the profile to the lifetime of the workflow runtime. */
