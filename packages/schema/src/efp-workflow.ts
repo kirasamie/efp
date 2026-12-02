@@ -25,13 +25,16 @@ export const StartWorkflow = Schema.Struct({
 
 export type StartWorkflow = typeof StartWorkflow.Type
 
+/** Local admission status exposed before a worker can run the workflow. */
+export const WorkflowRunStatus = Schema.Literals(["accepted", "stopped"])
+
 /** Accepted run details returned before agents or side effects begin. */
 export const WorkflowRun = Schema.Struct({
   ...WorkflowRepository.fields,
   runId: Identifier,
   task: Schema.String,
   createdAt: Schema.Number,
-  status: Schema.Literal("accepted"),
+  status: WorkflowRunStatus,
 })
 
 export type WorkflowRun = typeof WorkflowRun.Type
@@ -47,6 +50,42 @@ export type WorkflowRunPage = typeof WorkflowRunPage.Type
 /** Identifier used to retrieve a single accepted run. */
 export const WorkflowRunId = Identifier
 
+/** Positive position in the append-only journal of one run. */
+export const WorkflowEventSequence = Schema.Int.check(Schema.isGreaterThan(0))
+
+/** Evidence of admission or a confirmed local control action on the pinned revision. */
+export const WorkflowRunEvent = Schema.Struct({
+  runId: WorkflowRunId,
+  sequence: WorkflowEventSequence,
+  type: Schema.Literals(["run.accepted", "run.stopped", "run.resumed"]),
+  revision: GitRevision,
+  occurredAt: Schema.Int,
+})
+
+export type WorkflowRunEvent = typeof WorkflowRunEvent.Type
+
+/** An ascending journal page and the position from which the next page begins. */
+export const WorkflowRunEventPage = Schema.Struct({
+  items: Schema.Array(WorkflowRunEvent),
+  nextAfter: Schema.NullOr(WorkflowEventSequence),
+})
+
+export type WorkflowRunEventPage = typeof WorkflowRunEventPage.Type
+
+/** Local operator command bound to the displayed journal position and a retry key. */
+export const WorkflowRunCommand = Schema.Struct({
+  command: Schema.Literals(["stop", "resume"]),
+  requestId: Identifier,
+  expectedSequence: WorkflowEventSequence,
+})
+
+export type WorkflowRunCommand = typeof WorkflowRunCommand.Type
+
+/** Receipt of a committed change and the event that records it. */
+export const WorkflowRunCommandResult = Schema.Struct({ run: WorkflowRun, event: WorkflowRunEvent })
+
+export type WorkflowRunCommandResult = typeof WorkflowRunCommandResult.Type
+
 /** Safe failure codes exposed by the local workflow HTTP service. */
 const FailureCode = Schema.Literals([
   "invalid-input",
@@ -58,6 +97,8 @@ const FailureCode = Schema.Literals([
   "git-timeout",
   "git-failed",
   "revision-changed",
+  "sequence-changed",
+  "invalid-transition",
   "request-conflict",
   "service-unavailable",
 ])

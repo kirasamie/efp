@@ -14,6 +14,7 @@ import { Pipeline } from "./pipeline"
 import { historyHref, runHref, type View } from "./route"
 import { runLabel, scenarioLabels } from "./run-labels"
 import { RunCatalog } from "./run-catalog"
+import { RunEvents } from "./run-events"
 import { RunHistory } from "./run-history"
 import { RunList } from "./run-list"
 import { ThemeSwitch } from "./theme-switch"
@@ -38,6 +39,7 @@ export function WorkflowPage(props: {
   const state = controller.state
   const [scenario, setScenario] = createSignal<Scenario>(state.run.scenario)
   const current = () => state.run
+  const liveView = () => props.view === "runs" || props.view === "events"
   const requested = createMemo(() => state.runs.find((run) => run.runId === props.requestedRun))
   const selected = () => steps[state.selected]
   const status = (index: number) => stageStatus(current(), index)
@@ -53,7 +55,7 @@ export function WorkflowPage(props: {
 
   createEffect(
     on(
-      () => (props.view === "runs" ? undefined : props.requestedRun),
+      () => (liveView() ? undefined : props.requestedRun),
       (runId) => {
         if (runId !== undefined) controller.open(requested()?.runId ?? defaultRun.runId)
       },
@@ -89,7 +91,7 @@ export function WorkflowPage(props: {
               href={runHref(current().runId, "debug")}
               aria-current={props.view === "debug" ? "page" : undefined}
             >
-              Журнал событий
+              Демо-журнал
             </WorkflowLink>
             <WorkflowLink
               href={runHref(current().runId, "agents")}
@@ -99,7 +101,7 @@ export function WorkflowPage(props: {
             </WorkflowLink>
           </nav>
           <div class="topbar-controls">
-            <Show when={props.view !== "runs"}>
+            <Show when={!liveView()}>
               <span class="environment" title="События, токены и поставка сгенерированы для демонстрации">
                 <i></i> Демо-данные
               </span>
@@ -109,7 +111,7 @@ export function WorkflowPage(props: {
         </div>
       </header>
       <main id="workflow-content" class="workspace" tabindex="-1">
-        <Show when={props.view !== "runs" && props.requestedRun && !requested()}>
+        <Show when={!liveView() && props.requestedRun && !requested()}>
           <p class="error-notice" role="status">
             Запуск по ссылке отсутствует в этой вкладке. Открыт первый доступный запуск.
           </p>
@@ -148,7 +150,7 @@ export function WorkflowPage(props: {
           </section>
           <RunList runs={state.runs} selected={current().runId} playing={state.playing} view={props.view} />
         </Show>
-        <Show when={props.view !== "runs" && state.failed}>
+        <Show when={!liveView() && state.failed}>
           <p class="error-notice" role="alert">
             Команда не выполнена. Открой запуск снова или создай новый.
           </p>
@@ -233,10 +235,23 @@ export function WorkflowPage(props: {
         <Show when={props.view === "runs"}>
           <RunHistory requestedRun={props.requestedRun} />
         </Show>
+        <Show when={props.view === "events"}>
+          <Show
+            when={props.requestedRun}
+            keyed
+            fallback={
+              <p class="error-notice" role="alert">
+                Укажи ID запуска.
+              </p>
+            }
+          >
+            {(runId) => <RunEvents runId={runId} />}
+          </Show>
+        </Show>
         <Show when={props.view === "demo-runs"}>
           <RunCatalog runs={state.runs} selected={current().runId} />
         </Show>
-        <Show when={props.view !== "runs"}>
+        <Show when={!liveView()}>
           <p class="sr-only" aria-live="polite">
             {current().events.at(-1)?.message}
           </p>

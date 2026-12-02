@@ -1,6 +1,8 @@
-import { StartWorkflow, WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workflow"
+import { StartWorkflow, WorkflowRunId } from "@opencode/schema/efp-workflow"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { gitWorkspaceLayer } from "./git-workspace"
+import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
+import { runEventHttp } from "./run-event-http"
 import { RunService, runServiceLayer, startFailure } from "./run-service"
 import { runStoreLayer } from "./run-store"
 
@@ -14,21 +16,6 @@ const decodeHistory = Schema.decodeUnknownEffect(
 )
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const allowedHistoryParams = new Set(["limit", "cursor"])
-const localHeaders = { "cache-control": "no-store" }
-
-const failureStatus: Record<WorkflowFailure["code"], number> = {
-  "invalid-input": 400,
-  "invalid-origin": 403,
-  "repo-not-available": 404,
-  "run-not-found": 404,
-  "head-unborn": 409,
-  "git-unavailable": 503,
-  "git-timeout": 504,
-  "git-failed": 503,
-  "revision-changed": 409,
-  "request-conflict": 409,
-  "service-unavailable": 503,
-}
 
 /** Builds the local workflow HTTP routes over a single shared run service. */
 export function startWorkflowRoutes(options: {
@@ -41,22 +28,16 @@ export function startWorkflowRoutes(options: {
       Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), runStoreLayer(options.dbPath))),
     ),
   )
-  const json = (body: WorkflowFailure) =>
-    Response.json(body, { status: failureStatus[body.code], headers: localHeaders })
-
   /** Serves only authorized reads of local history and rejects unknown or duplicate query parameters. */
   function readHistory(request: Request, params: URLSearchParams, runId: string | undefined) {
-    const fetchSite = request.headers.get("sec-fetch-site")
-    if (request.headers.get("x-efp-client") !== "workflow" || (fetchSite !== null && fetchSite !== "same-origin")) {
-      return json({ code: "invalid-origin" })
-    }
+    if (!isWorkflowClient(request)) return failureResponse({ code: "invalid-origin" })
     if ([...params.keys()].some((key) => !allowedHistoryParams.has(key) || params.getAll(key).length !== 1)) {
-      return json({ code: "invalid-input" })
+      return failureResponse({ code: "invalid-input" })
     }
-    if (runId !== undefined && params.size !== 0) return json({ code: "invalid-input" })
+    if (runId !== undefined && params.size !== 0) return failureResponse({ code: "invalid-input" })
     const encodedQuery = request.headers.get("x-efp-query") ?? ""
     if (encodedQuery.length > 1920 || (runId !== undefined && encodedQuery !== "")) {
-      return json({ code: "invalid-input" })
+      return failureResponse({ code: "invalid-input" })
     }
 
     const program = Effect.gen(function* () {
@@ -81,7 +62,7 @@ export function startWorkflowRoutes(options: {
       return Response.json(page, { headers: localHeaders })
     })
 
-    return runtime.runPromise(program.pipe(Effect.catch((error) => Effect.succeed(json(error)))), {
+    return runtime.runPromise(program.pipe(Effect.catch((error) => Effect.succeed(failureResponse(error)))), {
       signal: request.signal,
     })
   }
@@ -89,10 +70,18 @@ export function startWorkflowRoutes(options: {
   /** Dispatches the loopback workflow API and maps failures at the HTTP boundary. */
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
-    if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail) return
+    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands)$/.exec(path)
+    if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal) return
 
     if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(request.headers.get("host") ?? "")) {
-      return json({ code: "invalid-origin" })
+      return failureResponse({ code: "invalid-origin" })
+    }
+
+    if (journal) {
+      const effect = runEventHttp(request, journal[1], journal[2] === "events", options.webOrigin)
+      return runtime.runPromise(effect.pipe(Effect.catch((error) => Effect.succeed(failureResponse(error)))), {
+        signal: request.signal,
+      })
     }
 
     if (path === "/api/efp/repository") {
@@ -104,7 +93,7 @@ export function startWorkflowRoutes(options: {
           const result = yield* service.repository()
 
           return Response.json(result, { headers: localHeaders })
-        }).pipe(Effect.catch((error) => Effect.succeed(json(startFailure(error))))),
+        }).pipe(Effect.catch((error) => Effect.succeed(failureResponse(startFailure(error))))),
         { signal: request.signal },
       )
     }
@@ -114,24 +103,18 @@ export function startWorkflowRoutes(options: {
     if (detail || request.method !== "POST") {
       return new Response(null, { status: 405, headers: { Allow: detail ? "GET" : "GET, POST" } })
     }
-    if (request.headers.get("origin") !== options.webOrigin) return json({ code: "invalid-origin" })
-
-    if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
-      return json({ code: "invalid-input" })
-    }
+    if (request.headers.get("origin") !== options.webOrigin) return failureResponse({ code: "invalid-origin" })
+    if (!isJsonRequest(request)) return failureResponse({ code: "invalid-input" })
 
     return runtime.runPromise(
       Effect.gen(function* () {
-        const body = yield* Effect.tryPromise({
-          try: () => request.json(),
-          catch: () => ({ code: "invalid-input" }) as const,
-        })
+        const body = yield* readJsonBody(request)
         const input = yield* decodeStart(body).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
         const service = yield* RunService
         const result = yield* service.start(input).pipe(Effect.mapError(startFailure))
 
         return Response.json(result, { status: 201, headers: localHeaders })
-      }).pipe(Effect.catch((error) => Effect.succeed(json(error)))),
+      }).pipe(Effect.catch((error) => Effect.succeed(failureResponse(error)))),
       { signal: request.signal },
     )
   }

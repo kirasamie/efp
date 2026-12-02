@@ -3,7 +3,8 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Match, Show, Switch, batch, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
-import { historyHref } from "./route"
+import { eventsHref, historyHref } from "./route"
+import { workflowRunStatus } from "./run-labels"
 import "./run-catalog.css"
 
 const pageSize = 20
@@ -173,7 +174,7 @@ export function RunHistory(props: { requestedRun: string | null }) {
                         <strong class="history-task">{item.task}</strong>
                         <small>{item.runId}</small>
                       </WorkflowLink>
-                      <span class="run-phase">Принят</span>
+                      <span class="run-phase">{workflowRunStatus(item.status)}</span>
                       <span class="history-meta" title={item.baseRevision}>
                         {item.branch ?? "Отсоединённый HEAD"} · {item.baseRevision.slice(0, 8)}
                       </span>
@@ -205,7 +206,7 @@ export function RunHistory(props: { requestedRun: string | null }) {
         <Show when={run()}>
           {(item) => (
             <div class="history-detail">
-              <span class="run-phase">Принят</span>
+              <span class="run-phase">{workflowRunStatus(item().status)}</span>
               <dl class="git-start-context">
                 <dt>ID запуска</dt>
                 <dd>
@@ -224,6 +225,9 @@ export function RunHistory(props: { requestedRun: string | null }) {
                 <dt>Принят</dt>
                 <dd>{acceptedAt(item().createdAt)}</dd>
               </dl>
+              <WorkflowLink class="button" href={eventsHref(item().runId)}>
+                Открыть журнал
+              </WorkflowLink>
             </div>
           )}
         </Show>
