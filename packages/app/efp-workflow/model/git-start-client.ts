@@ -61,7 +61,11 @@ export type EventPageQuery = {
 }
 
 /** Validates the HTTP envelope and propagates interruption to the browser request. */
-function request<A>(path: string, init: RequestInit, decode: (body: unknown) => Effect.Effect<A, Schema.SchemaError>) {
+export function requestWorkflow<A>(
+  path: string,
+  init: RequestInit,
+  decode: (body: unknown) => Effect.Effect<A, Schema.SchemaError>,
+) {
   return Effect.gen(function* () {
     const { response, body } = yield* Effect.tryPromise({
       try: async (signal) => {
@@ -102,7 +106,7 @@ function runRequest<A>(
 ) {
   return decodeRunId(runId).pipe(
     Effect.mapError(() => new GitStartError({ code: "run-not-found" })),
-    Effect.flatMap((id) => request(`/api/efp/runs/${encodeURIComponent(id)}${suffix}`, init, decode)),
+    Effect.flatMap((id) => requestWorkflow(`/api/efp/runs/${encodeURIComponent(id)}${suffix}`, init, decode)),
   )
 }
 
@@ -110,7 +114,7 @@ function runRequest<A>(
 export const gitStartHttpLayer = Layer.succeed(
   GitStartClient,
   GitStartClient.of({
-    repository: () => request("/api/efp/repository", { method: "GET" }, decodeRepository),
+    repository: () => requestWorkflow("/api/efp/repository", { method: "GET" }, decodeRepository),
     list: ({ limit, query, cursor }) => {
       const params = new URLSearchParams({ limit: String(limit) })
 
@@ -118,7 +122,7 @@ export const gitStartHttpLayer = Layer.succeed(
 
       // Avoid placing user search text in the URL printed by the local proxy on errors.
       const headers = query ? { "X-EFP-Query": encodeURIComponent(query.toWellFormed()) } : undefined
-      return request(`/api/efp/runs?${params}`, { method: "GET", headers }, decodeRunPage)
+      return requestWorkflow(`/api/efp/runs?${params}`, { method: "GET", headers }, decodeRunPage)
     },
     run: (runId) => runRequest(runId, "", { method: "GET" }, decodeRun),
     report: (runId) => runRequest(runId, "/report", { method: "GET" }, decodeReport),
@@ -148,7 +152,7 @@ export const gitStartHttpLayer = Layer.succeed(
         decodeCommandResult,
       ),
     start: (input) =>
-      request(
+      requestWorkflow(
         "/api/efp/runs",
         {
           method: "POST",

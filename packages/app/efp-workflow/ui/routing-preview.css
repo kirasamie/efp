@@ -1,0 +1,98 @@
+.routing-preview {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--v2-background-bg-layer-01);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.routing-preview h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.routing-preview p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.routing-preview header p {
+  margin-top: 4px;
+}
+
+.routing-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.routing-fields label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.routing-fields select {
+  width: 100%;
+  min-width: 0;
+  color: var(--v2-text-text-base);
+  background: var(--surface);
+}
+
+.routing-actions,
+.routing-plan-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.routing-submit {
+  width: 100%;
+}
+
+.routing-result:not(:empty) {
+  margin-top: 12px;
+}
+
+.routing-plan {
+  display: grid;
+  gap: 8px;
+}
+
+.routing-plan-summary span {
+  color: var(--muted);
+}
+
+.routing-steps {
+  padding-left: 1.4em;
+  margin: 0;
+}
+
+.routing-plan summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.routing-assignments {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0 0;
+}
+
+.routing-assignments dt {
+  color: var(--muted);
+}
+
+.routing-assignments dd {
+  margin: 0;
+}

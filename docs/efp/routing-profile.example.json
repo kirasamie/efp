@@ -1,0 +1,57 @@
+{
+  "version": "example-v1",
+  "models": [
+    {
+      "providerId": "fixture",
+      "modelId": "text-light",
+      "roleClasses": { "developer": "light", "researcher": "light" },
+      "available": true,
+      "reasoningEfforts": []
+    },
+    {
+      "providerId": "fixture",
+      "modelId": "text-balanced",
+      "roleClasses": { "decision": "balanced", "developer": "balanced", "researcher": "light", "reviewer": "balanced" },
+      "available": true,
+      "reasoningEfforts": ["low", "medium"]
+    },
+    {
+      "providerId": "fixture",
+      "modelId": "text-strong",
+      "roleClasses": { "decision": "strong" },
+      "available": true,
+      "reasoningEfforts": ["low", "medium", "high"]
+    }
+  ],
+  "auto": {
+    "low": [
+      { "role": "developer", "model": { "providerId": "fixture", "modelId": "text-light" }, "modelClass": "light" },
+      { "role": "researcher", "model": { "providerId": "fixture", "modelId": "text-light" }, "modelClass": "light" },
+      { "role": "reviewer", "model": { "providerId": "fixture", "modelId": "text-balanced" }, "modelClass": "balanced" }
+    ],
+    "standard": [
+      {
+        "role": "decision",
+        "model": { "providerId": "fixture", "modelId": "text-balanced" },
+        "modelClass": "balanced"
+      },
+      {
+        "role": "developer",
+        "model": { "providerId": "fixture", "modelId": "text-balanced" },
+        "modelClass": "balanced"
+      },
+      { "role": "researcher", "model": { "providerId": "fixture", "modelId": "text-light" }, "modelClass": "light" },
+      { "role": "reviewer", "model": { "providerId": "fixture", "modelId": "text-balanced" }, "modelClass": "balanced" }
+    ],
+    "high": [
+      { "role": "decision", "model": { "providerId": "fixture", "modelId": "text-strong" }, "modelClass": "strong" },
+      {
+        "role": "developer",
+        "model": { "providerId": "fixture", "modelId": "text-balanced" },
+        "modelClass": "balanced"
+      },
+      { "role": "researcher", "model": { "providerId": "fixture", "modelId": "text-balanced" }, "modelClass": "light" },
+      { "role": "reviewer", "model": { "providerId": "fixture", "modelId": "text-balanced" }, "modelClass": "balanced" }
+    ]
+  }
+}
