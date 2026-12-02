@@ -2,7 +2,7 @@ import { SqliteClient } from "@effect/sql-sqlite-bun"
 import { WorkflowRun, type StartWorkflow } from "@opencode/schema/efp-workflow"
 import { Context, Data, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
-import { mkdir } from "node:fs/promises"
+import { mkdir, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { restrictToOwner } from "../../../src/database/file-access"
 
@@ -137,6 +137,11 @@ export function runStoreLayer(filename: string): Layer.Layer<RunStore, RunStoreE
         yield* Effect.tryPromise({
           try: async () => {
             await mkdir(dirname(filename), { recursive: true, mode: 0o700 })
+            // Permission hardening must never chmod a directory supplied in place of a database file.
+            const existing = await stat(filename).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error
+            })
+            if (existing && !existing.isFile()) throw new Error("Workflow database path is not a file")
             await restrictToOwner(filename)
           },
           catch: storeError,

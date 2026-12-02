@@ -1,7 +1,7 @@
 import { WorkflowRepository, WorkflowRun, WorkflowRunPage, type StartWorkflow } from "@opencode/schema/efp-workflow"
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startWorkflowServer } from "../workflow-server"
@@ -116,6 +116,7 @@ test("persists one concurrent admission across a restart and a Git HEAD change",
         return accepted
       })
       expect((await list(url)).items).toEqual([accepted])
+      if (process.platform !== "win32") expect((await stat(db)).mode & 0o777).toBe(0o600)
       return { input, accepted }
     })
 
@@ -194,6 +195,7 @@ test("keeps history and idempotency keys isolated by repository in a shared data
 test("rejects unauthorized reads and reports an unavailable database without leaking its path", async () => {
   await withFixture(async (root) => {
     const repo = await initRepo(root, "database")
+    const directoryMode = (await stat(root)).mode
     await withServer(repo, root, async (url) => {
       const endpoint = new URL("/api/efp/runs", url)
       const denied = await fetch(endpoint)
@@ -206,6 +208,7 @@ test("rejects unauthorized reads and reports an unavailable database without lea
       const unavailable = await fetch(endpoint, { headers: clientHeaders })
       expect(unavailable.status).toBe(503)
       expect(await unavailable.json()).toEqual({ code: "service-unavailable" })
+      expect((await stat(root)).mode).toBe(directoryMode)
     })
   })
 }, 25_000)
