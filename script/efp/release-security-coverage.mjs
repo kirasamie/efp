@@ -5,11 +5,17 @@ const npmPackage =
 
 const reportPath = process.argv[2]
 const revision = process.env.GITHUB_SHA
-if (!reportPath || !revision) throw new Error("Provide the CycloneDX path and GITHUB_SHA")
+if (!reportPath || !revision || !/^[a-f0-9]{40}$/.test(revision)) {
+  throw new Error("Provide the CycloneDX path and a full GITHUB_SHA")
+}
 
 const inventory = await Bun.file(reportPath).json()
-if (inventory.bomFormat !== "CycloneDX" || inventory.metadata?.component?.version !== revision) {
-  throw new Error("SBOM is missing the current revision")
+if (
+  inventory.bomFormat !== "CycloneDX" ||
+  inventory.metadata?.component?.version !== revision ||
+  !Array.isArray(inventory.components)
+) {
+  throw new Error("Expected a CycloneDX inventory for the current revision")
 }
 
 const listed = Bun.spawnSync(["git", "ls-files", "-z", "--", "bun.lock", ":(glob)**/bun.lock"])

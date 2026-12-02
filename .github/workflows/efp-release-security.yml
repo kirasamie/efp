@@ -25,6 +25,7 @@ jobs:
           node-version: '24'
       - name: Install Bun for the lockfile audit
         run: |
+          set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
           echo "$RUNNER_TEMP/efp-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Install pinned scanners
@@ -59,6 +60,7 @@ jobs:
             --output "cyclonedx-json=$report/sbom.cdx.json" \
             --output "syft-json=$RUNNER_TEMP/efp-security/syft.json"
           bun script/efp/release-security-coverage.mjs "$report/sbom.cdx.json"
+          test -s "$RUNNER_TEMP/efp-security/syft.json"
           printf '%s\n' "$GITHUB_SHA" > "$report/revision.txt"
       - name: Reject HIGH and CRITICAL dependency findings
         run: |
