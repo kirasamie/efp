@@ -1,0 +1,130 @@
+import { createHash } from "node:crypto"
+import { NodeServices } from "@effect/platform-node"
+import { Context, Effect, FileSystem, Layer, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+
+/** Git failures that are safe to return without local paths or subprocess output. */
+export class GitWorkspaceError extends Schema.TaggedError<GitWorkspaceError>()("GitWorkspaceError", {
+  code: Schema.Literals(["repo-not-available", "head-unborn", "git-unavailable", "git-timeout", "git-failed"]),
+}) {}
+
+/** Pin for the allowed worktree. A detached HEAD has no branch. */
+export interface GitWorkspaceContext {
+  readonly repoId: string
+  readonly branch: string | null
+  readonly baseRevision: string
+}
+
+/** Reads the current Git pin from the server-configured workspace. */
+export class GitWorkspace extends Context.Service<
+  GitWorkspace,
+  {
+    read(): Effect.Effect<GitWorkspaceContext, GitWorkspaceError>
+  }
+>()("efp/workflow/GitWorkspace") {}
+
+const gitDeadline = "5 seconds"
+const branchPrefix = "refs/heads/"
+const isCommitId = Schema.is(Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)))
+
+/** Supplies a bounded, read-only view over a worktree selected in server configuration. */
+export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWorkspace> {
+  return Layer.effect(
+    GitWorkspace,
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const fs = yield* FileSystem.FileSystem
+
+      // Repository selection and object lookup must ignore parent Git overrides.
+      const env = {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "",
+        GIT_TERMINAL_PROMPT: "0",
+      }
+
+      const realPath = (path: string) =>
+        fs.realPath(path).pipe(Effect.mapError(() => new GitWorkspaceError({ code: "repo-not-available" })))
+
+      /** Owns the child process for the full read and closes it on interruption. */
+      const git = Effect.fnUntraced(
+        function* (workspace: string, args: ReadonlyArray<string>) {
+          const handle = yield* spawner.spawn(
+            ChildProcess.make(
+              "git",
+              ["--no-pager", "--no-optional-locks", "--no-replace-objects", "-C", workspace, ...args],
+              {
+                env,
+                stdin: "ignore",
+                stderr: "ignore",
+                windowsHide: true,
+                detached: false,
+                killSignal: "SIGKILL",
+              },
+            ),
+          )
+          const output = yield* Stream.mkString(Stream.decodeText(handle.stdout))
+          const code = yield* handle.exitCode
+          return { code, output: output.replace(/[\r\n]+$/, "") }
+        },
+        Effect.scoped,
+        Effect.mapError(
+          (error) =>
+            new GitWorkspaceError({
+              code:
+                error.reason._tag === "NotFound" || error.reason._tag === "PermissionDenied"
+                  ? "git-unavailable"
+                  : "git-failed",
+            }),
+        ),
+      )
+
+      const symbolicHead = Effect.fnUntraced(function* (workspace: string) {
+        const head = yield* git(workspace, ["symbolic-ref", "--quiet", "HEAD"])
+        if (head.code === 1) return null
+        if (head.code !== 0 || !head.output.startsWith(branchPrefix)) {
+          return yield* new GitWorkspaceError({ code: "git-failed" })
+        }
+        return head.output
+      })
+
+      const read = Effect.fn("GitWorkspace.read")(
+        function* () {
+          if (!root?.trim()) return yield* new GitWorkspaceError({ code: "repo-not-available" })
+
+          const workspace = yield* realPath(root)
+          const topLevel = yield* git(workspace, ["rev-parse", "--show-toplevel"])
+          if (topLevel.code !== 0 || !topLevel.output || (yield* realPath(topLevel.output)) !== workspace) {
+            return yield* new GitWorkspaceError({ code: "repo-not-available" })
+          }
+
+          const ref = yield* symbolicHead(workspace)
+          const revision = yield* git(workspace, [
+            "rev-parse",
+            "--quiet",
+            "--verify",
+            "--end-of-options",
+            `${ref ?? "HEAD"}^{commit}`,
+          ])
+          // Recheck the symbolic ref so a concurrent checkout cannot mix branch and revision.
+          if ((yield* symbolicHead(workspace)) !== ref) return yield* new GitWorkspaceError({ code: "git-failed" })
+          if (revision.code === 1 && ref !== null) return yield* new GitWorkspaceError({ code: "head-unborn" })
+          if (revision.code !== 0 || !isCommitId(revision.output))
+            return yield* new GitWorkspaceError({ code: "git-failed" })
+
+          return {
+            repoId: createHash("sha256").update(workspace).digest("hex"),
+            branch: ref?.slice(branchPrefix.length) ?? null,
+            baseRevision: revision.output,
+          }
+        },
+        Effect.timeoutOrElse({
+          duration: gitDeadline,
+          orElse: () => Effect.fail(new GitWorkspaceError({ code: "git-timeout" })),
+        }),
+      )
+
+      return GitWorkspace.of({ read })
+    }),
+  ).pipe(Layer.provide(NodeServices.layer))
+}

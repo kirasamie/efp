@@ -1,0 +1,87 @@
+.git-start {
+  padding: 16px;
+  margin-bottom: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.git-start .section-heading {
+  flex-wrap: wrap;
+}
+
+.git-start-status {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.git-start-context {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 14px;
+  margin: 12px 0;
+  font-size: 0.85rem;
+}
+
+.git-start-context dt {
+  color: var(--muted);
+}
+
+.git-start-context dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.git-start code {
+  font-family: var(--mono);
+}
+
+.git-start .error-notice {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+
+.git-start-revision {
+  display: block;
+  margin-top: 5px;
+}
+
+.git-start-form {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.git-start-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  resize: vertical;
+  color: inherit;
+  background: var(--v2-background-bg-layer-01);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 400;
+}
+
+.git-start-receipt {
+  padding: 12px;
+  margin-top: 16px;
+  background: var(--v2-background-bg-layer-01);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.git-start-receipt .git-start-context {
+  margin-bottom: 0;
+}
+
+.git-start-task-copy {
+  white-space: pre-wrap;
+}

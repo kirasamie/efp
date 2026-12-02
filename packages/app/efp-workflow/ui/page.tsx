@@ -7,6 +7,7 @@ import { steps } from "../model/stages"
 import { AgentsReport } from "./agents-report"
 import { createWorkflowController } from "./controller"
 import { DebugPage } from "./debug-page"
+import { GitStartPanel } from "./git-start-panel"
 import { Inspector } from "./inspector"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
 import { Pipeline } from "./pipeline"
@@ -151,6 +152,7 @@ export function WorkflowPage(props: {
           </p>
         </Show>
         <Show when={props.view === "pipeline"}>
+          <GitStartPanel />
           <section class="stats" aria-label="Сводка запуска">
             <div class="stat">
               <span class="stat-label">Состояние</span>
