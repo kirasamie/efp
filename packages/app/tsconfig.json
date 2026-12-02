@@ -28,6 +28,7 @@
     "src",
     "efp-workflow/**/*.ts",
     "efp-workflow/**/*.tsx",
+    "efp-workflow/model/mvp-tasks.json",
     "component-tests",
     "playwright.components.config.ts",
     "../stories/playwright/*.ts",
