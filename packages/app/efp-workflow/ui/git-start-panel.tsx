@@ -3,6 +3,8 @@ import { uuid } from "@opencode/util/uuid"
 import { Effect, ManagedRuntime, Result } from "effect"
 import { Show, createSignal, onCleanup, onMount } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitRepository, startGitRun } from "../model/git-start-client"
+import { WorkflowLink } from "./navigation"
+import { historyHref } from "./route"
 import "./git-start-panel.css"
 
 // Keep an in-flight key through route changes without persisting the task outside the current document.
@@ -18,6 +20,7 @@ const failureMessages: Record<GitStartError["code"], string> = {
   "git-failed": "Локальный сервис не смог прочитать репозиторий. Проверь его состояние и обнови данные.",
   "revision-changed": "HEAD изменился с момента загрузки. Обнови данные Git перед запуском.",
   "request-conflict": "Этот идентификатор уже использован для другого задания. Повтори запуск.",
+  "run-not-found": "Не удалось найти этот запуск в истории.",
   "service-unavailable": "Локальный workflow-сервис сейчас недоступен. Проверь его и повтори попытку.",
   "network-unavailable": "Нет связи с локальным workflow-сервисом. Проверь его и повтори попытку.",
   "invalid-response": "Локальный workflow-сервис вернул неожиданный ответ. Проверь его и повтори попытку.",
@@ -195,6 +198,9 @@ export function GitStartPanel() {
                 <code>{run().baseRevision}</code>
               </dd>
             </dl>
+            <WorkflowLink class="button" href={historyHref(run().runId)}>
+              Открыть в истории
+            </WorkflowLink>
           </div>
         )}
       </Show>

@@ -36,11 +36,23 @@ export const WorkflowRun = Schema.Struct({
 
 export type WorkflowRun = typeof WorkflowRun.Type
 
+/** A bounded, newest-first window of Git-pinned runs from one repository. */
+export const WorkflowRunPage = Schema.Struct({
+  items: Schema.Array(WorkflowRun),
+  nextCursor: Schema.NullOr(Schema.String),
+})
+
+export type WorkflowRunPage = typeof WorkflowRunPage.Type
+
+/** Identifier used to retrieve a single accepted run. */
+export const WorkflowRunId = Identifier
+
 /** Safe failure codes exposed by the local workflow HTTP service. */
 const FailureCode = Schema.Literals([
   "invalid-input",
   "invalid-origin",
   "repo-not-available",
+  "run-not-found",
   "head-unborn",
   "git-unavailable",
   "git-timeout",

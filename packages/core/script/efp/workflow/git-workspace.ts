@@ -19,6 +19,8 @@ export interface GitWorkspaceContext {
 export class GitWorkspace extends Context.Service<
   GitWorkspace,
   {
+    /** Identifies the configured worktree without depending on the current HEAD or Git executable. */
+    identify(): Effect.Effect<string, GitWorkspaceError>
     read(): Effect.Effect<GitWorkspaceContext, GitWorkspaceError>
   }
 >()("efp/workflow/GitWorkspace") {}
@@ -45,6 +47,14 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
 
       const realPath = (path: string) =>
         fs.realPath(path).pipe(Effect.mapError(() => new GitWorkspaceError({ code: "repo-not-available" })))
+
+      /** Canonicalizes the configured path before hashing or passing it to Git. */
+      const workspaceRoot = Effect.fnUntraced(function* () {
+        if (!root?.trim()) return yield* new GitWorkspaceError({ code: "repo-not-available" })
+
+        return yield* realPath(root)
+      })
+      const repoId = (workspace: string) => createHash("sha256").update(workspace).digest("hex")
 
       /** Owns the child process for the full read and closes it on interruption. */
       const git = Effect.fnUntraced(
@@ -90,9 +100,7 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
 
       const read = Effect.fn("GitWorkspace.read")(
         function* () {
-          if (!root?.trim()) return yield* new GitWorkspaceError({ code: "repo-not-available" })
-
-          const workspace = yield* realPath(root)
+          const workspace = yield* workspaceRoot()
           const topLevel = yield* git(workspace, ["rev-parse", "--show-toplevel"])
           if (topLevel.code !== 0 || !topLevel.output || (yield* realPath(topLevel.output)) !== workspace) {
             return yield* new GitWorkspaceError({ code: "repo-not-available" })
@@ -113,7 +121,7 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
             return yield* new GitWorkspaceError({ code: "git-failed" })
 
           return {
-            repoId: createHash("sha256").update(workspace).digest("hex"),
+            repoId: repoId(workspace),
             branch: ref?.slice(branchPrefix.length) ?? null,
             baseRevision: revision.output,
           }
@@ -124,7 +132,7 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
         }),
       )
 
-      return GitWorkspace.of({ read })
+      return GitWorkspace.of({ identify: () => Effect.map(workspaceRoot(), repoId), read })
     }),
   ).pipe(Layer.provide(NodeServices.layer))
 }
