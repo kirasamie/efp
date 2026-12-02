@@ -88,7 +88,8 @@ jobs:
         # The release gate skips Windows while Bun crashes in the file watcher on Windows runners in about one run
         # in five.
         settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
-    runs-on: ${{ matrix.settings.host }}
+    # Forks use GitHub-hosted runners for the same unit suite.
+    runs-on: ${{ github.repository_owner == 'anomalyco' && matrix.settings.host || matrix.settings.name == 'windows' && 'windows-2025' || 'ubuntu-24.04' }}
     defaults:
       run:
         shell: bash
@@ -107,6 +108,19 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+
+      - name: Install pinned ripgrep for fork tests
+        if: runner.os == 'Linux' && github.repository_owner != 'anomalyco'
+        run: |
+          set -euo pipefail
+          version=15.2.0
+          asset="ripgrep-$version-x86_64-unknown-linux-musl"
+          work="$(mktemp -d "$RUNNER_TEMP/efp-ripgrep.XXXXXX")"
+          curl --fail --silent --show-error --location --retry 3 "https://github.com/BurntSushi/ripgrep/releases/download/$version/$asset.tar.gz" -o "$work/rg.tar.gz"
+          echo "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c  $work/rg.tar.gz" | sha256sum --check
+          tar -xzf "$work/rg.tar.gz" -C "$work" --strip-components=1 "$asset/rg"
+          "$work/rg" --version
+          echo "$work" >> "$GITHUB_PATH"
 
       - name: Test Effect simplification rules
         if: runner.os == 'Linux'
