@@ -1,6 +1,7 @@
 import type { ManagedRuntime } from "effect"
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { decodeScenario, type Run, type Scenario } from "../model/contract"
+import { mvpProgress, mvpTasks } from "../model/mvp-roadmap"
 import { stageStatus } from "../model/projection"
 import type { Workflow } from "../model/service"
 import { steps } from "../model/stages"
@@ -9,9 +10,10 @@ import { createWorkflowController } from "./controller"
 import { DebugPage } from "./debug-page"
 import { GitStartPanel } from "./git-start-panel"
 import { Inspector } from "./inspector"
+import { MvpRoadmap } from "./mvp-roadmap"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
 import { Pipeline } from "./pipeline"
-import { historyHref, runHref, type View } from "./route"
+import { historyHref, mvpHref, runHref, type View } from "./route"
 import { runLabel, scenarioLabels } from "./run-labels"
 import { RunCatalog } from "./run-catalog"
 import { RunEvents } from "./run-events"
@@ -20,6 +22,7 @@ import { RunList } from "./run-list"
 import { ThemeSwitch } from "./theme-switch"
 
 const tokensFormat = new Intl.NumberFormat("ru-RU")
+const mvpCompletion = mvpProgress(mvpTasks)
 
 /** Composes the shared navigation and the active run, report, debug, or catalog view. */
 export function WorkflowPage(props: {
@@ -39,7 +42,7 @@ export function WorkflowPage(props: {
   const state = controller.state
   const [scenario, setScenario] = createSignal<Scenario>(state.run.scenario)
   const current = () => state.run
-  const liveView = () => props.view === "runs" || props.view === "events"
+  const isDemoView = () => props.view !== "runs" && props.view !== "events" && props.view !== "mvp"
   const requested = createMemo(() => state.runs.find((run) => run.runId === props.requestedRun))
   const selected = () => steps[state.selected]
   const status = (index: number) => stageStatus(current(), index)
@@ -55,7 +58,7 @@ export function WorkflowPage(props: {
 
   createEffect(
     on(
-      () => (liveView() ? undefined : props.requestedRun),
+      () => (isDemoView() ? props.requestedRun : undefined),
       (runId) => {
         if (runId !== undefined) controller.open(requested()?.runId ?? defaultRun.runId)
       },
@@ -99,9 +102,12 @@ export function WorkflowPage(props: {
             >
               Агенты и результаты
             </WorkflowLink>
+            <WorkflowLink href={mvpHref()} aria-current={props.view === "mvp" ? "page" : undefined}>
+              До MVP · {mvpCompletion.percent}%
+            </WorkflowLink>
           </nav>
           <div class="topbar-controls">
-            <Show when={!liveView()}>
+            <Show when={isDemoView()}>
               <span class="environment" title="События, токены и поставка сгенерированы для демонстрации">
                 <i></i> Демо-данные
               </span>
@@ -111,7 +117,10 @@ export function WorkflowPage(props: {
         </div>
       </header>
       <main id="workflow-content" class="workspace" tabindex="-1">
-        <Show when={!liveView() && props.requestedRun && !requested()}>
+        <Show when={props.view === "mvp"}>
+          <MvpRoadmap tasks={mvpTasks} />
+        </Show>
+        <Show when={isDemoView() && props.requestedRun && !requested()}>
           <p class="error-notice" role="status">
             Запуск по ссылке отсутствует в этой вкладке. Открыт первый доступный запуск.
           </p>
@@ -150,7 +159,7 @@ export function WorkflowPage(props: {
           </section>
           <RunList runs={state.runs} selected={current().runId} playing={state.playing} view={props.view} />
         </Show>
-        <Show when={!liveView() && state.failed}>
+        <Show when={isDemoView() && state.failed}>
           <p class="error-notice" role="alert">
             Команда не выполнена. Открой запуск снова или создай новый.
           </p>
@@ -251,7 +260,7 @@ export function WorkflowPage(props: {
         <Show when={props.view === "demo-runs"}>
           <RunCatalog runs={state.runs} selected={current().runId} />
         </Show>
-        <Show when={!liveView()}>
+        <Show when={isDemoView()}>
           <p class="sr-only" aria-live="polite">
             {current().events.at(-1)?.message}
           </p>

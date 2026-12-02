@@ -1,0 +1,126 @@
+[
+  {
+    "id": "local-start",
+    "title": "Локальный запуск",
+    "detail": "Запуск Workflow и сервиса командами из package.json.",
+    "status": "done",
+    "scope": "mvp"
+  },
+  {
+    "id": "gitflow-ci",
+    "title": "Gitflow и CI",
+    "detail": "Проверки PR, сборка и смоук-тест на слитом SHA в develop.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/46822466567"
+  },
+  {
+    "id": "workflow-preview",
+    "title": "Веб-интерфейс Workflow",
+    "detail": "Пайплайн, навигация, демо-сценарии и переключение темы.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/pull/1"
+  },
+  {
+    "id": "git-start",
+    "title": "Запуск с точным Git SHA",
+    "detail": "Локальный репозиторий, защита от устаревшего HEAD и повторы запросов.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/pull/2"
+  },
+  {
+    "id": "run-history",
+    "title": "История запусков",
+    "detail": "SQLite, поиск, постраничная загрузка и восстановление карточки после рестарта.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/46826934175"
+  },
+  {
+    "id": "event-log",
+    "title": "Журнал событий",
+    "detail": "Сохранение событий принятия, остановки и возобновления.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/46872738878"
+  },
+  {
+    "id": "agent-results",
+    "title": "Агенты и результаты",
+    "detail": "Исполнители, доказательства выполнения и учёт известного расхода токенов.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "provider-trace",
+    "title": "API моделей и Langfuse",
+    "detail": "Первый агрегатор, попытки, задержка, usage и ошибки провайдера.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "agent-routing",
+    "title": "Auto, Manual и Effort",
+    "detail": "Выбор модели и роли по сложности с ограничениями выбранного Effort.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "run-recovery",
+    "title": "Уточнения и восстановление",
+    "detail": "HITL, ограничения повторов, отмена и возобновление операции.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "github-adapter",
+    "title": "Интеграция GitHub",
+    "detail": "Проверка PR, замечаний бота и CI по точному SHA из Workflow.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "release-security",
+    "title": "Security-гейт",
+    "detail": "SBOM и блокирующая проверка HIGH и CRITICAL перед продвижением в main.",
+    "status": "in-progress",
+    "scope": "mvp"
+  },
+  {
+    "id": "dependency-remediation",
+    "title": "Устранение HIGH и CRITICAL",
+    "detail": "Обновление унаследованных зависимостей форка и повторная регрессия.",
+    "status": "blocked",
+    "scope": "mvp"
+  },
+  {
+    "id": "local-regression",
+    "title": "Итоговая проверка локального MVP",
+    "detail": "Повторяемые задачи на коде и независимая регрессия точной ревизии develop.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "docker",
+    "title": "Docker",
+    "detail": "Упаковка и запуск на отдельном устройстве после локальных проверок.",
+    "status": "planned",
+    "scope": "later"
+  },
+  {
+    "id": "mcp-rag",
+    "title": "MCP и RAG",
+    "detail": "Выбор интеграций по результатам проверки реальных сценариев.",
+    "status": "planned",
+    "scope": "later"
+  },
+  {
+    "id": "telegram",
+    "title": "Telegram",
+    "detail": "Продолжение чата с телефона после готового демо.",
+    "status": "planned",
+    "scope": "later"
+  }
+]
