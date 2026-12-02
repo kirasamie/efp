@@ -1,0 +1,119 @@
+import type {
+  WorkflowRoutingDecision,
+  WorkflowRoutingPreview,
+  WorkflowRoutingProfile,
+} from "@opencode/schema/efp-routing"
+
+type Planned = Extract<WorkflowRoutingDecision, { kind: "planned" }>
+type Intent = Planned["intent"]
+type Step = Planned["steps"][number]
+type AutoSelection = Extract<WorkflowRoutingPreview["selection"], { mode: "auto" }>
+
+const localGreetings = new Set([
+  "hi",
+  "hello",
+  "hey",
+  "hi how are you",
+  "hello how are you",
+  "good morning",
+  "good afternoon",
+  "привет",
+  "привет как дела",
+  "здравствуйте",
+  "доброе утро",
+  "добрый день",
+  "добрый вечер",
+])
+const salutation = /^(?:hi|hello|hey|привет|здравствуйте|доброе утро|добрый день|добрый вечер)[\s,!.?]+/u
+const clauseSeparator =
+  /(?:\s*[,;.!?]\s*|\s+(?:и|and)\s+)(?:(?:потом|затем|после этого|then|after that)\s+)?|\s+(?:потом|затем|после этого|then|after that)\s+/u
+const publication =
+  /^(?:push|git push|deploy|publish|release (?:this|the|a|v\d+)|запуш(?:ь|ить)|пуш(?:ь|нуть)|опубликуй|опубликовать|задепло(?:й|ить)|разверни|развернуть)(?=$|[\s:])/u
+const mediaRequest =
+  /^(?:сгенерируй|сгенерировать|созда(?:й|ть)|generate|create|make)\s+(?:(?:an?|the|short|короткое|новое|новую|короткий)\s+){0,2}(?:видео|изображение|картинку|аудио|ролик|video|image|audio)(?=$|[\s:])/u
+const codeRequest =
+  /^(?:исправ(?:ь|ить)|почин(?:и|ить)|добав(?:ь|ить)|реализ(?:уй|овать)|измени(?:ть)?|обнов(?:и|ить)|переименуй|переименовать|перенес(?:и|ти)|удал(?:и|ить)|созда(?:й|ть)|fix|implement|add|update|change|remove|rename|move|create|refactor)\s+\S/u
+const researchRequest =
+  /^(?:подробно\s+)?(?:исследуй|исследовать|проанализируй|проанализировать|разбер(?:и|ись)|разобрать|разбор|(?:проведи|провести)\s+(?:(?:подробный|глубокий|детальный)\s+)?(?:разбор|анализ|исследование)|изуч(?:и|ить)|research|analyze|analyse|investigate|review)\s+\S/u
+const questionRequest =
+  /^(?:как|что|где|зачем|когда|почему|чем|кто|какой|какая|какие|сколько|объясни|what|how|why|where|when|who|which|explain)\s+\S/u
+const maxCodeRevisions: Record<AutoSelection["effort"], number> = { low: 0, standard: 1, high: 2 }
+
+/** Returns the ordered roles for this intent, with a deterministic test step for every code change. */
+function routeRoles(intent: Intent, effort: AutoSelection["effort"]): readonly Step["role"][] {
+  if (intent === "question") return ["researcher"]
+  if (intent === "research") return effort === "low" ? ["researcher"] : ["decision", "researcher"]
+  if (effort === "low") return ["developer", "tests", "reviewer"]
+  return ["decision", "developer", "tests", "reviewer"]
+}
+
+/** Uses explicit requests and leaves unrecognized wording for clarification. */
+function classify(task: string): Intent | undefined {
+  if (codeRequest.test(task)) return "code-change"
+  if (researchRequest.test(task)) return "research"
+  if (questionRequest.test(task)) return "question"
+}
+
+/** Previews the exact route against a profile snapshot without invoking a model, tool, or publication. */
+export function previewWorkflowRouting(
+  input: WorkflowRoutingPreview,
+  profile?: WorkflowRoutingProfile,
+): WorkflowRoutingDecision {
+  const { selection } = input
+  const normalized = input.task.trim().toLowerCase().replace(/\s+/gu, " ")
+  const greeting = normalized
+    .replace(/[,!.?]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+  const exactGreeting = localGreetings.has(greeting)
+  if (exactGreeting && selection.mode === "auto") {
+    return {
+      kind: "local-reply",
+      message: /\p{Script=Cyrillic}/u.test(greeting) ? "Привет! Я на связи. Чем помочь?" : "Hello! How can I help?",
+    }
+  }
+
+  const task = normalized
+    .replace(salutation, "")
+    .replace(/^(?:пожалуйста|можешь|можете|нужно|надо|хочу|please|can you|could you)[, ]+/u, "")
+  const clauses = task.split(clauseSeparator)
+  if (clauses.some((clause) => publication.test(clause))) return { kind: "needs-input", reason: "publication-intent" }
+  if (clauses.some((clause) => mediaRequest.test(clause))) return { kind: "blocked", reason: "unsupported-modality" }
+  const intent = exactGreeting ? "question" : classify(task)
+  if (!intent) return { kind: "needs-input", reason: "task-ambiguous" }
+  if (!profile) return { kind: "blocked", reason: "profile-unavailable" }
+
+  const effort = selection.mode === "auto" ? selection.effort : "standard"
+  const reasoning = selection.mode === "manual" ? selection.reasoning : undefined
+  const steps: Step[] = []
+  for (const role of routeRoles(intent, effort)) {
+    if (role === "tests") {
+      steps.push({ role, model: null })
+      continue
+    }
+
+    const assignment = selection.mode === "auto" ? profile.auto[effort].find((item) => item.role === role) : undefined
+    const ref = selection.mode === "manual" ? selection.model : assignment?.model
+    if (!ref) return { kind: "blocked", reason: "model-unavailable", role }
+
+    const model = profile.models.find((item) => item.providerId === ref.providerId && item.modelId === ref.modelId)
+    if (!model?.available) return { kind: "blocked", reason: "model-unavailable", role }
+    if (assignment && model.roleClasses[role] !== assignment.modelClass) {
+      return { kind: "blocked", reason: "model-class-mismatch", role }
+    }
+    if (reasoning && !model.reasoningEfforts.includes(reasoning)) {
+      return { kind: "blocked", reason: "reasoning-unsupported", role }
+    }
+
+    const step = { role, model: { providerId: ref.providerId, modelId: ref.modelId } }
+    steps.push(reasoning ? { ...step, reasoning } : step)
+  }
+
+  return {
+    kind: "planned",
+    intent,
+    profileVersion: profile.version,
+    steps,
+    maxRevisions: intent === "code-change" ? maxCodeRevisions[effort] : 0,
+  }
+}

@@ -19,12 +19,14 @@ export function startWorkflowServer(
     readonly providerConfig?: ProviderTextConfig
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
+    readonly routingProfilePath?: string
   } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,
     providerConfig: readProviderTextConfig(process.env),
     observationConfig: readProviderObservationConfig(process.env),
+    routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
   },
 ) {
   if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision))

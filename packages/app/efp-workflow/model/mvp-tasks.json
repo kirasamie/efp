@@ -57,15 +57,15 @@
   {
     "id": "provider-trace",
     "title": "API моделей и Langfuse",
-    "detail": "Первый агрегатор, попытки, задержка, usage и ошибки провайдера.",
-    "status": "planned",
+    "detail": "Попытки, задержка, usage и экспорт в Langfuse проверены с подменами. Ждём пробного запроса к реальному API.",
+    "status": "in-progress",
     "scope": "mvp"
   },
   {
     "id": "agent-routing",
     "title": "Auto, Manual и Effort",
-    "detail": "Выбор модели и роли по сложности с ограничениями выбранного Effort.",
-    "status": "planned",
+    "detail": "Локальный предпросмотр Auto и Manual с ограничениями по ролям. Исполнение агентских шагов предстоит подключить.",
+    "status": "in-progress",
     "scope": "mvp"
   },
   {

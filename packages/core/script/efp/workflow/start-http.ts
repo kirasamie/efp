@@ -5,6 +5,8 @@ import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJso
 import { providerAttemptHttp } from "./provider-attempt-http"
 import { providerObservationLayer, type ProviderObservationConfig } from "./provider-observation"
 import { providerTextLayer, type ProviderTextConfig } from "./provider-text"
+import { routingHttp } from "./routing-http"
+import { routingServiceLayer } from "./routing-service"
 import { runEventHttp } from "./run-event-http"
 import { runReportHttp } from "./run-report-http"
 import { RunService, runServiceLayer, startFailure } from "./run-service"
@@ -29,6 +31,7 @@ export function startWorkflowRoutes(options: {
   readonly providerConfig?: ProviderTextConfig
   readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
   readonly observationConfig?: ProviderObservationConfig
+  readonly routingProfilePath?: string
 }) {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
@@ -39,6 +42,7 @@ export function startWorkflowRoutes(options: {
       providerObservationLayer(options.observationConfig),
     ),
   )
+  const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath))
   /** Serves only authorized reads of local history and rejects unknown or duplicate query parameters. */
   function readHistory(request: Request, params: URLSearchParams, runId: string | undefined) {
     if (!isWorkflowClient(request)) return failureResponse({ code: "invalid-origin" })
@@ -82,10 +86,16 @@ export function startWorkflowRoutes(options: {
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
     const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts)$/.exec(path)
-    if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal) return
+    const routing = path === "/api/efp/routing/catalog" || path === "/api/efp/routing/preview"
+    if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal && !routing) return
 
     if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(request.headers.get("host") ?? "")) {
       return failureResponse({ code: "invalid-origin" })
+    }
+
+    if (routing) {
+      const endpoint = path === "/api/efp/routing/catalog" ? "catalog" : "preview"
+      return routingRuntime.runPromise(routingHttp(request, endpoint, options.webOrigin), { signal: request.signal })
     }
 
     if (journal) {
@@ -141,5 +151,10 @@ export function startWorkflowRoutes(options: {
     )
   }
 
-  return { handle, dispose: () => runtime.dispose() }
+  return {
+    handle,
+    async dispose() {
+      await Promise.all([runtime.dispose(), routingRuntime.dispose()])
+    },
+  }
 }

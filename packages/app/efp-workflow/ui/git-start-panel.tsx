@@ -5,6 +5,7 @@ import { Show, createSignal, onCleanup, onMount } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitRepository, startGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
 import { historyHref } from "./route"
+import { RoutingPreview } from "./routing-preview"
 import "./git-start-panel.css"
 
 // Keep an in-flight key through route changes without persisting the task outside the current document.
@@ -184,6 +185,7 @@ export function GitStartPanel() {
           {busy() === "start" ? "Запускаем…" : "Запустить с Git"}
         </button>
       </form>
+      <RoutingPreview task={task()} />
       <Show when={receipt()}>
         {(run) => (
           <div class="git-start-receipt" role="status">
