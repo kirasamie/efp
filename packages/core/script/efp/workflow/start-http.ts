@@ -2,6 +2,9 @@ import { StartWorkflow, WorkflowRunId } from "@opencode/schema/efp-workflow"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { gitWorkspaceLayer } from "./git-workspace"
 import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
+import { providerAttemptHttp } from "./provider-attempt-http"
+import { providerObservationLayer, type ProviderObservationConfig } from "./provider-observation"
+import { providerTextLayer, type ProviderTextConfig } from "./provider-text"
 import { runEventHttp } from "./run-event-http"
 import { runReportHttp } from "./run-report-http"
 import { RunService, runServiceLayer, startFailure } from "./run-service"
@@ -23,10 +26,17 @@ export function startWorkflowRoutes(options: {
   readonly repoRoot?: string
   readonly webOrigin: string
   readonly dbPath: string
+  readonly providerConfig?: ProviderTextConfig
+  readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
+  readonly observationConfig?: ProviderObservationConfig
 }) {
   const runtime = ManagedRuntime.make(
-    runServiceLayer.pipe(
-      Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), runStoreLayer(options.dbPath))),
+    Layer.mergeAll(
+      runServiceLayer.pipe(
+        Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), runStoreLayer(options.dbPath))),
+      ),
+      providerTextLayer(options.providerConfig, options.providerOptions),
+      providerObservationLayer(options.observationConfig),
     ),
   )
   /** Serves only authorized reads of local history and rejects unknown or duplicate query parameters. */
@@ -71,7 +81,7 @@ export function startWorkflowRoutes(options: {
   /** Dispatches the loopback workflow API and maps failures at the HTTP boundary. */
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
-    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report)$/.exec(path)
+    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts)$/.exec(path)
     if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal) return
 
     if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(request.headers.get("host") ?? "")) {
@@ -79,6 +89,14 @@ export function startWorkflowRoutes(options: {
     }
 
     if (journal) {
+      if (journal[2] === "provider-attempts") {
+        return runtime.runPromise(
+          providerAttemptHttp(request, journal[1], options.webOrigin, options.providerConfig).pipe(
+            Effect.catch((error) => Effect.succeed(failureResponse(error))),
+          ),
+          { signal: request.signal },
+        )
+      }
       const effect =
         journal[2] === "report"
           ? runReportHttp(request, journal[1])

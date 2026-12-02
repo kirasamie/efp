@@ -23,6 +23,8 @@ const failureMessages: Record<GitStartError["code"], string> = {
   "sequence-changed": "История запуска обновилась. Проверь данные Git.",
   "invalid-transition": "Сервис отклонил действие для текущего состояния запуска.",
   "run-not-found": "Не удалось найти этот запуск в истории.",
+  "provider-unconfigured": "Провайдер моделей пока не настроен.",
+  "provider-in-progress": "Проверка модели уже запущена.",
   "service-unavailable": "Локальный workflow-сервис сейчас недоступен. Проверь его и повтори попытку.",
   "network-unavailable": "Нет связи с локальным workflow-сервисом. Проверь его и повтори попытку.",
   "invalid-response": "Локальный workflow-сервис вернул неожиданный ответ. Проверь его и повтори попытку.",

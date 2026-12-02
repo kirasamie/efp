@@ -49,9 +49,10 @@
   {
     "id": "agent-results",
     "title": "Агенты и результаты",
-    "detail": "Исполнители, доказательства выполнения и учёт известного расхода токенов.",
-    "status": "planned",
-    "scope": "mvp"
+    "detail": "Отчёт запуска с исходным SHA и событием принятия. Вклад ролей появится при подключении исполнителей.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/46926441993"
   },
   {
     "id": "provider-trace",
@@ -84,15 +85,15 @@
   {
     "id": "release-security",
     "title": "Security-гейт",
-    "detail": "SBOM и блокирующая проверка HIGH и CRITICAL перед продвижением в main.",
-    "status": "in-progress",
+    "detail": "SBOM и блокирующая проверка HIGH и CRITICAL после функциональных сценариев MVP, перед продвижением в main.",
+    "status": "planned",
     "scope": "mvp"
   },
   {
     "id": "dependency-remediation",
     "title": "Устранение HIGH и CRITICAL",
-    "detail": "Обновление унаследованных зависимостей форка и повторная регрессия.",
-    "status": "blocked",
+    "detail": "Отдельная ветка обновления унаследованных зависимостей после функциональных сценариев MVP.",
+    "status": "planned",
     "scope": "mvp"
   },
   {

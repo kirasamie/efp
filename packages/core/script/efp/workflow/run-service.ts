@@ -1,6 +1,7 @@
 import type {
   StartWorkflow,
   WorkflowFailure,
+  WorkflowProviderAttempt,
   WorkflowRepository,
   WorkflowRun,
   WorkflowRunCommand,
@@ -50,6 +51,14 @@ export class RunService extends Context.Service<
     readonly get: (runId: string) => Effect.Effect<WorkflowRun, RunError>
     /** Reads a persisted run report scoped to the configured worktree. */
     readonly report: (runId: string) => Effect.Effect<WorkflowRunReport, RunError>
+    /** Pins a local provider check to the configured worktree and a new or existing receipt. */
+    readonly reserveProviderAttempt: (
+      runId: string,
+      requestId: string,
+      attempt: WorkflowProviderAttempt,
+    ) => Effect.Effect<{ fresh: boolean; attempt: WorkflowProviderAttempt }, RunError>
+    /** Saves the final receipt of an admitted provider check. */
+    readonly finishProviderAttempt: (attempt: WorkflowProviderAttempt) => Effect.Effect<void, RunError>
     /** Reads the journal in ascending order for the selected run. */
     readonly events: (runId: string, after: number, limit: number) => Effect.Effect<WorkflowRunEventPage, RunError>
     /** Applies a local pause or continuation while preserving optimistic sequence checks. */
@@ -169,6 +178,11 @@ export const runServiceLayer = Layer.effect(
       events,
       command,
       report,
+      reserveProviderAttempt: (runId, requestId, attempt) =>
+        git
+          .identify()
+          .pipe(Effect.flatMap((repoId) => store.reserveProviderAttempt(repoId, runId, requestId, attempt))),
+      finishProviderAttempt: store.finishProviderAttempt,
     })
   }),
 )

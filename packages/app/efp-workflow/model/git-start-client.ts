@@ -1,5 +1,6 @@
 import {
   WorkflowFailure,
+  WorkflowProviderAttempt,
   WorkflowRepository,
   WorkflowRun,
   WorkflowRunCommandResult,
@@ -27,6 +28,7 @@ export class GitStartClient extends Context.Service<
     readonly list: (input: RunPageQuery) => Effect.Effect<WorkflowRunPage, GitStartError>
     readonly run: (runId: string) => Effect.Effect<WorkflowRun, GitStartError>
     readonly report: (runId: string) => Effect.Effect<WorkflowRunReport, GitStartError>
+    readonly testProvider: (runId: string, requestId: string) => Effect.Effect<WorkflowProviderAttempt, GitStartError>
     readonly events: (runId: string, input: EventPageQuery) => Effect.Effect<WorkflowRunEventPage, GitStartError>
     readonly command: (
       runId: string,
@@ -39,6 +41,7 @@ const decodeRepository = Schema.decodeUnknownEffect(WorkflowRepository)
 const decodeRun = Schema.decodeUnknownEffect(WorkflowRun)
 const decodeRunPage = Schema.decodeUnknownEffect(WorkflowRunPage)
 const decodeReport = Schema.decodeUnknownEffect(WorkflowRunReport)
+const decodeAttempt = Schema.decodeUnknownEffect(WorkflowProviderAttempt)
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeFailure = Schema.decodeUnknownEffect(WorkflowFailure)
 const decodeEvents = Schema.decodeUnknownEffect(WorkflowRunEventPage)
@@ -119,6 +122,13 @@ export const gitStartHttpLayer = Layer.succeed(
     },
     run: (runId) => runRequest(runId, "", { method: "GET" }, decodeRun),
     report: (runId) => runRequest(runId, "/report", { method: "GET" }, decodeReport),
+    testProvider: (runId, requestId) =>
+      runRequest(
+        runId,
+        "/provider-attempts",
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId }) },
+        decodeAttempt,
+      ),
     events: (runId, { limit, after }) => {
       const params = new URLSearchParams({ limit: String(limit) })
 
@@ -183,6 +193,12 @@ export const readGitReport = Effect.fnUntraced(function* (runId: string) {
   const client = yield* GitStartClient
 
   return yield* client.report(runId)
+})
+
+/** Performs one explicitly requested synthetic provider check. */
+export const testGitProvider = Effect.fnUntraced(function* (runId: string, requestId: string) {
+  const client = yield* GitStartClient
+  return yield* client.testProvider(runId, requestId)
 })
 
 /** Reads the current run status and one page of its persisted journal. */

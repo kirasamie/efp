@@ -126,6 +126,7 @@ test("reports the pinned admission, latest control state and unknown usage after
         roles: [],
         criteria: [],
         usage: { knownTokens: null, measuredAttempts: 0, totalAttempts: 0 },
+        providerAttempts: [],
       } satisfies WorkflowRunReport
       expect(await report(url, run.runId)).toEqual(expected)
       await command(url, run.runId, { command: "stop", requestId: "stop-report-run", expectedSequence: 1 })

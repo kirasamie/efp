@@ -89,6 +89,38 @@ export type WorkflowRunCommandResult = typeof WorkflowRunCommandResult.Type
 const AttemptCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const KnownTokens = Schema.NullOr(AttemptCount)
 
+/** Counts reported by the provider for a single generation. */
+export const WorkflowProviderUsage = Schema.Struct({
+  inputTokens: AttemptCount,
+  outputTokens: AttemptCount,
+  totalTokens: AttemptCount,
+})
+
+/** Public status and usage for a synthetic provider attempt; request and response content stay out of the report. */
+export const WorkflowProviderAttempt = Schema.Struct({
+  attemptId: Identifier,
+  provider: Schema.String,
+  model: Schema.String,
+  status: Schema.Literals(["pending", "succeeded", "failed", "unknown"]),
+  startedAt: Schema.Int,
+  finishedAt: Schema.NullOr(Schema.Int),
+  usage: Schema.NullOr(WorkflowProviderUsage),
+  failure: Schema.NullOr(
+    Schema.Literals([
+      "provider-auth",
+      "provider-rate-limit",
+      "provider-timeout",
+      "provider-unavailable",
+      "provider-invalid-response",
+    ]),
+  ),
+})
+
+export type WorkflowProviderAttempt = typeof WorkflowProviderAttempt.Type
+
+/** Idempotency key for a user-initiated synthetic provider check. */
+export const StartWorkflowProviderAttempt = Schema.Struct({ requestId: Identifier })
+
 /** Snapshot of evidence, role contributions, and measured usage for a persisted run. */
 export const WorkflowRunReport = Schema.Struct({
   runId: WorkflowRunId,
@@ -106,6 +138,7 @@ export const WorkflowRunReport = Schema.Struct({
     Schema.Struct({ label: Schema.String, status: Schema.Literals(["passed", "failed", "unknown"]) }),
   ),
   usage: Schema.Struct({ knownTokens: KnownTokens, measuredAttempts: AttemptCount, totalAttempts: AttemptCount }),
+  providerAttempts: Schema.Array(WorkflowProviderAttempt),
 })
 
 export type WorkflowRunReport = typeof WorkflowRunReport.Type
@@ -125,6 +158,8 @@ const FailureCode = Schema.Literals([
   "invalid-transition",
   "request-conflict",
   "service-unavailable",
+  "provider-unconfigured",
+  "provider-in-progress",
 ])
 
 /** Public failure body with an updated revision when available. */
