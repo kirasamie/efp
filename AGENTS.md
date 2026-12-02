@@ -7,6 +7,8 @@ Use main for releases and develop for integration. Start feature/<short_descript
 
 After deployment of develop, the testing agent runs regression tests against the deployed revision, records results and evidence, and returns a verdict. Missing evidence, stale SHA, unavailable checks or regression block promotion to main. A passing report makes a release eligible for maintainer review. Push, merge and deploy require the authorization for the operation and environment.
 
+Before promoting to main, verify a successful `EFP release security` push run on develop for the exact approved SHA and confirm its uploaded SBOM and audit results. HIGH or CRITICAL findings, failed scans, and unavailable evidence block promotion.
+
 For `/push <next_name>`, load `.agents/skills/push/SKILL.md`. The argument names the successor of the feature being published.
 
 Use the target repository's PR template. Before integration, read PR conversation comments, inline reviews, review decisions, labels and checks for the current head. Verify and resolve active bot findings in scope and confirm the resulting status.

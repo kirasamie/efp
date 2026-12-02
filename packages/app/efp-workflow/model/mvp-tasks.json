@@ -49,9 +49,10 @@
   {
     "id": "agent-results",
     "title": "Агенты и результаты",
-    "detail": "Исполнители, доказательства выполнения и учёт известного расхода токенов.",
-    "status": "planned",
-    "scope": "mvp"
+    "detail": "Реальный отчёт показывает доказательство принятия. Вклад ролей и измерения появятся после подключения исполнителей.",
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/46926441993"
   },
   {
     "id": "provider-trace",

@@ -1,0 +1,89 @@
+name: EFP release security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [develop, main]
+permissions:
+  contents: read
+jobs:
+  release-security:
+    name: EFP release security
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SYFT_CHECK_FOR_APP_UPDATE: "false"
+      SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES: "true"
+      GRYPE_CHECK_FOR_APP_UPDATE: "false"
+      GRYPE_DB_REQUIRE_UPDATE_CHECK: "true"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install Bun for the lockfile audit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
+          echo "$RUNNER_TEMP/efp-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install pinned scanners
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/efp-security/bin"
+          cd "$RUNNER_TEMP/efp-security"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz \
+            --output syft.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/anchore/grype/releases/download/v0.122.0/grype_0.122.0_linux_amd64.tar.gz \
+            --output grype.tar.gz
+          sha256sum --check <<'CHECKSUMS'
+          ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b  syft.tar.gz
+          e697e6f7224637df87e267e4318cc027feae99a8e1b80280241d32b9ee5d4920  grype.tar.gz
+          CHECKSUMS
+          tar --extract --gzip --file syft.tar.gz --directory bin syft
+          tar --extract --gzip --file grype.tar.gz --directory bin grype
+          echo "$RUNNER_TEMP/efp-security/bin" >> "$GITHUB_PATH"
+      - name: Generate and verify SBOM
+        id: sbom
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/efp-release-report"
+          mkdir -p "$report"
+          printf '{}\n' > "$RUNNER_TEMP/efp-security/config.yaml"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -s bun.lock
+          syft --config "$RUNNER_TEMP/efp-security/config.yaml" scan dir:. \
+            --source-name efp --source-version "$GITHUB_SHA" --exclude './.git/**' \
+            --output "cyclonedx-json=$report/sbom.cdx.json" \
+            --output "syft-json=$RUNNER_TEMP/efp-security/syft.json"
+          bun script/efp/release-security-coverage.mjs "$report/sbom.cdx.json"
+          printf '%s\n' "$GITHUB_SHA" > "$report/revision.txt"
+      - name: Reject HIGH and CRITICAL dependency findings
+        run: |
+          set -euo pipefail
+          export GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/efp-grype-db"
+          grype --config "$RUNNER_TEMP/efp-security/config.yaml" "sbom:$RUNNER_TEMP/efp-security/syft.json" \
+            --fail-on high --output "json=$RUNNER_TEMP/efp-release-report/vulnerabilities.json"
+      - name: Audit JavaScript lockfiles against npm advisories
+        if: ${{ !cancelled() && steps.sbom.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/efp-release-report"
+          status=0
+          bun audit --audit-level=high --json > "$report/npm-advisories.json" || status=1
+          (cd sdks/vscode && bun audit --audit-level=high --json) > "$report/vscode-npm-advisories.json" || status=1
+          for tool in cf wrangler; do
+            (cd ".github/release/$tool" && npm audit --package-lock-only --audit-level=high --json) \
+              > "$report/$tool-npm-advisories.json" || status=1
+          done
+          exit "$status"
+      - name: Upload security evidence
+        if: ${{ !cancelled() && steps.sbom.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: efp-release-security-${{ github.sha }}
+          path: ${{ runner.temp }}/efp-release-report
+          if-no-files-found: error
+          retention-days: 14
