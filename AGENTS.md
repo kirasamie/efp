@@ -9,6 +9,8 @@ After deployment of develop, the testing agent runs regression tests against the
 
 For `/push <next_name>`, load `.agents/skills/push/SKILL.md`. The argument names the successor of the feature being published.
 
+Use the target repository's PR template. Before integration, read PR conversation comments, inline reviews, review decisions, labels and checks for the current head. Verify and resolve active bot findings in scope and confirm the resulting status.
+
 ## EFP architecture and Effect
 
 - Before generating or changing EFP code, read the project skill `.agents/skills/efp-effect-development/SKILL.md`, the repository Effect skill and the guidance shipped with the pinned Effect package. Check the exact APIs against the official docs and source for that version.
