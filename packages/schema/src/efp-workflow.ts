@@ -86,6 +86,30 @@ export const WorkflowRunCommandResult = Schema.Struct({ run: WorkflowRun, event:
 
 export type WorkflowRunCommandResult = typeof WorkflowRunCommandResult.Type
 
+const AttemptCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const KnownTokens = Schema.NullOr(AttemptCount)
+
+/** Snapshot of evidence, role contributions, and measured usage for a persisted run. */
+export const WorkflowRunReport = Schema.Struct({
+  runId: WorkflowRunId,
+  baseRevision: GitRevision,
+  status: WorkflowRunStatus,
+  asOfSequence: WorkflowEventSequence,
+  admission: Schema.Struct({
+    ...WorkflowRunEvent.fields,
+    sequence: Schema.Literal(1),
+    type: Schema.Literal("run.accepted"),
+  }),
+  outcome: Schema.Literal("unverified"),
+  roles: Schema.Array(Schema.Struct({ role: Schema.String, attempts: AttemptCount, knownTokens: KnownTokens })),
+  criteria: Schema.Array(
+    Schema.Struct({ label: Schema.String, status: Schema.Literals(["passed", "failed", "unknown"]) }),
+  ),
+  usage: Schema.Struct({ knownTokens: KnownTokens, measuredAttempts: AttemptCount, totalAttempts: AttemptCount }),
+})
+
+export type WorkflowRunReport = typeof WorkflowRunReport.Type
+
 /** Safe failure codes exposed by the local workflow HTTP service. */
 const FailureCode = Schema.Literals([
   "invalid-input",

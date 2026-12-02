@@ -6,6 +6,7 @@ import type {
   WorkflowRunCommand,
   WorkflowRunCommandResult,
   WorkflowRunEventPage,
+  WorkflowRunReport,
   WorkflowRunPage,
 } from "@opencode/schema/efp-workflow"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
@@ -47,6 +48,8 @@ export class RunService extends Context.Service<
     readonly history: (input: RunHistoryInput) => Effect.Effect<WorkflowRunPage, RunError>
     /** Opens the requested run only if it belongs to the configured worktree. */
     readonly get: (runId: string) => Effect.Effect<WorkflowRun, RunError>
+    /** Reads a persisted run report scoped to the configured worktree. */
+    readonly report: (runId: string) => Effect.Effect<WorkflowRunReport, RunError>
     /** Reads the journal in ascending order for the selected run. */
     readonly events: (runId: string, after: number, limit: number) => Effect.Effect<WorkflowRunEventPage, RunError>
     /** Applies a local pause or continuation while preserving optimistic sequence checks. */
@@ -150,6 +153,14 @@ export const runServiceLayer = Layer.effect(
       return yield* store.command(repoId, runId, input)
     })
 
+    const report = Effect.fn("EFP.RunService.report")(function* (runId: string) {
+      const repoId = yield* git.identify()
+      const snapshot = yield* store.report(repoId, runId)
+      if (!snapshot) return yield* new WorkflowRunError({ code: "run-not-found" })
+
+      return snapshot
+    })
+
     return RunService.of({
       repository: git.read,
       start: (input) => admission.withPermit(start(input)),
@@ -157,6 +168,7 @@ export const runServiceLayer = Layer.effect(
       get,
       events,
       command,
+      report,
     })
   }),
 )

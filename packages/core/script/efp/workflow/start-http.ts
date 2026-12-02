@@ -3,6 +3,7 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { gitWorkspaceLayer } from "./git-workspace"
 import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import { runEventHttp } from "./run-event-http"
+import { runReportHttp } from "./run-report-http"
 import { RunService, runServiceLayer, startFailure } from "./run-service"
 import { runStoreLayer } from "./run-store"
 
@@ -70,7 +71,7 @@ export function startWorkflowRoutes(options: {
   /** Dispatches the loopback workflow API and maps failures at the HTTP boundary. */
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
-    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands)$/.exec(path)
+    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report)$/.exec(path)
     if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal) return
 
     if (!/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(request.headers.get("host") ?? "")) {
@@ -78,7 +79,10 @@ export function startWorkflowRoutes(options: {
     }
 
     if (journal) {
-      const effect = runEventHttp(request, journal[1], journal[2] === "events", options.webOrigin)
+      const effect =
+        journal[2] === "report"
+          ? runReportHttp(request, journal[1])
+          : runEventHttp(request, journal[1], journal[2] === "events", options.webOrigin)
       return runtime.runPromise(effect.pipe(Effect.catch((error) => Effect.succeed(failureResponse(error)))), {
         signal: request.signal,
       })

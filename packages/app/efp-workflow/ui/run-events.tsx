@@ -2,7 +2,7 @@ import type { WorkflowRunCommand } from "@opencode/schema/efp-workflow"
 import { For, Show } from "solid-js"
 import type { GitStartError } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
-import { historyHref } from "./route"
+import { historyHref, reportHref } from "./route"
 import { createRunEventsController, isCommandOutcomeUnknown } from "./run-events-controller"
 import { workflowRunStatus } from "./run-labels"
 import "./debug-page.css"
@@ -71,6 +71,9 @@ export function RunEvents(props: { runId: string }) {
         <div class="toolbar-actions">
           <WorkflowLink class="button" href={historyHref(props.runId)}>
             К карточке
+          </WorkflowLink>
+          <WorkflowLink class="button" href={reportHref(props.runId)}>
+            Открыть отчёт
           </WorkflowLink>
           <button class="button" disabled={commandBusy() || state().tag === "loading"} onClick={refresh}>
             Обновить журнал

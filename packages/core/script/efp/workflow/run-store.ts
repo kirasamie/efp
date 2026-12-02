@@ -5,6 +5,7 @@ import {
   type WorkflowRunCommand,
   type WorkflowRunCommandResult,
   type WorkflowRunEvent,
+  type WorkflowRunReport,
 } from "@opencode/schema/efp-workflow"
 import { Context, Data, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -12,6 +13,7 @@ import { mkdir, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { restrictToOwner } from "../../../src/database/file-access"
 import { createRunEventStore } from "./run-events-store"
+import { readRunReport } from "./run-report-store"
 
 /** A storage failure mapped to a generic response without exposing local database details. */
 export class RunStoreError extends Data.TaggedError("EFP/RunStoreError") {}
@@ -53,6 +55,8 @@ export class RunStore extends Context.Service<
     readonly list: (repoId: string, filter: RunPageFilter) => Effect.Effect<readonly StoredRun[], RunStoreError>
     /** Reads one run within the configured worktree. */
     readonly get: (repoId: string, runId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
+    /** Reads one consistent report snapshot within the configured worktree. */
+    readonly report: (repoId: string, runId: string) => Effect.Effect<WorkflowRunReport | undefined, RunStoreError>
     /** Loads the next window of authorized journal entries. */
     readonly events: (
       repoId: string,
@@ -195,6 +199,7 @@ const storeLayer = Layer.effect(
     })
 
     return RunStore.of({
+      report: (repoId, runId) => readRunReport(sql, repoId, runId).pipe(Effect.mapError(storeError)),
       byRequest,
       admit,
       list,

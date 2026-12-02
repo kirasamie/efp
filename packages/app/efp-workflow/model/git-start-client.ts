@@ -6,6 +6,7 @@ import {
   WorkflowRunEventPage,
   WorkflowRunId,
   WorkflowRunPage,
+  WorkflowRunReport,
   type StartWorkflow,
   type WorkflowRunCommand,
 } from "@opencode/schema/efp-workflow"
@@ -25,6 +26,7 @@ export class GitStartClient extends Context.Service<
     readonly start: (input: StartWorkflow) => Effect.Effect<WorkflowRun, GitStartError>
     readonly list: (input: RunPageQuery) => Effect.Effect<WorkflowRunPage, GitStartError>
     readonly run: (runId: string) => Effect.Effect<WorkflowRun, GitStartError>
+    readonly report: (runId: string) => Effect.Effect<WorkflowRunReport, GitStartError>
     readonly events: (runId: string, input: EventPageQuery) => Effect.Effect<WorkflowRunEventPage, GitStartError>
     readonly command: (
       runId: string,
@@ -36,6 +38,7 @@ export class GitStartClient extends Context.Service<
 const decodeRepository = Schema.decodeUnknownEffect(WorkflowRepository)
 const decodeRun = Schema.decodeUnknownEffect(WorkflowRun)
 const decodeRunPage = Schema.decodeUnknownEffect(WorkflowRunPage)
+const decodeReport = Schema.decodeUnknownEffect(WorkflowRunReport)
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeFailure = Schema.decodeUnknownEffect(WorkflowFailure)
 const decodeEvents = Schema.decodeUnknownEffect(WorkflowRunEventPage)
@@ -115,6 +118,7 @@ export const gitStartHttpLayer = Layer.succeed(
       return request(`/api/efp/runs?${params}`, { method: "GET", headers }, decodeRunPage)
     },
     run: (runId) => runRequest(runId, "", { method: "GET" }, decodeRun),
+    report: (runId) => runRequest(runId, "/report", { method: "GET" }, decodeReport),
     events: (runId, { limit, after }) => {
       const params = new URLSearchParams({ limit: String(limit) })
 
@@ -172,6 +176,13 @@ export const readGitRun = Effect.fnUntraced(function* (runId: string) {
   const client = yield* GitStartClient
 
   return yield* client.run(runId)
+})
+
+/** Reads the recorded evidence and measurements for one persisted run. */
+export const readGitReport = Effect.fnUntraced(function* (runId: string) {
+  const client = yield* GitStartClient
+
+  return yield* client.report(runId)
 })
 
 /** Reads the current run status and one page of its persisted journal. */
