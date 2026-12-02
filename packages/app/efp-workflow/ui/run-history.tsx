@@ -3,7 +3,7 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Match, Show, Switch, batch, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
-import { eventsHref, historyHref } from "./route"
+import { eventsHref, historyHref, reportHref } from "./route"
 import { workflowRunStatus } from "./run-labels"
 import "./run-catalog.css"
 
@@ -227,6 +227,9 @@ export function RunHistory(props: { requestedRun: string | null }) {
               </dl>
               <WorkflowLink class="button" href={eventsHref(item().runId)}>
                 Открыть журнал
+              </WorkflowLink>
+              <WorkflowLink class="button" href={reportHref(item().runId)}>
+                Открыть отчёт
               </WorkflowLink>
             </div>
           )}

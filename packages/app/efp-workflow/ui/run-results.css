@@ -1,0 +1,53 @@
+.run-results-id {
+  overflow-wrap: anywhere;
+}
+
+.run-results-meta {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+}
+
+.run-results-meta div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.run-results-meta dt {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.run-results-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.83rem;
+}
+
+.run-results-activity {
+  grid-column: 1 / -1;
+}
+
+.run-results-role-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.run-results-role-list .role-row {
+  grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, 11rem));
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 470px) {
+  .run-results-role-list .role-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .run-results-role-list .role-row > strong {
+    grid-column: 1 / -1;
+  }
+}

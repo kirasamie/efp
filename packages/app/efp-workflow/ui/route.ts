@@ -1,4 +1,4 @@
-export type View = "pipeline" | "agents" | "debug" | "runs" | "events" | "demo-runs" | "mvp"
+export type View = "pipeline" | "agents" | "debug" | "runs" | "events" | "report" | "demo-runs" | "mvp"
 
 /** Resolves the current page and preserves old journal links. */
 export function resolveView(value: string | null, hash: string): View {
@@ -7,6 +7,7 @@ export function resolveView(value: string | null, hash: string): View {
     value === "debug" ||
     value === "runs" ||
     value === "events" ||
+    value === "report" ||
     value === "demo-runs" ||
     value === "mvp"
   )
@@ -36,6 +37,11 @@ export function historyHref(runId?: string) {
 /** Links to the real event journal for one persisted run. */
 export function eventsHref(runId: string) {
   return runHref(runId, "events")
+}
+
+/** Links to the real evidence report for one persisted run. */
+export function reportHref(runId: string) {
+  return runHref(runId, "report")
 }
 
 /** Links to the project roadmap independently of the selected workflow run. */

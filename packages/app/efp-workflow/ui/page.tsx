@@ -13,12 +13,13 @@ import { Inspector } from "./inspector"
 import { MvpRoadmap } from "./mvp-roadmap"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
 import { Pipeline } from "./pipeline"
-import { historyHref, mvpHref, runHref, type View } from "./route"
+import { historyHref, mvpHref, reportHref, runHref, type View } from "./route"
 import { runLabel, scenarioLabels } from "./run-labels"
 import { RunCatalog } from "./run-catalog"
 import { RunEvents } from "./run-events"
 import { RunHistory } from "./run-history"
 import { RunList } from "./run-list"
+import { RunResults } from "./run-results"
 import { ThemeSwitch } from "./theme-switch"
 
 const tokensFormat = new Intl.NumberFormat("ru-RU")
@@ -42,7 +43,14 @@ export function WorkflowPage(props: {
   const state = controller.state
   const [scenario, setScenario] = createSignal<Scenario>(state.run.scenario)
   const current = () => state.run
-  const isDemoView = () => props.view !== "runs" && props.view !== "events" && props.view !== "mvp"
+  const realRunId = () =>
+    props.view === "runs" || props.view === "events" || props.view === "report" ? props.requestedRun : null
+  const agentReportHref = createMemo(() => {
+    const runId = realRunId()
+    return runId ? reportHref(runId) : runHref(current().runId, "agents")
+  })
+  const isDemoView = () =>
+    props.view === "pipeline" || props.view === "agents" || props.view === "debug" || props.view === "demo-runs"
   const requested = createMemo(() => state.runs.find((run) => run.runId === props.requestedRun))
   const selected = () => steps[state.selected]
   const status = (index: number) => stageStatus(current(), index)
@@ -97,10 +105,10 @@ export function WorkflowPage(props: {
               Демо-журнал
             </WorkflowLink>
             <WorkflowLink
-              href={runHref(current().runId, "agents")}
-              aria-current={props.view === "agents" ? "page" : undefined}
+              href={agentReportHref()}
+              aria-current={props.view === "agents" || props.view === "report" ? "page" : undefined}
             >
-              Агенты и результаты
+              {realRunId() ? "Агенты и результаты" : "Демо-отчёт"}
             </WorkflowLink>
             <WorkflowLink href={mvpHref()} aria-current={props.view === "mvp" ? "page" : undefined}>
               До MVP · {mvpCompletion.percent}%
@@ -259,6 +267,19 @@ export function WorkflowPage(props: {
         </Show>
         <Show when={props.view === "demo-runs"}>
           <RunCatalog runs={state.runs} selected={current().runId} />
+        </Show>
+        <Show when={props.view === "report"}>
+          <Show
+            when={props.requestedRun}
+            keyed
+            fallback={
+              <p class="error-notice" role="alert">
+                Укажи ID запуска.
+              </p>
+            }
+          >
+            {(runId) => <RunResults runId={runId} />}
+          </Show>
         </Show>
         <Show when={isDemoView()}>
           <p class="sr-only" aria-live="polite">
