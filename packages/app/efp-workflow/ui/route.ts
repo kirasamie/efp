@@ -1,8 +1,8 @@
-export type View = "pipeline" | "agents" | "debug" | "runs"
+export type View = "pipeline" | "agents" | "debug" | "runs" | "demo-runs"
 
 /** Resolves the current page and preserves old journal links. */
 export function resolveView(value: string | null, hash: string): View {
-  if (value === "agents" || value === "debug" || value === "runs") return value
+  if (value === "agents" || value === "debug" || value === "runs" || value === "demo-runs") return value
 
   return hash === "#journal" ? "debug" : "pipeline"
 }
@@ -12,6 +12,15 @@ export function runHref(runId: string, view: View = "pipeline") {
   const query = new URLSearchParams({ run: runId })
 
   if (view !== "pipeline") query.set("view", view)
+
+  return `?${query}`
+}
+
+/** Links to the real history or one of its persisted runs. */
+export function historyHref(runId?: string) {
+  const query = new URLSearchParams({ view: "runs" })
+
+  if (runId) query.set("run", runId)
 
   return `?${query}`
 }

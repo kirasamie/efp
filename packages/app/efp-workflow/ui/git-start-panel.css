@@ -82,6 +82,10 @@
   margin-bottom: 0;
 }
 
+.git-start-receipt .button {
+  margin-top: 12px;
+}
+
 .git-start-task-copy {
   white-space: pre-wrap;
 }

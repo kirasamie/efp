@@ -10,8 +10,8 @@ export function RunList(props: { runs: readonly Run[]; selected: string; playing
     <section class="run-list" aria-labelledby="run-list-title">
       <div class="section-heading">
         <h2 id="run-list-title">Недавние запуски</h2>
-        <WorkflowLink class="jump" href={runHref(props.selected, "runs")}>
-          Вся история · {props.runs.length}
+        <WorkflowLink class="jump" href={runHref(props.selected, "demo-runs")}>
+          Демо-история · {props.runs.length}
         </WorkflowLink>
       </div>
       <div class="run-cards">

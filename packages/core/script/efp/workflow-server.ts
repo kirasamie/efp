@@ -1,4 +1,6 @@
+import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
+import { join } from "node:path"
 import { evaluateRegression } from "./regression"
 import { startWorkflowRoutes } from "./workflow/start-http"
 
@@ -8,14 +10,18 @@ const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Sche
 export function startWorkflowServer(
   port = 4318,
   deployedRevision = process.env.EFP_REVISION,
-  options = {
+  options: { readonly repoRoot?: string; readonly webOrigin: string; readonly dbPath?: string } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
+    dbPath: process.env.EFP_WORKFLOW_DB,
   },
 ) {
   if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision))
     throw new Error("Invalid EFP_REVISION")
-  const routes = startWorkflowRoutes(options)
+  const routes = startWorkflowRoutes({
+    ...options,
+    dbPath: options.dbPath ?? join(Global.Path.data, "efp-workflow", "runs.sqlite"),
+  })
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,

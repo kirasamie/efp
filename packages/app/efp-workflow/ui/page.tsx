@@ -11,9 +11,10 @@ import { GitStartPanel } from "./git-start-panel"
 import { Inspector } from "./inspector"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
 import { Pipeline } from "./pipeline"
-import { runHref, type View } from "./route"
+import { historyHref, runHref, type View } from "./route"
 import { runLabel, scenarioLabels } from "./run-labels"
 import { RunCatalog } from "./run-catalog"
+import { RunHistory } from "./run-history"
 import { RunList } from "./run-list"
 import { ThemeSwitch } from "./theme-switch"
 
@@ -52,8 +53,10 @@ export function WorkflowPage(props: {
 
   createEffect(
     on(
-      () => props.requestedRun,
-      () => controller.open(requested()?.runId ?? defaultRun.runId),
+      () => (props.view === "runs" ? undefined : props.requestedRun),
+      (runId) => {
+        if (runId !== undefined) controller.open(requested()?.runId ?? defaultRun.runId)
+      },
     ),
   )
 
@@ -79,10 +82,7 @@ export function WorkflowPage(props: {
             <WorkflowLink href={runHref(current().runId)} aria-current={props.view === "pipeline" ? "page" : undefined}>
               Пайплайн
             </WorkflowLink>
-            <WorkflowLink
-              href={runHref(current().runId, "runs")}
-              aria-current={props.view === "runs" ? "page" : undefined}
-            >
+            <WorkflowLink href={historyHref()} aria-current={props.view === "runs" ? "page" : undefined}>
               История запусков
             </WorkflowLink>
             <WorkflowLink
@@ -99,15 +99,17 @@ export function WorkflowPage(props: {
             </WorkflowLink>
           </nav>
           <div class="topbar-controls">
-            <span class="environment" title="События, токены и поставка сгенерированы для демонстрации">
-              <i></i> Демо-данные
-            </span>
+            <Show when={props.view !== "runs"}>
+              <span class="environment" title="События, токены и поставка сгенерированы для демонстрации">
+                <i></i> Демо-данные
+              </span>
+            </Show>
             <ThemeSwitch />
           </div>
         </div>
       </header>
       <main id="workflow-content" class="workspace" tabindex="-1">
-        <Show when={props.requestedRun && !requested()}>
+        <Show when={props.view !== "runs" && props.requestedRun && !requested()}>
           <p class="error-notice" role="status">
             Запуск по ссылке отсутствует в этой вкладке. Открыт первый доступный запуск.
           </p>
@@ -146,7 +148,7 @@ export function WorkflowPage(props: {
           </section>
           <RunList runs={state.runs} selected={current().runId} playing={state.playing} view={props.view} />
         </Show>
-        <Show when={state.failed}>
+        <Show when={props.view !== "runs" && state.failed}>
           <p class="error-notice" role="alert">
             Команда не выполнена. Открой запуск снова или создай новый.
           </p>
@@ -229,11 +231,16 @@ export function WorkflowPage(props: {
           <DebugPage run={current()} />
         </Show>
         <Show when={props.view === "runs"}>
+          <RunHistory requestedRun={props.requestedRun} />
+        </Show>
+        <Show when={props.view === "demo-runs"}>
           <RunCatalog runs={state.runs} selected={current().runId} />
         </Show>
-        <p class="sr-only" aria-live="polite">
-          {current().events.at(-1)?.message}
-        </p>
+        <Show when={props.view !== "runs"}>
+          <p class="sr-only" aria-live="polite">
+            {current().events.at(-1)?.message}
+          </p>
+        </Show>
       </main>
     </>
   )

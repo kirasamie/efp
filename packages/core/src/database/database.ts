@@ -5,10 +5,9 @@ import { sqliteLayer, supportsForeignKeyToggle, supportsTuningPragmas } from "#s
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
-import { closeSync, existsSync, openSync } from "node:fs"
-import { chmod } from "node:fs/promises"
 import { isAbsolute, join } from "path"
 import { DatabaseMigration } from "./migration.js"
+import { restrictToOwner } from "./file-access.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
 const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
@@ -81,23 +80,6 @@ export function layer(options: Options = { path: ":memory:" }) {
       yield* Effect.promise(() => restrictToOwner(file))
       return provide(file)
     }),
-  )
-}
-
-// SQLite creates new sidecars with the database's mode, but does not tighten existing sidecars.
-// Windows relies on the user profile directory's inherited ACLs instead of POSIX modes.
-async function restrictToOwner(filename: string) {
-  if (process.platform === "win32") return
-  // Opening and closing an existing database can release another connection's POSIX locks.
-  // Create missing files synchronously so another fiber cannot open one before it is restricted.
-  if (!existsSync(filename)) closeSync(openSync(filename, "a", 0o600))
-  await chmod(filename, 0o600)
-  await Promise.all(
-    [`${filename}-wal`, `${filename}-shm`].map((file) =>
-      chmod(file, 0o600).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error
-      }),
-    ),
   )
 }
 

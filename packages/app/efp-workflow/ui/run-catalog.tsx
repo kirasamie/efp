@@ -43,7 +43,7 @@ export function RunCatalog(props: { runs: readonly Run[]; selected: string }) {
       <section class="overview" aria-labelledby="catalog-title">
         <div>
           <div class="breadcrumb">Сервис сопровождения</div>
-          <h1 id="catalog-title">История запусков</h1>
+          <h1 id="catalog-title">История демо-запусков</h1>
         </div>
         <WorkflowLink class="button" href={runHref(props.selected)}>
           К текущему запуску

@@ -40,7 +40,7 @@ function git(root: string, ...args: string[]) {
 
 test("accepts one Git-pinned run per request and leaves refs and checkout intact", async () => {
   const root = await mkdtemp(join(tmpdir(), "efp-git-"))
-  const server = startWorkflowServer(0, undefined, { repoRoot: root, webOrigin: origin })
+  const server = startWorkflowServer(0, undefined, { repoRoot: root, webOrigin: origin, dbPath: ":memory:" })
   const context = new URL("/api/efp/repository", server.url)
   const runs = new URL("/api/efp/runs", server.url)
 
