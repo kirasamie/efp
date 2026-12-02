@@ -25,7 +25,8 @@ const localBun = ["bun.exe", "bun"].map((name) => resolve(localBin, name)).find(
 const env = { ...process.env, EFP_WORKSPACE_ROOT: workspace }
 
 if (localBun) {
-  const pathKey = process.platform === "win32" ? Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "Path" : "PATH"
+  const pathKey =
+    process.platform === "win32" ? (Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "Path") : "PATH"
   env[pathKey] = [localBin, env[pathKey]].filter(Boolean).join(delimiter)
 }
 
@@ -48,12 +49,14 @@ const modes = {
     "../../script/efp/launch.test.ts",
     "./script/efp/regression.test.ts",
     "./script/efp/workflow-server.test.ts",
+    "./script/efp/workflow/git-start.test.ts",
     ...args,
   ],
 }
 const cmd = modes[process.argv[2]]
 if (!cmd) throw new Error("Expected client, server, workflow, workflow-build or test")
 const result = spawnSync(localBun ?? "bun", cmd, { cwd: repo, env, stdio: "inherit" })
-if (result.error?.code === "ENOENT") console.error("Bun not found. Install the native Bun executable and add it to PATH.")
+if (result.error?.code === "ENOENT")
+  console.error("Bun not found. Install the native Bun executable and add it to PATH.")
 else if (result.error) console.error(result.error.message)
 process.exitCode = result.status ?? 1

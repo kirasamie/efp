@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [develop, main]
   push:
-    branches: [develop, 'feature/workflow_*']
+    branches: [develop, main, 'feature/workflow_*']
 permissions:
   contents: read
 jobs:
@@ -20,9 +20,13 @@ jobs:
       - run: npm install --prefix "$RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
       - run: echo "$RUNNER_TEMP/efp-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
+      - run: bun run check
       - run: bun run test:efp
       - if: ${{ hashFiles('packages/app/efp-workflow/index.html') != '' }}
         run: bun run build:workflow
+      - name: Build integrated OpenCode web client
+        if: ${{ github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+        run: bun run --cwd packages/app build
       - name: Verify workflow service for checked-out revision
         env:
           EFP_REVISION: ${{ github.sha }}

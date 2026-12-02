@@ -1,19 +1,38 @@
 import { Schema } from "effect"
 import { evaluateRegression } from "./regression"
+import { startWorkflowRoutes } from "./workflow/start-http"
 
-export function startWorkflowServer(port = 4318, deployedRevision = process.env.EFP_REVISION) {
-  if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision)) throw new Error("Invalid EFP_REVISION")
-  return Bun.serve({
+const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
+
+/** Starts the loopback workflow service and owns the Effect runtime behind its routes. */
+export function startWorkflowServer(
+  port = 4318,
+  deployedRevision = process.env.EFP_REVISION,
+  options = {
+    repoRoot: process.env.EFP_WORKFLOW_REPO,
+    webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
+  },
+) {
+  if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision))
+    throw new Error("Invalid EFP_REVISION")
+  const routes = startWorkflowRoutes(options)
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     maxRequestBodySize: 128 * 1024,
     async fetch(req) {
       const path = new URL(req.url).pathname
-      if (req.method === "GET" && path === "/health") return Response.json({ service: "efp-workflow", status: "ok", revision: deployedRevision ?? null })
+      if (req.method === "GET" && path === "/health") {
+        return Response.json({ service: "efp-workflow", status: "ok", revision: deployedRevision ?? null })
+      }
+
+      const response = await routes.handle(req, path)
+      if (response) return response
+
       if (path !== "/regression/evaluate") return new Response(null, { status: 404 })
       if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } })
       try {
-        const { revision, report } = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))(await req.json())
+        const { revision, report } = decodeRegression(await req.json())
         if (!deployedRevision) return Response.json({ error: "Instance revision is not configured" }, { status: 503 })
         if (revision !== deployedRevision) return Response.json({ verdict: "revision-mismatch" }, { status: 409 })
         const verdict = evaluateRegression(deployedRevision, report, ["api", "client", "recovery"])
@@ -22,8 +41,20 @@ export function startWorkflowServer(port = 4318, deployedRevision = process.env.
         return Response.json({ error: "Invalid regression input" }, { status: 400 })
       }
     },
+    error() {
+      return Response.json({ code: "service-unavailable" }, { status: 503 })
+    },
   })
+
+  return {
+    url: server.url,
+    async stop(force?: boolean) {
+      await server.stop(force)
+      await routes.dispose()
+    },
+  }
 }
+
 if (import.meta.main) {
   const port = Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid EFP_WORKFLOW_PORT")
