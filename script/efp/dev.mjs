@@ -39,7 +39,11 @@ const modes = {
     "script/efp/launch.ts",
     ...args.map((path) => resolve(caller, path)),
   ],
-  server: ["packages/core/script/efp/workflow-server.ts", ...args],
+  server: [
+    ...(existsSync(envFile) ? [`--env-file=${envFile}`] : []),
+    "packages/core/script/efp/workflow-server.ts",
+    ...args,
+  ],
   workflow: ["run", "--cwd", "packages/app", "dev:workflow", ...args],
   "workflow-build": ["run", "--cwd", "packages/app", "build:workflow", ...args],
   test: [
@@ -53,6 +57,9 @@ const modes = {
     "./script/efp/workflow/run-history.test.ts",
     "./script/efp/workflow/run-events.test.ts",
     "./script/efp/workflow/run-report.test.ts",
+    "./script/efp/workflow/provider-text.test.ts",
+    "./script/efp/workflow/provider-flow.test.ts",
+    "./script/efp/workflow/provider-observation.test.ts",
     "../app/efp-workflow/model/mvp-roadmap.test.ts",
     ...args,
   ],

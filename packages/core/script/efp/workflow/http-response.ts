@@ -17,6 +17,8 @@ const failureStatus: Record<WorkflowFailure["code"], number> = {
   "sequence-changed": 409,
   "invalid-transition": 409,
   "service-unavailable": 503,
+  "provider-unconfigured": 503,
+  "provider-in-progress": 409,
 }
 
 /** Sends a bounded error envelope without exposing storage or subprocess details. */

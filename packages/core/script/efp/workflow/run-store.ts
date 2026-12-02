@@ -2,6 +2,7 @@ import { SqliteClient } from "@effect/sql-sqlite-bun"
 import {
   WorkflowRun,
   type StartWorkflow,
+  type WorkflowProviderAttempt,
   type WorkflowRunCommand,
   type WorkflowRunCommandResult,
   type WorkflowRunEvent,
@@ -12,6 +13,7 @@ import { SqlClient } from "effect/sql"
 import { mkdir, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { restrictToOwner } from "../../../src/database/file-access"
+import { createProviderAttemptStore } from "./provider-attempt-store"
 import { createRunEventStore } from "./run-events-store"
 import { readRunReport } from "./run-report-store"
 
@@ -20,8 +22,22 @@ export class RunStoreError extends Data.TaggedError("EFP/RunStoreError") {}
 
 /** An operator command was stale, invalid, conflicting, or outside this repository. */
 export class RunCommandError extends Data.TaggedError("EFP/RunCommandError")<{
-  readonly code: "run-not-found" | "sequence-changed" | "invalid-transition" | "request-conflict"
+  readonly code:
+    | "run-not-found"
+    | "sequence-changed"
+    | "invalid-transition"
+    | "request-conflict"
+    | "provider-in-progress"
 }> {}
+
+const pendingWindowMs = 120_000
+
+/** Makes interrupted admissions visible after the adapter deadline without issuing another request. */
+function observeAttempt(attempt: WorkflowProviderAttempt, now: number): WorkflowProviderAttempt {
+  return attempt.status === "pending" && now - attempt.startedAt > pendingWindowMs
+    ? { ...attempt, status: "unknown" }
+    : attempt
+}
 
 /** Filters accepted runs by normalized text and a descending SQLite sequence. */
 export interface RunPageFilter {
@@ -57,6 +73,15 @@ export class RunStore extends Context.Service<
     readonly get: (repoId: string, runId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
     /** Reads one consistent report snapshot within the configured worktree. */
     readonly report: (repoId: string, runId: string) => Effect.Effect<WorkflowRunReport | undefined, RunStoreError>
+    /** Spends the idempotency key before the one authorized outbound request. */
+    readonly reserveProviderAttempt: (
+      repoId: string,
+      runId: string,
+      requestId: string,
+      attempt: WorkflowProviderAttempt,
+    ) => Effect.Effect<{ fresh: boolean; attempt: WorkflowProviderAttempt }, RunStoreError | RunCommandError>
+    /** Stores the terminal result of a provider call. */
+    readonly finishProviderAttempt: (attempt: WorkflowProviderAttempt) => Effect.Effect<void, RunStoreError>
     /** Loads the next window of authorized journal entries. */
     readonly events: (
       repoId: string,
@@ -105,6 +130,8 @@ const storeLayer = Layer.effect(
     `.pipe(Effect.mapError(storeError))
     const journal = createRunEventStore(sql)
     yield* journal.initialize.pipe(Effect.mapError(storeError))
+    const attempts = createProviderAttemptStore(sql)
+    yield* attempts.initialize.pipe(Effect.mapError(storeError))
 
     const projection = sql`
       seq AS sequence, repo_id AS repoId, run_id AS runId, branch,
@@ -198,8 +225,46 @@ const storeLayer = Layer.effect(
         .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
     })
 
+    const report = (repoId: string, runId: string) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const base = yield* readRunReport(sql, repoId, runId)
+            if (!base) return
+            const rows = yield* attempts.list(runId)
+            const now = Date.now()
+            return { ...base, providerAttempts: rows.map((attempt) => observeAttempt(attempt, now)) }
+          }),
+        )
+        .pipe(Effect.mapError(storeError))
+
+    const reserveProviderAttempt = (
+      repoId: string,
+      runId: string,
+      requestId: string,
+      attempt: WorkflowProviderAttempt,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const run = yield* get(repoId, runId)
+            if (!run) return yield* new RunCommandError({ code: "run-not-found" })
+            const replay = yield* attempts.byRequest(runId, requestId)
+            if (replay) return { fresh: false, attempt: observeAttempt(replay, attempt.startedAt) }
+            if (run.status !== "accepted") return yield* new RunCommandError({ code: "invalid-transition" })
+            if (yield* attempts.active(runId, attempt.startedAt - pendingWindowMs)) {
+              return yield* new RunCommandError({ code: "provider-in-progress" })
+            }
+            yield* attempts.insert(runId, requestId, attempt)
+            return { fresh: true, attempt }
+          }),
+        )
+        .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
+
     return RunStore.of({
-      report: (repoId, runId) => readRunReport(sql, repoId, runId).pipe(Effect.mapError(storeError)),
+      report,
+      reserveProviderAttempt,
+      finishProviderAttempt: (attempt) => attempts.finish(attempt).pipe(Effect.asVoid, Effect.mapError(storeError)),
       byRequest,
       admit,
       list,

@@ -53,6 +53,7 @@ export function readRunReport(sql: SqlClient.SqlClient, repoId: string, runId: s
         roles: [],
         criteria: [],
         usage: { knownTokens: null, measuredAttempts: 0, totalAttempts: 0 },
+        providerAttempts: [],
       }
     }),
   )

@@ -37,9 +37,10 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const fs = yield* FileSystem.FileSystem
 
-      // Repository selection and object lookup must ignore parent Git overrides.
+      // Give Git its usual platform environment without provider credentials or parent Git overrides.
+      const excludedEnv = /^(?:GIT_|AI_API_KEY$|EFP_LANGFUSE_(?:PUBLIC|SECRET)_KEY$)/i
       const env = {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !excludedEnv.test(key))),
         GIT_NO_LAZY_FETCH: "1",
         GIT_ALLOW_PROTOCOL: "",
         GIT_TERMINAL_PROMPT: "0",

@@ -2,6 +2,8 @@ import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
 import { join } from "node:path"
 import { evaluateRegression } from "./regression"
+import { readProviderObservationConfig, type ProviderObservationConfig } from "./workflow/provider-observation"
+import { readProviderTextConfig, type providerTextLayer, type ProviderTextConfig } from "./workflow/provider-text"
 import { startWorkflowRoutes } from "./workflow/start-http"
 
 const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
@@ -10,10 +12,19 @@ const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Sche
 export function startWorkflowServer(
   port = 4318,
   deployedRevision = process.env.EFP_REVISION,
-  options: { readonly repoRoot?: string; readonly webOrigin: string; readonly dbPath?: string } = {
+  options: {
+    readonly repoRoot?: string
+    readonly webOrigin: string
+    readonly dbPath?: string
+    readonly providerConfig?: ProviderTextConfig
+    readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
+    readonly observationConfig?: ProviderObservationConfig
+  } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,
+    providerConfig: readProviderTextConfig(process.env),
+    observationConfig: readProviderObservationConfig(process.env),
   },
 ) {
   if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision))
@@ -26,8 +37,12 @@ export function startWorkflowServer(
     hostname: "127.0.0.1",
     port,
     maxRequestBodySize: 128 * 1024,
-    async fetch(req) {
+    async fetch(req, server) {
       const path = new URL(req.url).pathname
+      if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/provider-attempts$/.test(path)) {
+        // Give the 30-second provider deadline time to return a typed receipt.
+        server.timeout(req, 40)
+      }
       if (req.method === "GET" && path === "/health") {
         return Response.json({ service: "efp-workflow", status: "ok", revision: deployedRevision ?? null })
       }

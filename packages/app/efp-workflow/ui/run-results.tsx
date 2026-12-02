@@ -3,6 +3,7 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitReport } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
+import { ProviderAttempts } from "./provider-attempts"
 import { eventsHref, historyHref } from "./route"
 import { workflowRunStatus } from "./run-labels"
 import "./run-results.css"
@@ -31,6 +32,7 @@ function admittedAt(value: number) {
 export function RunResults(props: { runId: string }) {
   const runtime = ManagedRuntime.make(gitStartHttpLayer)
   const [reload, setReload] = createSignal(0)
+  const [loading, setLoading] = createSignal(true)
   const [result, setResult] = createSignal<Result.Result<WorkflowRunReport, GitStartError>>()
   const report = () => {
     const current = result()
@@ -47,16 +49,28 @@ export function RunResults(props: { runId: string }) {
     const request = readGitReport(props.runId)
     const controller = new AbortController()
 
-    setResult(undefined)
+    setLoading(true)
     onCleanup(() => controller.abort())
-    void runtime.runPromise(Effect.result(request), { signal: controller.signal }).then(
-      (loaded) => {
-        if (!controller.signal.aborted) setResult(loaded)
-      },
-      () => {
-        if (!controller.signal.aborted) setResult(Result.fail(new GitStartError({ code: "service-unavailable" })))
-      },
-    )
+    void runtime
+      .runPromise(Effect.result(request), { signal: controller.signal })
+      .then(
+        (loaded) => {
+          if (!controller.signal.aborted) setResult(loaded)
+        },
+        () => {
+          if (!controller.signal.aborted) setResult(Result.fail(new GitStartError({ code: "service-unavailable" })))
+        },
+      )
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+  })
+
+  createEffect(() => {
+    if (loading() || !report()?.providerAttempts.some((attempt) => attempt.status === "pending")) return
+    // Refresh the saved receipt without issuing another provider request.
+    const timer = setTimeout(() => setReload((count) => count + 1), 2_000)
+    onCleanup(() => clearTimeout(timer))
   })
 
   return (
@@ -76,12 +90,12 @@ export function RunResults(props: { runId: string }) {
           <WorkflowLink class="button" href={eventsHref(props.runId)}>
             К журналу
           </WorkflowLink>
-          <button type="button" class="button" disabled={!result()} onClick={() => setReload((count) => count + 1)}>
+          <button type="button" class="button" disabled={loading()} onClick={() => setReload((count) => count + 1)}>
             {failure() ? "Повторить запрос" : "Обновить отчёт"}
           </button>
         </div>
       </section>
-      <Show when={!result()}>
+      <Show when={loading() && !result()}>
         <p class="empty" role="status">
           Читаем отчёт…
         </p>
@@ -188,6 +202,13 @@ export function RunResults(props: { runId: string }) {
                 </For>
               </ul>
             </section>
+            <ProviderAttempts
+              runId={props.runId}
+              available={!loading() && current().status === "accepted"}
+              attempts={current().providerAttempts}
+              runtime={runtime}
+              onRecorded={() => setReload((count) => count + 1)}
+            />
           </div>
         )}
       </Show>
