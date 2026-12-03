@@ -58,8 +58,9 @@
     "id": "provider-trace",
     "title": "API моделей и Langfuse",
     "detail": "Попытки, задержка, usage и экспорт в Langfuse проверены с подменами. Ждём пробного запроса к реальному API.",
-    "status": "in-progress",
-    "scope": "mvp"
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/47046369970"
   },
   {
     "id": "agent-routing",
