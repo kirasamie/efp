@@ -15,3 +15,20 @@ test("the bundled roadmap has unique task identifiers", () => {
   expect(new Set(mvpTasks.map((task) => task.id)).size).toBe(mvpTasks.length)
   expect(mvpTasks.some((task) => task.scope === "mvp")).toBe(true)
 })
+
+test("schedules OpenCode Desktop after the Workflow backend and keeps its web client beyond MVP", () => {
+  const local = mvpTasks.filter((task) => task.scope === "mvp").map((task) => task.id)
+  const backend = local.indexOf("github-adapter")
+
+  expect(backend).toBeGreaterThanOrEqual(0)
+  expect(local.slice(backend + 1, backend + 7)).toEqual([
+    "desktop-coder",
+    "desktop-provider",
+    "desktop-modes",
+    "desktop-agent-trace",
+    "desktop-edit-flow",
+    "local-regression",
+  ])
+  const later = mvpTasks.filter((task) => task.scope === "later").map((task) => task.id)
+  expect(later.slice(0, 3)).toEqual(["dependency-remediation", "release-security", "coder-web"])
+})

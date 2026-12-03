@@ -83,25 +83,67 @@
     "scope": "mvp"
   },
   {
-    "id": "release-security",
-    "title": "Security-гейт",
-    "detail": "SBOM и блокирующая проверка HIGH и CRITICAL после функциональных сценариев MVP, перед продвижением в main.",
+    "id": "desktop-coder",
+    "title": "OpenCode Desktop на Windows",
+    "detail": "Первый клиент после бэкенда Workflow. Открытие локального проекта и запуск сборки с .exe в отдельном профиле EFP.",
     "status": "planned",
     "scope": "mvp"
   },
   {
-    "id": "dependency-remediation",
-    "title": "Устранение HIGH и CRITICAL",
-    "detail": "Отдельная ветка обновления унаследованных зависимостей после функциональных сценариев MVP.",
+    "id": "desktop-provider",
+    "title": "Подключение AI API в Desktop",
+    "detail": "Имя провайдера, HTTPS-адрес для своего API, локальное хранилище ключа и каталог доступных моделей.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "desktop-modes",
+    "title": "Auto, Manual и Effort в Desktop",
+    "detail": "Выбор режима в чате, назначения моделей по ролям и остановка Standard при недоступной модели.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "desktop-agent-trace",
+    "title": "События агентов OpenCode в Workflow",
+    "detail": "Связь запуска и сессии. «Открыть трассу» показывает шаги агентов, команды, процессы, тесты, ошибки и измеренный расход.",
+    "status": "planned",
+    "scope": "mvp"
+  },
+  {
+    "id": "desktop-edit-flow",
+    "title": "Правка кода в OpenCode Desktop",
+    "detail": "Запрос, уточнение при необходимости, diff, тесты, подтверждение и восстановление той же сессии после перезапуска.",
     "status": "planned",
     "scope": "mvp"
   },
   {
     "id": "local-regression",
     "title": "Итоговая проверка локального MVP",
-    "detail": "Повторяемые задачи на коде и независимая регрессия точной ревизии develop.",
+    "detail": "Сквозные задачи на коде и независимая регрессия точной ревизии develop.",
     "status": "planned",
     "scope": "mvp"
+  },
+  {
+    "id": "dependency-remediation",
+    "title": "Устранение HIGH и CRITICAL",
+    "detail": "Обновление унаследованных зависимостей после подтверждения работоспособности локального MVP.",
+    "status": "planned",
+    "scope": "later"
+  },
+  {
+    "id": "release-security",
+    "title": "Security-гейт перед main",
+    "detail": "SBOM и блокировка выпуска при HIGH и CRITICAL на проверенной ревизии.",
+    "status": "planned",
+    "scope": "later"
+  },
+  {
+    "id": "coder-web",
+    "title": "Веб-клиент кодера",
+    "detail": "Работа с теми же сессиями OpenCode через браузер после локального Desktop.",
+    "status": "planned",
+    "scope": "later"
   },
   {
     "id": "docker",
