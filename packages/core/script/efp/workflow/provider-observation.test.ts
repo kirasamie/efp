@@ -33,6 +33,16 @@ test("enables Langfuse only for a complete secure setup", () => {
     readProviderObservationConfig({ ...environment, EFP_LANGFUSE_BASE_URL: "https://langfuse.example/?token=private" }),
   ).toBeUndefined()
 
+  for (const host of ["127.0.0.1", "[::1]"]) {
+    const config = readProviderObservationConfig({ ...environment, EFP_LANGFUSE_BASE_URL: `http://${host}:14300` })
+    expect(config?.endpoint).toBe(`http://${host}:14300/api/public/otel/v1/traces`)
+  }
+  for (const host of ["localhost", "127.0.0.1.example", "192.168.1.25"]) {
+    expect(
+      readProviderObservationConfig({ ...environment, EFP_LANGFUSE_BASE_URL: `http://${host}:14300` }),
+    ).toBeUndefined()
+  }
+
   const config = readProviderObservationConfig(environment)
   expect(config).toMatchObject({
     endpoint: "https://langfuse.example/workspace/api/public/otel/v1/traces",
