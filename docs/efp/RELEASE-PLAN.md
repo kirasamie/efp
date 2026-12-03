@@ -26,7 +26,7 @@
 
 GitHub Actions проверяет PR и запускает повторную проверку на SHA каждого пуша в `develop` и `main`. CI выполняет линт и проверку типов монорепозитория, тесты EFP, сборку веб-прототипа и проверку локального workflow-сервиса по SHA. Для интегрированных веток также собирается веб-клиент OpenCode целиком. Эти шаги выполняются без модели.
 
-Публикация фичи идёт через PR. Отдельная проверка EFP валидирует заголовок и шаблон через событие pull_request без записи и запуска кода PR. Перед интеграцией read-only проверка читает статусы CI, метки и обсуждение. GitHub Auto Merge можно использовать после настройки обязательных статусов и правил `develop`. Для `main` действует отдельное одобрение и независимая регрессия конкретного SHA. [GitHub Auto Merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request)
+Публикация фичи идёт через PR. Отдельная проверка EFP валидирует заголовок и шаблон по событию pull_request, без checkout исходников и с отключёнными правами GITHUB_TOKEN. Перед интеграцией read-only проверка читает статусы CI, метки и обсуждение. GitHub Auto Merge можно использовать после настройки обязательных статусов и правил `develop`. Для `main` действует отдельное одобрение и независимая регрессия конкретного SHA. [GitHub Auto Merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request)
 
 ## Первый срез бэкенда
 
