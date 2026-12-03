@@ -1,4 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
+import type { ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
@@ -36,6 +37,14 @@ export type FatalRendererErrorLog = {
 type PlatformBase = {
   requestMicrophone?(): Promise<boolean>
   setVoiceCallActive?(active: boolean): Promise<void>
+  /** Local AI API settings, available in the EFP desktop only. */
+  efpProvider?: {
+    read(): Promise<ProviderProfile | null>
+    save(input: ProviderSave): Promise<ProviderProfile>
+    catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
+    probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
+  }
+
   /** App version */
   version?: string
 

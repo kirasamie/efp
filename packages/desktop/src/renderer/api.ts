@@ -18,6 +18,12 @@ const toArrayBuffer = (value: Uint8Array) =>
   value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer
 
 export const api: ElectronAPI = {
+  efpProvider: {
+    read: () => invoke("EfpProviderRead"),
+    save: (input) => invoke("EfpProviderSave", input),
+    catalog: (revision, signal) => cancellable("EfpProviderCatalog", { revision }, signal),
+    probe: (revision, modelId, signal) => cancellable("EfpProviderProbe", { revision, modelId }, signal),
+  },
   awaitInitialization: () => invoke("AppAwaitInitialization"),
   reconnectService: (signal) => cancellable("AppReconnectService", undefined, signal),
   onSidecarChanged: (cb) => listen("SidecarChanged", (event) => cb({ url: event.url })),

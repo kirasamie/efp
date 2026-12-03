@@ -1,4 +1,5 @@
 import { RpcClient, RpcClientError } from "effect/rpc"
+import { EfpProviderRpcs } from "./ipc-rpc/efp-provider"
 import { AppRpcs } from "./ipc-rpc/app"
 import { EventRpcs } from "./ipc-rpc/events"
 import { PluginRpcs } from "./ipc-rpc/plugins"
@@ -21,6 +22,14 @@ export { StorageRpcs } from "./ipc-rpc/storage"
 
 export { WindowRpcs } from "./ipc-rpc/window"
 
-export const DesktopRpcs = AppRpcs.merge(StorageRpcs, FileRpcs, WindowRpcs, MenuRpcs, EventRpcs, PluginRpcs)
+export const DesktopRpcs = AppRpcs.merge(
+  StorageRpcs,
+  FileRpcs,
+  WindowRpcs,
+  MenuRpcs,
+  EventRpcs,
+  PluginRpcs,
+  EfpProviderRpcs,
+)
 
 export type DesktopRpcClient = RpcClient.FromGroup<typeof DesktopRpcs, RpcClientError.RpcClientError>

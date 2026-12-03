@@ -88,8 +88,9 @@
     "id": "desktop-coder",
     "title": "OpenCode Desktop на Windows",
     "detail": "Первый клиент после бэкенда Workflow. Открытие локального проекта и запуск сборки с .exe в отдельном профиле EFP.",
-    "status": "planned",
-    "scope": "mvp"
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/47069076230"
   },
   {
     "id": "desktop-provider",

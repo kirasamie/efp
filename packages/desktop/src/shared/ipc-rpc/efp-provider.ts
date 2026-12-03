@@ -1,0 +1,18 @@
+import { ProviderFailure, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
+import { Schema } from "effect"
+import { Rpc, RpcGroup } from "effect/rpc"
+
+/** The trusted Windows settings surface reads and updates its profile through Desktop main. */
+export const EfpProviderRpcs = RpcGroup.make(
+  Rpc.make("EfpProviderRead", { success: Schema.NullOr(ProviderProfile), error: ProviderFailure }),
+  Rpc.make("EfpProviderSave", { payload: ProviderSave, success: ProviderProfile, error: ProviderFailure }),
+  Rpc.make("EfpProviderCatalog", {
+    payload: { revision: Schema.String },
+    success: Schema.Array(ProviderModel),
+    error: ProviderFailure,
+  }),
+  Rpc.make("EfpProviderProbe", {
+    payload: { revision: Schema.String, modelId: Schema.String },
+    error: ProviderFailure,
+  }),
+)
