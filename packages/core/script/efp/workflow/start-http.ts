@@ -7,6 +7,7 @@ import { providerObservationLayer, type ProviderObservationConfig } from "./prov
 import { providerTextLayer, type ProviderTextConfig } from "./provider-text"
 import { routingHttp } from "./routing-http"
 import { routingServiceLayer } from "./routing-service"
+import { runClarificationHttp } from "./run-clarification-http"
 import { runEventHttp } from "./run-event-http"
 import { runReportHttp } from "./run-report-http"
 import { RunService, runServiceLayer, startFailure } from "./run-service"
@@ -85,7 +86,7 @@ export function startWorkflowRoutes(options: {
   /** Dispatches the loopback workflow API and maps failures at the HTTP boundary. */
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
-    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts)$/.exec(path)
+    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification)$/.exec(path)
     const routing = path === "/api/efp/routing/catalog" || path === "/api/efp/routing/preview"
     if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal && !routing) return
 
@@ -107,10 +108,13 @@ export function startWorkflowRoutes(options: {
           { signal: request.signal },
         )
       }
+      const kind = journal[2]
       const effect =
-        journal[2] === "report"
+        kind === "report"
           ? runReportHttp(request, journal[1])
-          : runEventHttp(request, journal[1], journal[2] === "events", options.webOrigin)
+          : kind === "clarification"
+            ? runClarificationHttp(request, journal[1], options.webOrigin)
+            : runEventHttp(request, journal[1], kind === "events", options.webOrigin)
       return runtime.runPromise(effect.pipe(Effect.catch((error) => Effect.succeed(failureResponse(error)))), {
         signal: request.signal,
       })

@@ -3,17 +3,28 @@ import {
   WorkflowRun,
   type StartWorkflow,
   type WorkflowProviderAttempt,
+  type WorkflowRunClarification,
   type WorkflowRunCommand,
   type WorkflowRunCommandResult,
   type WorkflowRunEvent,
   type WorkflowRunReport,
 } from "@opencode/schema/efp-workflow"
-import { Context, Data, Effect, Layer, Schema } from "effect"
+import { Clock, Context, Data, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import { randomUUID } from "node:crypto"
 import { mkdir, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { restrictToOwner } from "../../../src/database/file-access"
 import { createProviderAttemptStore } from "./provider-attempt-store"
+import { createRunClarificationStore } from "./run-clarification-store"
+import {
+  canRequestClarification,
+  legacyRunCommandStatus,
+  nextRunStatus,
+  runCommandEvents,
+  runCommandFingerprint,
+  taskAmbiguousQuestion,
+} from "./run-command-policy"
 import { createRunEventStore } from "./run-events-store"
 import { readRunReport } from "./run-report-store"
 
@@ -71,6 +82,11 @@ export class RunStore extends Context.Service<
     readonly list: (repoId: string, filter: RunPageFilter) => Effect.Effect<readonly StoredRun[], RunStoreError>
     /** Reads one run within the configured worktree. */
     readonly get: (repoId: string, runId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
+    /** Reads the checkpoint, status, and journal position from one authorized snapshot. */
+    readonly clarification: (
+      repoId: string,
+      runId: string,
+    ) => Effect.Effect<WorkflowRunClarification | undefined, RunStoreError>
     /** Reads one consistent report snapshot within the configured worktree. */
     readonly report: (repoId: string, runId: string) => Effect.Effect<WorkflowRunReport | undefined, RunStoreError>
     /** Spends the idempotency key before the one authorized outbound request. */
@@ -130,6 +146,8 @@ const storeLayer = Layer.effect(
     `.pipe(Effect.mapError(storeError))
     const journal = createRunEventStore(sql)
     yield* journal.initialize.pipe(Effect.mapError(storeError))
+    const clarifications = createRunClarificationStore(sql)
+    yield* clarifications.initialize.pipe(Effect.mapError(storeError))
     const attempts = createProviderAttemptStore(sql)
     yield* attempts.initialize.pipe(Effect.mapError(storeError))
 
@@ -184,6 +202,28 @@ const storeLayer = Layer.effect(
         Effect.mapError(storeError),
       )
 
+    /** Reads the latest event position and checkpoint with the same authorized run status. */
+    const clarification = (repoId: string, runId: string) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const run = yield* get(repoId, runId)
+            if (!run) return
+
+            const checkpoint = yield* clarifications.read(runId)
+            const asOfSequence = yield* journal.latest(runId)
+            return {
+              runId,
+              status: run.status,
+              asOfSequence,
+              canRequestClarification: canRequestClarification(run, checkpoint),
+              checkpoint,
+            } satisfies WorkflowRunClarification
+          }),
+        )
+        .pipe(Effect.mapError(storeError))
+
+    /** Commits the transition, checkpoint, event and replay data in one SQLite transaction. */
     const command = Effect.fn("EFP.RunStore.command")(function* (
       repoId: string,
       runId: string,
@@ -195,31 +235,67 @@ const storeLayer = Layer.effect(
             const row = yield* get(repoId, runId)
             if (!row) return yield* new RunCommandError({ code: "run-not-found" })
 
-            const eventType = input.command === "stop" ? "run.stopped" : "run.resumed"
-            const status = input.command === "stop" ? "stopped" : "accepted"
-            const run = { ...toWorkflowRun(row), status } satisfies WorkflowRun
+            const eventType = runCommandEvents[input.command]
+            const fingerprint = runCommandFingerprint(input)
             const recorded = yield* journal.byCommand(runId, input.requestId)
             if (recorded) {
-              if (recorded.type !== eventType || recorded.sequence !== input.expectedSequence + 1) {
+              if (
+                recorded.type !== eventType ||
+                recorded.sequence !== input.expectedSequence + 1 ||
+                recorded.revision !== row.baseRevision
+              ) {
                 return yield* new RunCommandError({ code: "request-conflict" })
               }
-              return { run, event: recorded }
+
+              const receipt = yield* clarifications.readReceipt(runId, recorded.sequence)
+              if (receipt && receipt.fingerprint !== fingerprint) {
+                return yield* new RunCommandError({ code: "request-conflict" })
+              }
+              const status = receipt?.status ?? legacyRunCommandStatus(recorded)
+              if (!status) return yield* storeError()
+
+              return { run: { ...toWorkflowRun(row), status }, event: recorded }
             }
 
             const latest = yield* journal.latest(runId)
             if (latest !== input.expectedSequence) return yield* new RunCommandError({ code: "sequence-changed" })
-            if (row.status === status) return yield* new RunCommandError({ code: "invalid-transition" })
+            const checkpoint = yield* clarifications.read(runId)
+            const status = nextRunStatus(row, checkpoint, input)
+            if (!status) return yield* new RunCommandError({ code: "invalid-transition" })
 
+            const occurredAt = yield* Clock.currentTimeMillis
+            const sequence = latest + 1
             const event = {
               runId,
-              sequence: latest + 1,
+              sequence,
               type: eventType,
               revision: row.baseRevision,
-              occurredAt: Date.now(),
+              occurredAt,
             } satisfies WorkflowRunEvent
+            if (input.command === "ask-clarification") {
+              yield* clarifications.request(runId, {
+                schemaVersion: 1,
+                checkpointId: randomUUID(),
+                reason: "task-ambiguous",
+                question: taskAmbiguousQuestion,
+                requestedSequence: sequence,
+                requestedAt: occurredAt,
+                answer: null,
+              })
+            }
+
+            if (input.command === "answer-clarification") {
+              yield* clarifications.answer(runId, input.checkpointId, {
+                text: input.answer,
+                sequence,
+                answeredAt: occurredAt,
+              })
+            }
+
             yield* journal.append(event, input.requestId)
+            yield* clarifications.appendReceipt(runId, sequence, fingerprint, status)
             yield* sql`UPDATE efp_runs_v1 SET status = ${status} WHERE repo_id = ${repoId} AND run_id = ${runId}`
-            return { run, event }
+            return { run: { ...toWorkflowRun(row), status }, event }
           }),
         )
         .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
@@ -263,6 +339,7 @@ const storeLayer = Layer.effect(
 
     return RunStore.of({
       report,
+      clarification,
       reserveProviderAttempt,
       finishProviderAttempt: (attempt) => attempts.finish(attempt).pipe(Effect.asVoid, Effect.mapError(storeError)),
       byRequest,

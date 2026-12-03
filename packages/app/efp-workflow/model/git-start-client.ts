@@ -3,6 +3,7 @@ import {
   WorkflowProviderAttempt,
   WorkflowRepository,
   WorkflowRun,
+  WorkflowRunClarification,
   WorkflowRunCommandResult,
   WorkflowRunEventPage,
   WorkflowRunId,
@@ -28,6 +29,8 @@ export class GitStartClient extends Context.Service<
     readonly list: (input: RunPageQuery) => Effect.Effect<WorkflowRunPage, GitStartError>
     readonly run: (runId: string) => Effect.Effect<WorkflowRun, GitStartError>
     readonly report: (runId: string) => Effect.Effect<WorkflowRunReport, GitStartError>
+    /** Reads the clarification snapshot for the current run. */
+    readonly clarification: (runId: string) => Effect.Effect<WorkflowRunClarification, GitStartError>
     readonly testProvider: (runId: string, requestId: string) => Effect.Effect<WorkflowProviderAttempt, GitStartError>
     readonly events: (runId: string, input: EventPageQuery) => Effect.Effect<WorkflowRunEventPage, GitStartError>
     readonly command: (
@@ -41,6 +44,7 @@ const decodeRepository = Schema.decodeUnknownEffect(WorkflowRepository)
 const decodeRun = Schema.decodeUnknownEffect(WorkflowRun)
 const decodeRunPage = Schema.decodeUnknownEffect(WorkflowRunPage)
 const decodeReport = Schema.decodeUnknownEffect(WorkflowRunReport)
+const decodeClarification = Schema.decodeUnknownEffect(WorkflowRunClarification, { onExcessProperty: "error" })
 const decodeAttempt = Schema.decodeUnknownEffect(WorkflowProviderAttempt)
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeFailure = Schema.decodeUnknownEffect(WorkflowFailure)
@@ -126,6 +130,7 @@ export const gitStartHttpLayer = Layer.succeed(
     },
     run: (runId) => runRequest(runId, "", { method: "GET" }, decodeRun),
     report: (runId) => runRequest(runId, "/report", { method: "GET" }, decodeReport),
+    clarification: (runId) => runRequest(runId, "/clarification", { method: "GET" }, decodeClarification),
     testProvider: (runId, requestId) =>
       runRequest(
         runId,
@@ -212,6 +217,12 @@ export const readGitJournal = Effect.fnUntraced(function* (runId: string, input:
   const run = yield* client.run(runId)
 
   return { run, events }
+})
+
+/** Reads the current question and resolution through the injected workflow client. */
+export const readGitClarification = Effect.fnUntraced(function* (runId: string) {
+  const client = yield* GitStartClient
+  return yield* client.clarification(runId)
 })
 
 /** Applies an explicit control action to the run at an observed journal position. */

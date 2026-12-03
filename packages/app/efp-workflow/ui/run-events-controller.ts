@@ -10,7 +10,8 @@ import { batch, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitJournal, sendGitRunCommand } from "../model/git-start-client"
 
 const pageSize = 20
-const pendingCommands = new Map<string, WorkflowRunCommand>()
+type RunControlCommand = Extract<WorkflowRunCommand, { command: "stop" | "resume" }>
+const pendingCommands = new Map<string, RunControlCommand>()
 
 type Snapshot = { readonly run: WorkflowRun; readonly events: WorkflowRunEventPage }
 type JournalState =

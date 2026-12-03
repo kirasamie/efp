@@ -1,0 +1,60 @@
+.clarification-panel {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  margin: 14px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--v2-background-bg-layer-01);
+  font-size: 0.85rem;
+  line-height: var(--line-height-base);
+}
+
+.clarification-panel h2 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.clarification-panel p,
+.clarification-panel dl,
+.clarification-panel form,
+.clarification-panel > .button {
+  margin: 8px 0 0;
+}
+
+.clarification-panel .clarification-status:empty {
+  margin: 0;
+}
+
+.clarification-panel dt,
+.clarification-panel label {
+  color: var(--muted);
+}
+
+.clarification-panel dd {
+  margin: 3px 0 0;
+  white-space: pre-wrap;
+}
+
+.clarification-panel form,
+.clarification-panel label {
+  display: grid;
+  justify-items: start;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+}
+
+.clarification-panel textarea {
+  width: 100%;
+  min-height: 78px;
+  padding: 7px 10px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--v2-text-text-base);
+  font: inherit;
+}
