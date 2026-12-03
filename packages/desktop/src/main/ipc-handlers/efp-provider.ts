@@ -1,0 +1,40 @@
+import { BrowserWindow } from "electron"
+import { Effect } from "effect"
+import { EfpProviderRpcs } from "../../shared/ipc-rpc/efp-provider"
+import { IS_EFP_DESKTOP } from "../constants"
+import { DesktopProvider } from "../efp-provider/service"
+import { IpcPortHandoff } from "../ipc-transport"
+import { getMainWindows } from "../windows"
+import { receivesPluginPort } from "../windows/security"
+import type { RpcContext } from "./context"
+
+/** Exposes provider operations only to a currently bound EFP settings window on Windows. */
+export const efpProviderHandlers = EfpProviderRpcs.toLayer(
+  Effect.gen(function* () {
+    const handoff = yield* IpcPortHandoff
+    const provider = yield* DesktopProvider.Service
+
+    const authorize = (context: RpcContext) =>
+      Effect.suspend(() => {
+        if (!IS_EFP_DESKTOP || process.platform !== "win32") return Effect.fail("unavailable" as const)
+        const contents = handoff.sender(context.client.id)
+        if (!contents || contents.isDestroyed()) return Effect.fail("unavailable" as const)
+        const window = BrowserWindow.fromWebContents(contents)
+        return window &&
+          window.webContents === contents &&
+          getMainWindows().includes(window) &&
+          receivesPluginPort(window)
+          ? Effect.void
+          : Effect.fail("unavailable" as const)
+      })
+
+    return EfpProviderRpcs.of({
+      EfpProviderRead: (_, context) => authorize(context).pipe(Effect.flatMap(() => provider.read())),
+      EfpProviderSave: (input, context) => authorize(context).pipe(Effect.flatMap(() => provider.save(input))),
+      EfpProviderCatalog: ({ revision }, context) =>
+        authorize(context).pipe(Effect.flatMap(() => provider.catalog(revision))),
+      EfpProviderProbe: ({ revision, modelId }, context) =>
+        authorize(context).pipe(Effect.flatMap(() => provider.probe(revision, modelId))),
+    })
+  }),
+)

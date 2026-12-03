@@ -25,6 +25,7 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     windowID: windowState.id,
     ...createDesktopFiles(api, os),
     ...createDesktopStorage(api),
+    ...(os === "windows" && import.meta.env.OPENCODE_EFP_DESKTOP ? { efpProvider: api.efpProvider } : {}),
     exportDebugLogs: () => api.exportDebugLogs(),
     setForceFocus: (enabled) => api.setForceFocus(enabled),
     recordFatalRendererError: (error) => api.recordFatalRendererError(error),

@@ -1,3 +1,4 @@
+import type { ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@opencode/app/desktop-menu"
 import type { DesktopNativeBundle } from "@opencode/app/i18n/desktop-native"
 import type { StorageSnapshot } from "../shared/ipc-transport"
@@ -15,6 +16,13 @@ import type {
 } from "../shared/ipc-contract"
 
 export type ElectronAPI = {
+  /** Accesses the EFP provider profile through trusted Desktop IPC. */
+  efpProvider: {
+    read(): Promise<ProviderProfile | null>
+    save(input: ProviderSave): Promise<ProviderProfile>
+    catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
+    probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
+  }
   awaitInitialization(): Promise<ServerReadyData>
   reconnectService(signal?: AbortSignal): Promise<ServerReadyData>
   onSidecarChanged(cb: (data: ServerReadyData) => void): () => void

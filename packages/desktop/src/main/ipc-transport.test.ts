@@ -6,6 +6,7 @@ import { Deferred, Effect, Layer, ManagedRuntime, Predicate, Schema, Stream } fr
 import { Rpc, RpcGroup, RpcMessage, RpcServer } from "effect/rpc"
 import { Transferable } from "effect/workers"
 import { omitUndefined } from "../shared/ipc-transport"
+import { EfpProviderRpcs } from "../shared/ipc-rpc/efp-provider"
 import { EventRpcs, MenuCommandTriggered } from "../shared/ipc-rpc/events"
 import { FilesOpenFilePicker } from "../shared/ipc-rpc/files"
 import { emitIpcEvent } from "./ipc-events"
@@ -44,6 +45,65 @@ describe("desktop RPC transport", () => {
 
     channel.port2.close()
     await runtime.dispose()
+  })
+
+  test("keeps the provider credential out of Desktop RPC replies", async () => {
+    const key = "synthetic-efp-test-key"
+    const profile = {
+      kind: "custom",
+      name: "Synthetic provider",
+      baseUrl: "https://provider.invalid/v1",
+      modelId: null,
+      hasKey: true,
+      revision: "synthetic-revision",
+    } as const
+    const payload = {
+      kind: profile.kind,
+      name: profile.name,
+      baseUrl: profile.baseUrl,
+      modelId: profile.modelId,
+      expectedRevision: null,
+      key,
+    }
+    const received: unknown[] = []
+    const handlers = EfpProviderRpcs.toLayer({
+      EfpProviderRead: () => Effect.succeed(null),
+      EfpProviderSave: (input) =>
+        Effect.sync(() => {
+          received.push(input)
+          return { ...profile, key: input.key }
+        }),
+      EfpProviderCatalog: () => Effect.succeed([]),
+      EfpProviderProbe: ({ revision }) => Effect.fail(revision === profile.revision ? "unauthorized" : "stale-profile"),
+    })
+    const live = RpcServer.layer(EfpProviderRpcs).pipe(
+      Layer.provide(handlers),
+      Layer.provideMerge(IpcServerProtocolLive),
+    )
+    const runtime = ManagedRuntime.make(live)
+    const channel = new MessageChannel()
+
+    try {
+      const handoff = await runtime.runPromise(IpcPortHandoff)
+      handoff.bind(sender(1), serverPort(channel.port1))
+      const saved = await call(channel.port2, 0, "EfpProviderSave", payload)
+      expect(saved.exit).toStrictEqual(success(profile))
+
+      const probe = { revision: profile.revision, modelId: "synthetic-model" }
+      const unauthorized = await call(channel.port2, 1, "EfpProviderProbe", probe)
+      expect(unauthorized.exit).toStrictEqual(failed("unauthorized"))
+
+      const stale = await call(channel.port2, 2, "EfpProviderProbe", { ...probe, revision: "older-revision" })
+      expect(stale.exit).toStrictEqual(failed("stale-profile"))
+
+      const malformed = await call(channel.port2, 3, "EfpProviderSave", { ...payload, key: { value: key } })
+      expect(malformed.exit).toMatchObject(died(expect.stringContaining('["key"]')))
+      expect(JSON.stringify(malformed)).not.toContain(key)
+      expect(received).toStrictEqual([payload])
+    } finally {
+      channel.port2.close()
+      await runtime.dispose()
+    }
   })
 
   test("omitting undefined fields leaves bytes and defined values alone", () => {
@@ -203,6 +263,10 @@ const TestRpcs = RpcGroup.make(
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- see SAFETY above */
 function success<A>(value: A) {
   return { _tag: "Success", value } as const
+}
+
+function failed<A>(error: A) {
+  return { _tag: "Failure", cause: [{ _tag: "Fail", error }] } as const
 }
 
 function died<A>(defect: A) {
