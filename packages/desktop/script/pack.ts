@@ -58,7 +58,7 @@ if (!app && os === "mac") {
 if (!app && os === "win") {
   await $`bunx electron-builder ${flags} --dir`
   const unpacked = path.join("dist", cli.cpu === "arm64" ? "win-arm64-unpacked" : "win-unpacked")
-  await writeUpdateConfig(path.join(unpacked, "resources"))
+  if (process.env.OPENCODE_EFP_DESKTOP !== "1") await writeUpdateConfig(path.join(unpacked, "resources"))
   await cp(unpacked, path.join(out, "app"), { recursive: true })
 }
 

@@ -2,6 +2,9 @@ import path from "node:path"
 
 export type Channel = "local" | "dev" | "beta" | "prod"
 
+export const EFP_APP_NAME = "EFP"
+export const EFP_APP_ID = "local.efp.desktop"
+
 const appNames: Record<Channel, string> = {
   local: "OpenCode Dev",
   dev: "OpenCode Dev",
@@ -22,7 +25,16 @@ const appIDs: Record<Channel, string> = {
 // clicks to bare `electron.exe`.
 const LOCAL_APP_USER_MODEL_ID = "ai.opencode.desktop.local"
 
-export function resolveIdentity(channel: Channel, packaged: boolean) {
+/** Resolves the channel identity with a distinct Windows AUMID for source launches. */
+export function resolveIdentity(channel: Channel, packaged: boolean, efp = false) {
+  if (efp) {
+    return {
+      appName: EFP_APP_NAME,
+      appID: EFP_APP_ID,
+      appUserModelID: packaged ? EFP_APP_ID : "local.efp.desktop.dev",
+    }
+  }
+
   return {
     appName: packaged ? appNames[channel] : "OpenCode Dev",
     appID: packaged ? appIDs[channel] : "ai.opencode.desktop.dev",

@@ -2,7 +2,7 @@ import { app } from "electron"
 import type { Endpoint } from "@opencode/client/service"
 import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
-import { CHANNEL } from "../constants"
+import { CHANNEL, IS_EFP_DESKTOP } from "../constants"
 import { emitIpcEvent } from "../ipc-events"
 import { ApplicationLifecycle } from "../lifecycle"
 import { endsApp } from "../lifecycle/machine"
@@ -81,12 +81,13 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
     setup.client.Service.ensure({
       file: setup.file,
       version,
-      // A fixed port makes a second contender fail to bind and back off; port 0 never collides, so two
-      // services could boot against the same database.
+      // A stable port makes competing starts share one bind attempt. The packaged and source EFP
+      // profiles use separate loopback ports so they can coexist with each other and OpenCode.
       command: [
         ...setup.cli.command,
         "serve",
         "--service",
+        ...(IS_EFP_DESKTOP ? ["--hostname", "127.0.0.1", "--port", app.isPackaged ? "28901" : "28902"] : []),
         ...(setup.isolated ? ["--hostname", "0.0.0.0", "--port", String(0x0c0c)] : []),
       ],
       onStart: (reason, previousVersion) =>
@@ -118,7 +119,7 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
 
 const stop = Effect.fn("BackgroundService.stop")(function* () {
   const path = yield* Path.Path
-  const reuse = !app.isPackaged && process.env.OPENCODE_DESKTOP_REUSE_SERVER === "1"
+  const reuse = !IS_EFP_DESKTOP && !app.isPackaged && process.env.OPENCODE_DESKTOP_REUSE_SERVER === "1"
 
   // A reused development server belongs to whoever started it.
   if (reuse) return
@@ -133,8 +134,8 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   yield* Effect.logInfo("starting v2 background service")
   const path = yield* Path.Path
   const desktopCli = yield* DesktopCli.Service
-  const reuse = !app.isPackaged && process.env.OPENCODE_DESKTOP_REUSE_SERVER === "1"
-  const isolated = !app.isPackaged && !reuse && process.env.OPENCODE_DESKTOP_ISOLATED_SERVER === "1"
+  const reuse = !IS_EFP_DESKTOP && !app.isPackaged && process.env.OPENCODE_DESKTOP_REUSE_SERVER === "1"
+  const isolated = !IS_EFP_DESKTOP && !app.isPackaged && !reuse && process.env.OPENCODE_DESKTOP_ISOLATED_SERVER === "1"
   const cli = yield* desktopCli.resolve
   const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })
 
@@ -147,6 +148,7 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
 })
 
 function serviceFile(path: Path.Path, reuse: boolean) {
+  if (IS_EFP_DESKTOP) return path.join(app.getPath("userData"), "..", "state", "opencode", "service-efp.json")
   if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined
 
   return process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local"

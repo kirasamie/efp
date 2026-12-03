@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { app } from "electron"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
-import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from "../constants"
+import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL, IS_EFP_DESKTOP } from "../constants"
 import { debuggingSwitches } from "../diagnostics/options"
 import { applySmoothScrolling } from "../native/smooth-scrolling"
 
@@ -48,7 +48,7 @@ export function configureApplication() {
   if (debugBuild(build) && memoryLogInterval(process.env.OPENCODE_DESKTOP_MEMORY_LOG) !== undefined)
     app.commandLine.appendSwitch("enable-precise-memory-info")
 
-  const testRoot = createTestRoot()
+  const testRoot = createProfileRoot()
   const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined
   app.setPath(
     "userData",
@@ -79,10 +79,10 @@ export function acquireApplicationLock() {
   return false
 }
 
-function createTestRoot() {
+function createProfileRoot() {
   const root = testOnboarding
     ? path.join(tmpdir(), `opencode-onboarding-${randomUUID()}`)
-    : process.env.OPENCODE_DESKTOP_TEST_ROOT
+    : process.env.OPENCODE_DESKTOP_TEST_ROOT || (IS_EFP_DESKTOP ? path.join(app.getPath("appData"), APP_ID) : undefined)
 
   if (!root) return undefined
 

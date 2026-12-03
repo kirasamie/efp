@@ -44,6 +44,19 @@ test.each([
   },
 )
 
+test("EFP has its own package identity and source launch AUMID", () => {
+  expect(resolveIdentity("dev", true, true)).toEqual({
+    appName: "EFP",
+    appID: "local.efp.desktop",
+    appUserModelID: "local.efp.desktop",
+  })
+  expect(resolveIdentity("dev", false, true)).toEqual({
+    appName: "EFP",
+    appID: "local.efp.desktop",
+    appUserModelID: "local.efp.desktop.dev",
+  })
+})
+
 const installedExe = "C:\\Users\\user\\AppData\\Local\\Programs\\ai.opencode.desktop.dev\\OpenCode Dev.exe"
 
 const devElectron = "D:\\repo\\node_modules\\electron\\dist\\electron.exe"
