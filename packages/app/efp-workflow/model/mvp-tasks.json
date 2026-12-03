@@ -80,8 +80,9 @@
     "id": "github-adapter",
     "title": "Интеграция GitHub",
     "detail": "Проверка PR, замечаний бота и CI по точному SHA из Workflow.",
-    "status": "planned",
-    "scope": "mvp"
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/47063581058"
   },
   {
     "id": "desktop-coder",

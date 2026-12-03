@@ -71,10 +71,62 @@ const modes = {
     ...args,
   ],
 }
-const cmd = modes[process.argv[2]]
-if (!cmd) throw new Error("Expected client, server, workflow, workflow-build or test")
-const result = spawnSync(localBun ?? "bun", cmd, { cwd: repo, env, stdio: "inherit" })
-if (result.error?.code === "ENOENT")
-  console.error("Bun not found. Install the native Bun executable and add it to PATH.")
-else if (result.error) console.error(result.error.message)
-process.exitCode = result.status ?? 1
+/** Runs a pinned workspace command from the checkout and propagates its exit code. */
+function runBun(command, childEnv = env) {
+  const result = spawnSync(localBun ?? "bun", command, { cwd: repo, env: childEnv, stdio: "inherit" })
+  if (result.error?.code === "ENOENT")
+    console.error("Bun not found. Install the native Bun executable and add it to PATH.")
+  else if (result.error) console.error(result.error.message)
+  return result.status ?? 1
+}
+
+/** Starts source Desktop with a persistent profile separate from installed OpenCode. */
+function runDesktop() {
+  return runBun(["run", "--cwd", "packages/desktop", "dev", "--build-server", ...args], {
+    ...env,
+    OPENCODE_EFP_DESKTOP: "1",
+    OPENCODE_DESKTOP_TEST_ROOT: resolve(caller, env.OPENCODE_DESKTOP_TEST_ROOT || resolve(workspace, ".local/desktop")),
+    OPENCODE_DESKTOP_REUSE_SERVER: "0",
+    OPENCODE_DESKTOP_ISOLATED_SERVER: "1",
+    OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION: "1",
+  })
+}
+
+/** Packs Windows Desktop only after the matching CLI has been built from this checkout. */
+function buildDesktop() {
+  if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
+    console.error("The EFP Desktop build requires native Windows x64 or arm64.")
+    return 1
+  }
+
+  const desktopTarget = `windows-${process.arch}`
+  const cliTarget = process.arch === "x64" ? "windows-x64-baseline" : desktopTarget
+  const buildEnv = { ...env, OPENCODE_CHANNEL: "dev", OPENCODE_DESKTOP_APP: "" }
+  const cliResult = runBun(["run", "--cwd", "packages/cli", "build", "--skip-install"], {
+    ...buildEnv,
+    OPENCODE_CHANNEL: "efp",
+    OPENCODE_VERSION: `0.0.0-efp-${Date.now()}`,
+    OPENCODE_TARGET: cliTarget,
+  })
+  if (cliResult !== 0) return cliResult
+
+  const cli = resolve(repo, "packages/cli/dist", `cli-${cliTarget}`, "bin/opencode.exe")
+  if (!existsSync(cli)) {
+    console.error(`Expected the fork CLI at ${cli}. Desktop was not packaged.`)
+    return 1
+  }
+
+  const desktopEnv = { ...buildEnv, OPENCODE_TARGET: desktopTarget, OPENCODE_EFP_DESKTOP: "1" }
+  const desktopResult = runBun(["run", "--cwd", "packages/desktop", "build"], desktopEnv)
+  if (desktopResult !== 0) return desktopResult
+  return runBun(["run", "--cwd", "packages/desktop", "pack"], desktopEnv)
+}
+
+const mode = process.argv[2]
+if (mode === "desktop") process.exitCode = runDesktop()
+else if (mode === "desktop-build") process.exitCode = buildDesktop()
+else {
+  const cmd = modes[mode]
+  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-build, server, workflow, workflow-build or test")
+  process.exitCode = runBun(cmd)
+}

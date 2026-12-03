@@ -13,6 +13,7 @@ dist
 dist-node
 /.local/
 /.tools/
+/packages/cli/.bun-cache/
 ts-dist
 .turbo
 .typecheck-profiles

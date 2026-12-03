@@ -3,7 +3,7 @@ import http from "node:http"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import { app, shell } from "electron"
 import { Effect, Path } from "effect"
-import { APP_USER_MODEL_ID } from "../constants"
+import { APP_USER_MODEL_ID, IS_EFP_DESKTOP } from "../constants"
 import { isCollidingDevShortcut } from "../identity"
 import { DesktopPaths } from "../paths"
 import { getUserShell, loadShellEnv } from "../service/shell-env"
@@ -48,9 +48,19 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
   const shell = process.platform === "win32" ? null : getUserShell()
   const shellEnv = shell ? yield* loadShellEnv(shell) : null
   yield* Effect.sync(() => {
-    if (!shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
+    // Keep the profile set before the instance lock, including the sidecar registration directory.
+    const profile = IS_EFP_DESKTOP
+      ? {
+          XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+          XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+        }
+      : {}
+    if (!IS_EFP_DESKTOP && !shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
     Object.assign(process.env, {
       ...shellEnv,
+      ...profile,
       OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: "true",
       OPENCODE_EXPERIMENTAL_FILEWATCHER: "true",
       OPENCODE_CLIENT: "desktop",
@@ -62,7 +72,7 @@ export const prepareDesktop = Effect.gen(function* () {
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
 
-  if (app.isPackaged || process.env.OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION !== "1")
+  if (!IS_EFP_DESKTOP && (app.isPackaged || process.env.OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION !== "1"))
     app.setAsDefaultProtocolClient("opencode")
   const runFork = Effect.runForkWith(yield* Effect.context())
   setProtocolReporter((level, message, data) =>
@@ -71,7 +81,7 @@ export const prepareDesktop = Effect.gen(function* () {
   registerRendererProtocol(paths.rendererRoot)
   setDockIcon(path, paths)
   applySpellcheck()
-  yield* removeCollidingDevShortcut
+  if (!IS_EFP_DESKTOP) yield* removeCollidingDevShortcut
 })
 
 // Earlier unpackaged dev runs shared `ai.opencode.desktop.dev`, so Electron's Windows toast

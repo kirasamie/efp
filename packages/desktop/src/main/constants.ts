@@ -7,7 +7,9 @@ export const CHANNEL: Channel = raw === "local" || raw === "dev" || raw === "bet
 
 export const VERSION = app.isPackaged ? app.getVersion() : (process.env.OPENCODE_VERSION ?? app.getVersion())
 
-const identity = resolveIdentity(CHANNEL, app.isPackaged)
+export const IS_EFP_DESKTOP = import.meta.env.OPENCODE_EFP_DESKTOP === true
+
+const identity = resolveIdentity(CHANNEL, app.isPackaged, IS_EFP_DESKTOP)
 
 export const APP_NAME = identity.appName
 

@@ -8,6 +8,8 @@
   "packageManager": "bun@1.4.4",
   "scripts": {
     "dev:efp": "node script/efp/dev.mjs client",
+    "dev:efp:desktop": "node script/efp/dev.mjs desktop",
+    "build:efp:desktop": "node script/efp/dev.mjs desktop-build",
     "dev:server": "node script/efp/dev.mjs server",
     "dev:workflow": "node script/efp/dev.mjs workflow",
     "build:workflow": "node script/efp/dev.mjs workflow-build",

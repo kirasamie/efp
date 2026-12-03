@@ -7,6 +7,7 @@ import { NativeArch } from "../../script/native-arch"
 import { DESKTOP_NATIVE_ENGLISH } from "@opencode/app/i18n/desktop-native"
 import { CLI_BINARIES, getCurrentCli, nodePtyPackage } from "./script/utils"
 import { previewBinding, verifyPreviewBinding } from "./script/preview-binding"
+import { EFP_APP_ID, EFP_APP_NAME } from "./src/main/identity"
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -232,7 +233,7 @@ const getBase = (appId: string): Configuration => {
   }
 }
 
-export function getConfig() {
+function getChannelConfig() {
   const channel = resolveChannel()
   const appId = APP_IDS[channel]
   const base = getBase(appId)
@@ -296,6 +297,13 @@ export function getConfig() {
       }
     }
   }
+}
+
+/** Applies the EFP package identity while retaining the upstream channel build settings. */
+export function getConfig() {
+  const config = getChannelConfig()
+  if (process.env.OPENCODE_EFP_DESKTOP !== "1") return config
+  return { ...config, appId: EFP_APP_ID, productName: EFP_APP_NAME, protocols: [] }
 }
 
 export default getConfig()
