@@ -32,8 +32,9 @@ export function readProviderObservationConfig(
   if (!baseUrl || !publicKey || !secretKey || !/^(?!langfuse)[a-z0-9_-]{1,40}$/.test(environment)) return
 
   const endpoint = URL.parse(baseUrl)
-  if (endpoint?.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
-    return
+  if (!endpoint || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return
+  const loopbackHttp = endpoint.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(endpoint.hostname)
+  if (endpoint.protocol !== "https:" && !loopbackHttp) return
 
   endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/api/public/otel/v1/traces`
   return {
