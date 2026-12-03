@@ -1,0 +1,58 @@
+name: EFP PR template
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate PR template
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Validate title and required sections
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const pr = context.payload.pull_request
+            const title = /^(feat|fix|docs|chore|refactor|test)\s*(\([a-zA-Z0-9-]+\))?\s*:/.exec(pr.title)
+            const sections = new Map()
+            const parts = (pr.body ?? "").split(/^### ([^\r\n]+)\r?$/m)
+            for (let index = 1; index < parts.length; index += 2) {
+              const heading = parts[index].trim()
+              if (!sections.has(heading)) sections.set(heading, parts[index + 1].trim())
+            }
+
+            const issues = []
+            if (!title) issues.push("Use a conventional PR title such as feat(efp): describe the change.")
+
+            for (const heading of [
+              "Issue for this PR",
+              "Type of change",
+              "What does this PR do?",
+              "How did you verify your code works?",
+              "Screenshots / recordings",
+              "Checklist",
+            ]) {
+              if (!sections.has(heading)) issues.push(`Add the required section: ${heading}`)
+            }
+
+            if (!/^- \[x\] /im.test(sections.get("Type of change") ?? "")) issues.push("Select a change type.")
+            const summary = sections.get("What does this PR do?") ?? ""
+            if (!summary || summary.startsWith("Please provide a description")) issues.push("Describe the change.")
+            if (!sections.get("How did you verify your code works?")) issues.push("Describe how the change was verified.")
+
+            if (title && !["docs", "refactor", "feat"].includes(title[1])) {
+              if (!/#\d+\b/.test(sections.get("Issue for this PR") ?? "")) issues.push("Link the issue for this change.")
+            }
+
+            const checklist = sections.get("Checklist") ?? ""
+            if (!/^- \[x\] I have tested my changes locally\s*$/im.test(checklist)) issues.push("Confirm local testing.")
+            if (!/^- \[x\] I have not included unrelated changes in this PR\s*$/im.test(checklist)) {
+              issues.push("Confirm the scope of the PR.")
+            }
+
+            if (issues.length) core.setFailed(issues.join("\n"))
