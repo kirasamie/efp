@@ -2,6 +2,7 @@ import type { WorkflowRunReport } from "@opencode/schema/efp-workflow"
 import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitReport } from "../model/git-start-client"
+import { GithubPrPanel } from "./github-pr-panel"
 import { WorkflowLink } from "./navigation"
 import { ProviderAttempts } from "./provider-attempts"
 import { eventsHref, historyHref } from "./route"
@@ -202,6 +203,7 @@ export function RunResults(props: { runId: string }) {
                 </For>
               </ul>
             </section>
+            <GithubPrPanel runId={props.runId} />
             <ProviderAttempts
               runId={props.runId}
               available={!loading() && current().status === "accepted"}

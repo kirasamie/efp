@@ -1,6 +1,8 @@
 import { StartWorkflow, WorkflowRunId } from "@opencode/schema/efp-workflow"
-import { Effect, Layer, ManagedRuntime, Schema } from "effect"
+import { Effect, Layer, ManagedRuntime, Match, Schema } from "effect"
 import { gitWorkspaceLayer } from "./git-workspace"
+import { githubPrHttp } from "./github-pr-http"
+import { githubPrLayer, type GithubPrConfig } from "./github-pr-service"
 import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import { providerAttemptHttp } from "./provider-attempt-http"
 import { providerObservationLayer, type ProviderObservationConfig } from "./provider-observation"
@@ -33,6 +35,7 @@ export function startWorkflowRoutes(options: {
   readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
   readonly observationConfig?: ProviderObservationConfig
   readonly routingProfilePath?: string
+  readonly githubPr?: GithubPrConfig
 }) {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
@@ -41,6 +44,7 @@ export function startWorkflowRoutes(options: {
       ),
       providerTextLayer(options.providerConfig, options.providerOptions),
       providerObservationLayer(options.observationConfig),
+      githubPrLayer(options.githubPr),
     ),
   )
   const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath))
@@ -86,7 +90,8 @@ export function startWorkflowRoutes(options: {
   /** Dispatches the loopback workflow API and maps failures at the HTTP boundary. */
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
-    const journal = /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification)$/.exec(path)
+    const journal =
+      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr)$/.exec(path)
     const routing = path === "/api/efp/routing/catalog" || path === "/api/efp/routing/preview"
     if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal && !routing) return
 
@@ -109,12 +114,12 @@ export function startWorkflowRoutes(options: {
         )
       }
       const kind = journal[2]
-      const effect =
-        kind === "report"
-          ? runReportHttp(request, journal[1])
-          : kind === "clarification"
-            ? runClarificationHttp(request, journal[1], options.webOrigin)
-            : runEventHttp(request, journal[1], kind === "events", options.webOrigin)
+      const effect = Match.value(kind).pipe(
+        Match.when("report", () => runReportHttp(request, journal[1])),
+        Match.when("clarification", () => runClarificationHttp(request, journal[1], options.webOrigin)),
+        Match.when("github-pr", () => githubPrHttp(request, journal[1], options.webOrigin)),
+        Match.orElse(() => runEventHttp(request, journal[1], kind === "events", options.webOrigin)),
+      )
       return runtime.runPromise(effect.pipe(Effect.catch((error) => Effect.succeed(failureResponse(error)))), {
         signal: request.signal,
       })

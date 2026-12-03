@@ -2,6 +2,7 @@ import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
 import { join } from "node:path"
 import { evaluateRegression } from "./regression"
+import type { GithubPrConfig } from "./workflow/github-pr-service"
 import { readProviderObservationConfig, type ProviderObservationConfig } from "./workflow/provider-observation"
 import { readProviderTextConfig, type providerTextLayer, type ProviderTextConfig } from "./workflow/provider-text"
 import { startWorkflowRoutes } from "./workflow/start-http"
@@ -20,6 +21,7 @@ export function startWorkflowServer(
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
     readonly routingProfilePath?: string
+    readonly githubPr?: GithubPrConfig
   } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
@@ -27,6 +29,7 @@ export function startWorkflowServer(
     providerConfig: readProviderTextConfig(process.env),
     observationConfig: readProviderObservationConfig(process.env),
     routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
+    githubPr: { repository: process.env.EFP_WORKFLOW_GITHUB_REPO ?? "" },
   },
 ) {
   if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision))
@@ -44,6 +47,9 @@ export function startWorkflowServer(
       if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/provider-attempts$/.test(path)) {
         // Give the 30-second provider deadline time to return a typed receipt.
         server.timeout(req, 40)
+      }
+      if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/github-pr$/.test(path)) {
+        server.timeout(req, 35)
       }
       if (req.method === "GET" && path === "/health") {
         return Response.json({ service: "efp-workflow", status: "ok", revision: deployedRevision ?? null })
