@@ -1,0 +1,52 @@
+.github-pr-panel {
+  min-width: 0;
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.github-pr-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  align-items: start;
+  gap: 8px 12px;
+  padding: 12px;
+}
+
+.github-pr-form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.github-pr-form input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  color: var(--v2-text-text-base);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.github-pr-form .report-note,
+.github-pr-form button {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-inline: 0;
+}
+
+.github-pr-form button {
+  justify-self: start;
+  padding-inline: 10px;
+}
+
+.github-pr-feedback {
+  margin: 0;
+  color: var(--muted);
+}
+
+.github-pr-feedback:not(:empty) {
+  padding: 0 12px 12px;
+}

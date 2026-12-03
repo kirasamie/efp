@@ -58,6 +58,8 @@ const modes = {
     "./script/efp/workflow/run-events.test.ts",
     "./script/efp/workflow/run-report.test.ts",
     "./script/efp/workflow/run-clarification.test.ts",
+    "./script/efp/workflow/github-pr-service.test.ts",
+    "./script/efp/workflow/github-pr-http.test.ts",
     "./script/efp/workflow/provider-text.test.ts",
     "./script/efp/workflow/provider-flow.test.ts",
     "./script/efp/workflow/provider-observation.test.ts",
