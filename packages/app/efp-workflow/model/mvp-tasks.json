@@ -96,8 +96,9 @@
     "id": "desktop-provider",
     "title": "Подключение AI API в Desktop",
     "detail": "Имя провайдера, HTTPS-адрес для своего API, локальное хранилище ключа и каталог доступных моделей.",
-    "status": "planned",
-    "scope": "mvp"
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/47075391254"
   },
   {
     "id": "desktop-modes",
