@@ -4,6 +4,7 @@ import { For, Match, Show, Switch, batch, createEffect, createSignal, onCleanup 
 import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
 import { eventsHref, historyHref, reportHref } from "./route"
+import { RunClarification } from "./run-clarification"
 import { workflowRunStatus } from "./run-labels"
 import "./run-catalog.css"
 
@@ -34,6 +35,7 @@ export function RunHistory(props: { requestedRun: string | null }) {
   const [cursors, setCursors] = createSignal<readonly (string | undefined)[]>([undefined])
   const [retry, setRetry] = createSignal(0)
   const [state, setState] = createSignal<HistoryState>({ stage: "loading" })
+  const [clarificationStatus, setClarificationStatus] = createSignal<Pick<WorkflowRun, "runId" | "status">>()
   const data = () => {
     const current = state()
 
@@ -55,6 +57,12 @@ export function RunHistory(props: { requestedRun: string | null }) {
     return current.stage === "failed" ? current.error : undefined
   }
 
+  /** Uses the latest clarification read to keep the addressed card's status in sync. */
+  function detailStatus(item: WorkflowRun) {
+    const snapshot = clarificationStatus()
+    return workflowRunStatus(snapshot?.runId === item.runId ? snapshot.status : item.status)
+  }
+
   onCleanup(() => void runtime.dispose())
   createEffect(() => {
     retry()
@@ -67,7 +75,10 @@ export function RunHistory(props: { requestedRun: string | null }) {
         : readGitRun(runId).pipe(Effect.map((run): HistoryData => ({ kind: "run", run })))
     const controller = new AbortController()
     onCleanup(() => controller.abort())
-    setState({ stage: "loading" })
+    batch(() => {
+      setClarificationStatus(undefined)
+      setState({ stage: "loading" })
+    })
 
     void runtime.runPromise(Effect.result(request), { signal: controller.signal }).then(
       (result) => {
@@ -206,7 +217,7 @@ export function RunHistory(props: { requestedRun: string | null }) {
         <Show when={run()}>
           {(item) => (
             <div class="history-detail">
-              <span class="run-phase">{workflowRunStatus(item().status)}</span>
+              <span class="run-phase">{detailStatus(item())}</span>
               <dl class="git-start-context">
                 <dt>ID запуска</dt>
                 <dd>
@@ -225,6 +236,11 @@ export function RunHistory(props: { requestedRun: string | null }) {
                 <dt>Принят</dt>
                 <dd>{acceptedAt(item().createdAt)}</dd>
               </dl>
+              <Show when={item().runId} keyed>
+                {(runId) => (
+                  <RunClarification runId={runId} onStatus={(status) => setClarificationStatus({ runId, status })} />
+                )}
+              </Show>
               <WorkflowLink class="button" href={eventsHref(item().runId)}>
                 Открыть журнал
               </WorkflowLink>

@@ -25,8 +25,10 @@ export const StartWorkflow = Schema.Struct({
 
 export type StartWorkflow = typeof StartWorkflow.Type
 
-/** Local admission status exposed before a worker can run the workflow. */
-export const WorkflowRunStatus = Schema.Literals(["accepted", "stopped"])
+/** Local run state, including a durable pause for an operator's clarification. */
+export const WorkflowRunStatus = Schema.Literals(["accepted", "stopped", "awaiting-input"])
+
+export type WorkflowRunStatus = typeof WorkflowRunStatus.Type
 
 /** Accepted run details returned before agents or side effects begin. */
 export const WorkflowRun = Schema.Struct({
@@ -57,7 +59,13 @@ export const WorkflowEventSequence = Schema.Int.check(Schema.isGreaterThan(0))
 export const WorkflowRunEvent = Schema.Struct({
   runId: WorkflowRunId,
   sequence: WorkflowEventSequence,
-  type: Schema.Literals(["run.accepted", "run.stopped", "run.resumed"]),
+  type: Schema.Literals([
+    "run.accepted",
+    "run.stopped",
+    "run.resumed",
+    "run.clarification.requested",
+    "run.clarification.answered",
+  ]),
   revision: GitRevision,
   occurredAt: Schema.Int,
 })
@@ -72,14 +80,50 @@ export const WorkflowRunEventPage = Schema.Struct({
 
 export type WorkflowRunEventPage = typeof WorkflowRunEventPage.Type
 
-/** Local operator command bound to the displayed journal position and a retry key. */
-export const WorkflowRunCommand = Schema.Struct({
-  command: Schema.Literals(["stop", "resume"]),
-  requestId: Identifier,
-  expectedSequence: WorkflowEventSequence,
-})
+const commandPosition = { requestId: Identifier, expectedSequence: WorkflowEventSequence }
+
+/** Nonempty clarification text shared by the command and persisted checkpoint. */
+const ClarificationAnswer = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(2000))
+
+/** A local operator command with a stable retry key and displayed journal position. */
+export const WorkflowRunCommand = Schema.Union([
+  Schema.Struct({ ...commandPosition, command: Schema.Literals(["stop", "resume"]) }),
+  Schema.Struct({ ...commandPosition, command: Schema.Literal("ask-clarification") }),
+  Schema.Struct({
+    ...commandPosition,
+    command: Schema.Literal("answer-clarification"),
+    checkpointId: Identifier,
+    answer: ClarificationAnswer,
+  }),
+])
 
 export type WorkflowRunCommand = typeof WorkflowRunCommand.Type
+
+/** The single versioned checkpoint and, once submitted, the resolution in its original run. */
+export const WorkflowClarificationCheckpoint = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  checkpointId: Identifier,
+  reason: Schema.Literal("task-ambiguous"),
+  question: Schema.String,
+  requestedAt: Schema.Int,
+  requestedSequence: WorkflowEventSequence,
+  answer: Schema.NullOr(
+    Schema.Struct({ text: ClarificationAnswer, sequence: WorkflowEventSequence, answeredAt: Schema.Int }),
+  ),
+})
+
+export type WorkflowClarificationCheckpoint = typeof WorkflowClarificationCheckpoint.Type
+
+/** Consistent clarification and optimistic position for one Git-pinned run. */
+export const WorkflowRunClarification = Schema.Struct({
+  runId: WorkflowRunId,
+  status: WorkflowRunStatus,
+  asOfSequence: WorkflowEventSequence,
+  canRequestClarification: Schema.Boolean,
+  checkpoint: Schema.NullOr(WorkflowClarificationCheckpoint),
+})
+
+export type WorkflowRunClarification = typeof WorkflowRunClarification.Type
 
 /** Receipt of a committed change and the event that records it. */
 export const WorkflowRunCommandResult = Schema.Struct({ run: WorkflowRun, event: WorkflowRunEvent })

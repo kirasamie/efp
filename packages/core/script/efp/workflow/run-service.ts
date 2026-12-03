@@ -4,6 +4,7 @@ import type {
   WorkflowProviderAttempt,
   WorkflowRepository,
   WorkflowRun,
+  WorkflowRunClarification,
   WorkflowRunCommand,
   WorkflowRunCommandResult,
   WorkflowRunEventPage,
@@ -61,7 +62,9 @@ export class RunService extends Context.Service<
     readonly finishProviderAttempt: (attempt: WorkflowProviderAttempt) => Effect.Effect<void, RunError>
     /** Reads the journal in ascending order for the selected run. */
     readonly events: (runId: string, after: number, limit: number) => Effect.Effect<WorkflowRunEventPage, RunError>
-    /** Applies a local pause or continuation while preserving optimistic sequence checks. */
+    /** Reads the checkpoint in the same snapshot as the run status and journal position. */
+    readonly clarification: (runId: string) => Effect.Effect<WorkflowRunClarification, RunError>
+    /** Applies a local pause, continuation, or clarification at a specific journal position. */
     readonly command: (runId: string, input: WorkflowRunCommand) => Effect.Effect<WorkflowRunCommandResult, RunError>
   }
 >()("EFP/RunService") {}
@@ -156,6 +159,14 @@ export const runServiceLayer = Layer.effect(
       return { items, nextAfter: rows.length > items.length ? items[items.length - 1].sequence : null }
     })
 
+    const clarification = Effect.fn("EFP.RunService.clarification")(function* (runId: string) {
+      const repoId = yield* git.identify()
+      const snapshot = yield* store.clarification(repoId, runId)
+      if (!snapshot) return yield* new WorkflowRunError({ code: "run-not-found" })
+
+      return snapshot
+    })
+
     const command = Effect.fn("EFP.RunService.command")(function* (runId: string, input: WorkflowRunCommand) {
       const repoId = yield* git.identify()
 
@@ -176,6 +187,7 @@ export const runServiceLayer = Layer.effect(
       history,
       get,
       events,
+      clarification,
       command,
       report,
       reserveProviderAttempt: (runId, requestId, attempt) =>

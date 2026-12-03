@@ -1,4 +1,3 @@
-import type { WorkflowRunCommand } from "@opencode/schema/efp-workflow"
 import { For, Show } from "solid-js"
 import type { GitStartError } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
@@ -9,7 +8,7 @@ import "./debug-page.css"
 
 const clock = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "medium" })
 
-const actionLabels: Record<WorkflowRunCommand["command"], string> = {
+const actionLabels = {
   stop: "Остановить запуск",
   resume: "Возобновить запуск",
 }
@@ -118,6 +117,11 @@ export function RunEvents(props: { runId: string }) {
                 )}
               </Show>
             </div>
+            <Show when={current().run.status === "awaiting-input"}>
+              <WorkflowLink class="button" href={historyHref(props.runId)}>
+                Ответить на уточнение
+              </WorkflowLink>
+            </Show>
             <Show when={current().events.nextAfter !== null && !pending()}>
               <p class="git-start-status">Перейди к последней странице журнала, чтобы изменить состояние запуска.</p>
             </Show>
