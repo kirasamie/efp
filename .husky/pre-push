@@ -17,5 +17,10 @@ if (process.versions.bun !== expectedBunVersion) {
   console.warn(`Warning: Bun version ${process.versions.bun} differs from expected ${expectedBunVersion}`);
 }
 '
+# Git exports the parent worktree context to hooks; fixtures create their own repositories.
+git_environment=$(git rev-parse --local-env-vars)
+for variable in $git_environment; do
+  unset "$variable"
+done
 bun run check
 bun run test:efp
