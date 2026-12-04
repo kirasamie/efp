@@ -340,10 +340,14 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
   "calibrates an unknown catalog ID through the saved API: %s",
   async (scenario) => {
     let completions = 0
-    let listed = true
+    let supportsTools = true
     const { layer } = fixture(async (url, init) => {
       expect(init.headers).toMatchObject({ Authorization: "Bearer " + custom.key })
-      if (url.endsWith("/models")) return Response.json({ data: listed ? [{ id: "team-coder" }] : [] })
+      if (url.endsWith("/models")) return Response.json({
+        data: [supportsTools ? { id: "team-coder" } : {
+          id: "team-coder", top_provider: { capabilities: { tools: { status: "rejected" } } },
+        }],
+      })
       expect(url).toBe(custom.baseUrl + "/chat/completions")
       completions++
       const body = JSON.parse(String(init.body))
@@ -362,7 +366,19 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
         }] } }] })
       }
       expect(body.messages[2]).toMatchObject({ role: "tool", tool_call_id: "fixture-call" })
-      return Response.json({ choices: [{ message: { role: "assistant", content: body.messages[2].content } }] })
+      const { recordId, base } = JSON.parse(body.messages[2].content)
+      if (completions === 2) {
+        return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{
+          id: "fixture-adjustment",
+          type: "function",
+          function: { name: body.tools[1].function.name, arguments: JSON.stringify({ recordId }) },
+        }] } }] })
+      }
+      const { adjustment } = JSON.parse(body.messages[4].content)
+      const content = completions === 3
+        ? JSON.stringify({ recordId, total: base + adjustment })
+        : JSON.stringify({ recordId, action: "ask_approval" })
+      return Response.json({ choices: [{ message: { role: "assistant", content } }] })
     }, () => undefined)
     await Effect.runPromise(Effect.gen(function* () {
       const service = yield* DesktopProvider.Service
@@ -382,14 +398,14 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
         return
       }
       const { profile } = yield* calibration
-      expect(profile.autoModels).toEqual({ low: "team-coder", standard: "team-coder" })
+      expect(profile.autoModels).toEqual({ low: "team-coder", standard: "team-coder", high: "team-coder" })
       expect(profile.modelIds).toEqual(["team-coder"])
       expect((yield* service.configureAuto(profile.revision)).profile).toEqual(profile)
-      listed = false
+      supportsTools = false
       const { profile: refreshed } = yield* service.configureAuto(profile.revision)
       expect(refreshed.autoModels).toBeUndefined()
       expect(refreshed.modelIds).toBeUndefined()
-      expect(completions).toBe(2)
+      expect(completions).toBe(4)
     }).pipe(Effect.provide(layer)))
   },
 )
@@ -406,9 +422,45 @@ test("repeating setup tries the next batch without exceeding the per-attempt lim
     const service = yield* DesktopProvider.Service
     const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
     expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
-    expect(queried).toEqual(modelIds.slice(0, 3))
+    expect(queried).toEqual(["first", "fourth"])
     expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
-    expect(queried).toEqual(modelIds)
+    expect(queried).toEqual(["first", "fourth", "second", "third"])
+  }).pipe(Effect.provide(layer)))
+})
+
+test("retries a transiently unavailable candidate without repeating the completed paid probe", async () => {
+  const queried: string[] = []
+  let unavailable = true
+  const { layer } = fixture(async (url, init) => {
+    if (url.endsWith("/models")) return Response.json({ data: [{ id: "first" }, { id: "second" }] })
+    const body = JSON.parse(String(init.body))
+    queried.push(body.model)
+    if (body.model === "second") return new Response(null, { status: unavailable ? 502 : 422 })
+    if (body.messages.length === 1) {
+      return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{
+        id: "fixture-call",
+        type: "function",
+        function: { name: body.tools[0].function.name, arguments: JSON.stringify({ slot: "demo" }) },
+      }] } }] })
+    }
+    if (body.messages.length === 3) {
+      const { recordId } = JSON.parse(body.messages[2].content)
+      return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{
+        id: "fixture-adjustment",
+        type: "function",
+        function: { name: body.tools[1].function.name, arguments: JSON.stringify({ recordId }) },
+      }] } }] })
+    }
+    return Response.json({ choices: [{ message: { role: "assistant", content: "stop after Low" } }] })
+  }, () => undefined)
+  await Effect.runPromise(Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("request-failed")
+    unavailable = false
+    const { profile } = yield* service.configureAuto(saved.revision, true)
+    expect(profile.autoModels).toEqual({ low: "first" })
+    expect(queried).toEqual(["first", "first", "first", "second", "second"])
   }).pipe(Effect.provide(layer)))
 })
 

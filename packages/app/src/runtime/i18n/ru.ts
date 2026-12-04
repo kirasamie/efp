@@ -544,7 +544,7 @@ export const dict = {
   "settings.efpProvider.autoModel": "Модель Decision в Auto",
   "settings.efpProvider.autoWorkerModel": "Модель Worker в Auto",
   "settings.efpProvider.autoWorkerNone": "Модель Worker не назначена",
-  "settings.efpProvider.autoUnavailable": "Недоступна",
+  "settings.efpProvider.autoUnavailable": "Нет проверенной модели",
   "settings.efpProvider.autoHint": "Назначьте Decision для каждого уровня Effort, который хотите включить в Auto. Worker для делегирования необязателен.",
   "settings.efpProvider.approvedModels": "Дополнительные модели",
   "settings.efpProvider.approvedModelsHint": "До 15 точных ID из каталога провайдера, каждый с новой строки, без запятых.",
@@ -552,7 +552,7 @@ export const dict = {
   "settings.efpProvider.catalog": "Загрузить модели",
   "settings.efpProvider.probe": "Проверить модель",
   "settings.efpProvider.calibrate": "Настроить Auto",
-  "settings.efpProvider.calibrateNotice": "Настройка Auto отправит до шести коротких запросов к сохранённому API и может расходовать квоту.",
+  "settings.efpProvider.calibrateNotice": "Настройка Auto проверит до двух моделей за восемь коротких запросов к сохранённому API и может расходовать квоту.",
   "settings.efpProvider.error.calibrationNoMatch": "В этой группе нет моделей, прошедших проверку инструментов. Повторите настройку для следующей группы или выберите модель вручную.",
   "settings.efpProvider.probeNotice":
     "Проверка отправит один короткий запрос сохранённому провайдеру и может использовать квоту API.",

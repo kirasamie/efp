@@ -72,6 +72,11 @@ export const ProviderModel = Schema.Struct({
   type: Schema.optionalKey(ProviderModelType),
   inputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
   outputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
+  textPrice: Schema.optionalKey(Schema.Struct({
+    inputPerMillion: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+    outputPerMillion: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+    currency: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/))),
+  })),
   capabilities: Schema.optionalKey(
     Schema.Struct({
       tools: Schema.optionalKey(ProviderModelCapability),

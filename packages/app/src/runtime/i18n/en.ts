@@ -1456,7 +1456,7 @@ export const dict = {
   "settings.efpProvider.autoModel": "Auto Decision model",
   "settings.efpProvider.autoWorkerModel": "Auto Worker model",
   "settings.efpProvider.autoWorkerNone": "No Worker assigned",
-  "settings.efpProvider.autoUnavailable": "Unavailable",
+  "settings.efpProvider.autoUnavailable": "No verified model",
   "settings.efpProvider.autoHint": "Assign a Decision model for each Effort you want in Auto. The Worker is optional.",
   "settings.efpProvider.approvedModels": "Additional models",
   "settings.efpProvider.approvedModelsHint": "Enter up to 15 exact model IDs from your provider, one per line with no commas.",
@@ -1464,7 +1464,7 @@ export const dict = {
   "settings.efpProvider.catalog": "Load models",
   "settings.efpProvider.probe": "Test model",
   "settings.efpProvider.calibrate": "Set up Auto",
-  "settings.efpProvider.calibrateNotice": "Auto setup sends up to six short requests to the saved API and may use your API quota.",
+  "settings.efpProvider.calibrateNotice": "Auto setup tests up to two candidates in eight short requests to the saved API and may use your API quota.",
   "settings.efpProvider.error.calibrationNoMatch": "No model in this batch passed the tool check. Run setup again to try the next batch or choose a model manually.",
   "settings.efpProvider.probeNotice":
     "Testing sends one short request to the saved provider and may use your API quota.",

@@ -17,7 +17,8 @@ import {
 import { EfpDesktopAutoModels, efpDesktopAutoEffort, efpDesktopEfforts } from "@opencode/schema/efp-desktop-runtime"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "effect"
 
-import { calibrateToolModel, catalogModels, probeModel } from "./transport"
+import { calibrateCatalogModel, catalogModels, probeModel } from "./transport"
+import { selectVerifiedEfforts, type VerifiedEffortCandidate } from "./effort-selection"
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
 import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
@@ -38,7 +39,8 @@ const StoredCredential = Schema.fromJsonString(
 )
 const decodeKind = Schema.decodeUnknownOption(ProviderKind)
 const decodeCredential = Schema.decodeUnknownEffect(StoredCredential)
-const calibrationVersion = "calibration:tools-v1"
+const calibrationVersion = "calibration:efforts-v2"
+const legacyCalibrationVersion = "calibration:tools-v1"
 const decodeAutoModels = Schema.decodeUnknownOption(EfpDesktopAutoModels, { onExcessProperty: "error" })
 const efforts = efpDesktopEfforts
 
@@ -100,7 +102,12 @@ export const layer = Layer.effect(
     const deps = yield* Dependencies
     const writes = yield* Semaphore.make(1)
     const catalogReads = yield* Semaphore.make(1)
-    let calibrationCursor: { revision: string; offset: number } | undefined
+    let calibrationCursor: {
+      revision: string
+      catalog: string
+      offset: number
+      verified: readonly VerifiedEffortCandidate[]
+    } | undefined
 
     /** Seals assignments from either the user's manual profile or the verified server-side policy. */
     const save = Effect.fnUntraced(function* (
@@ -290,41 +297,52 @@ export const layer = Layer.effect(
       yield* refreshCatalogSnapshot(revision, loadCatalog, deps.catalogStore)
     })
 
+    /** Excludes catalog entries explicitly incompatible with a text and tool workflow. */
+    const eligibleForCalibration = (model: ProviderModel) =>
+      validModelId(model.id) &&
+      (model.type === undefined || model.type === "chat") &&
+      (!model.inputModalities || model.inputModalities.includes("text")) &&
+      (!model.outputModalities || model.outputModalities.includes("text")) &&
+      model.capabilities?.tools !== "rejected" && model.capabilities?.tools !== "ignored"
+
     /** Tries a bounded number of catalog candidates against the saved endpoint. */
     const calibrateAuto = Effect.fnUntraced(function* (revision: string, models: readonly ProviderModel[]) {
       const current = yield* configured(revision)
       const { key } = yield* credential(current)
-      const eligible = models.filter((model) =>
-        validModelId(model.id) &&
-        (model.type === undefined || model.type === "chat") &&
-        (!model.inputModalities || model.inputModalities.includes("text")) &&
-        (!model.outputModalities || model.outputModalities.includes("text")) &&
-        model.capabilities?.tools !== "rejected" && model.capabilities?.tools !== "ignored",
-      )
-      const ranked = [
-        ...eligible.filter((model) => model.capabilities?.tools === "supported"),
-        ...eligible.filter((model) => model.capabilities?.tools !== "supported"),
-      ]
-      const offset = calibrationCursor?.revision === revision && calibrationCursor.offset < ranked.length
-        ? calibrationCursor.offset
-        : 0
-      const candidates = ranked.slice(offset, offset + 3)
-      for (const candidate of candidates) {
-        yield* configured(revision)
-        const passed = yield* calibrateToolModel(deps.fetch, current.profile.baseUrl, key, candidate.id).pipe(
-          Effect.catchIf((failure) => failure === "calibration-no-match", () => Effect.succeed(false)),
-        )
-        if (passed) {
-          return {
-            autoModels: { low: candidate.id, standard: candidate.id },
-            autoWorkerModels: {},
-            modelIds: [candidate.id],
-            policyVersion: calibrationVersion,
-          }
+      const eligible = models.filter(eligibleForCalibration)
+      const currencies = new Set(eligible.flatMap((model) => model.textPrice ? [model.textPrice.currency] : []))
+      const ranked = eligible.map((model) => ({
+        id: model.id,
+        declaredTools: model.capabilities?.tools === "supported",
+        estimatedPrice: model.textPrice && currencies.size <= 1
+          ? model.textPrice.inputPerMillion * 3 + model.textPrice.outputPerMillion
+          : undefined,
+      })).sort((a, b) => Number(b.declaredTools) - Number(a.declaredTools) ||
+        (a.estimatedPrice ?? Number.MAX_VALUE) - (b.estimatedPrice ?? Number.MAX_VALUE) ||
+        a.id.localeCompare(b.id))
+      const catalog = JSON.stringify(ranked)
+      const previous = calibrationCursor?.revision === revision && calibrationCursor.catalog === catalog
+        ? calibrationCursor
+        : undefined
+      const offset = previous && previous.offset < ranked.length ? previous.offset : 0
+      const candidates = ranked.slice(offset, offset + 2)
+      const verified = new Map(previous?.verified.map((candidate) => [candidate.id, candidate]))
+      if (!previous && current.profile.policyVersion === calibrationVersion) {
+        for (const deepest of efforts) {
+          const recorded = ranked.find((entry) => entry.id === current.profile.autoModels?.[deepest])
+          if (recorded) verified.set(recorded.id, { id: recorded.id, deepest, estimatedPrice: recorded.estimatedPrice })
         }
       }
-      calibrationCursor = { revision, offset: offset + candidates.length }
-      return yield* Effect.fail<ProviderFailure>("calibration-no-match")
+      for (const [index, candidate] of candidates.entries()) {
+        yield* configured(revision)
+        const { deepest } = yield* calibrateCatalogModel(deps.fetch, current.profile.baseUrl, key, candidate.id)
+        if (deepest) verified.set(candidate.id, { id: candidate.id, deepest, estimatedPrice: candidate.estimatedPrice })
+        else verified.delete(candidate.id)
+        calibrationCursor = { revision, catalog, offset: offset + index + 1, verified: [...verified.values()] }
+      }
+      const confirmed = [...verified.values()]
+      if (!confirmed.length) return yield* Effect.fail<ProviderFailure>("calibration-no-match")
+      return { ...selectVerifiedEfforts(confirmed), policyVersion: calibrationVersion }
     })
 
     return Service.of({
@@ -346,15 +364,25 @@ export const layer = Layer.effect(
         if (calibrate) {
           resolved = yield* calibrateAuto(revision, models).pipe(
             Effect.timeoutOrElse({
-              duration: "30 seconds",
+              duration: "100 seconds",
               orElse: () => Effect.fail<ProviderFailure>("timeout"),
             }),
           )
-        } else if (current.profile.policyVersion === calibrationVersion) {
-          const assigned = current.profile.autoModels?.low
-          if (assigned && !models.some((model) => model.id === assigned)) {
-            resolved = { autoModels: {}, autoWorkerModels: {}, modelIds: [], policyVersion: calibrationVersion }
+        } else if (current.profile.policyVersion === calibrationVersion || current.profile.policyVersion === legacyCalibrationVersion) {
+          const available = new Set(models.filter(eligibleForCalibration).map((model) => model.id))
+          const autoModels: Partial<Record<(typeof efforts)[number], string>> = {}
+          const autoWorkerModels: typeof autoModels = {}
+          for (const effort of efforts) {
+            const assigned = current.profile.autoModels?.[effort]
+            const worker = current.profile.autoWorkerModels?.[effort]
+            if (assigned && available.has(assigned)) {
+              autoModels[effort] = assigned
+              if (worker && available.has(worker)) autoWorkerModels[effort] = worker
+            }
           }
+          const modelIds = [...new Set([...Object.values(autoModels), ...Object.values(autoWorkerModels)])]
+          if (modelIds.length < (current.profile.modelIds?.length ?? 0))
+            resolved = { autoModels, autoWorkerModels, modelIds, policyVersion: current.profile.policyVersion }
         } else if (policy) {
           resolved = resolveDesktopAutoProfile(policy, models)
         }
@@ -371,6 +399,9 @@ export const layer = Layer.effect(
           key: null,
           expectedRevision: revision,
         }, resolved))
+        if (calibrate && calibrationCursor?.revision === revision) {
+          calibrationCursor = { ...calibrationCursor, revision: profile.revision }
+        }
         const catalogSequence = yield* rememberCatalog(profile.revision, models)
         return { profile, models, catalogSequence }
       })),
