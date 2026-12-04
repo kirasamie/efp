@@ -93,7 +93,12 @@ test.each([
     authorization: "Bearer fixture-credential",
     decryptions: 1,
   },
-  { input: polza, path: "https://polza.ai/api/v1/models?type=chat", authorization: null, decryptions: 0 },
+  {
+    input: polza,
+    path: "https://polza.ai/api/v1/models?type=chat&include_providers=true&include_capabilities=true",
+    authorization: null,
+    decryptions: 0,
+  },
   {
     input: custom,
     path: "https://api.example.test/v1/models",
@@ -127,13 +132,72 @@ test("the explicit key probe accepts a provider completion but returns none of i
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 
+test("catalog retains declared capabilities and tolerates missing or unfamiliar metadata", async () => {
+  const local = fixture(async () => Response.json({
+    data: [
+      {
+        id: "vendor/known",
+        type: "chat",
+        architecture: { input_modalities: ["text", "image", "text", "other"], output_modalities: ["text"] },
+        top_provider: {
+          capabilities: {
+            tools: { status: "rejected" },
+            json_schema_strict: { status: "ignored" },
+            reasoning_effort: { status: "supported", values: ["low", "high", "new-value"] },
+          },
+        },
+      },
+      { id: "vendor/unknown", type: "other", architecture: null, top_provider: { capabilities: { tools: "yes" } } },
+      { id: "vendor/id-only" },
+    ],
+  }))
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save(polza)
+    expect(yield* service.catalog(saved.revision)).toEqual([
+      {
+        id: "vendor/known",
+        type: "chat",
+        inputModalities: ["text", "image"],
+        outputModalities: ["text"],
+        capabilities: {
+          tools: "rejected",
+          jsonSchemaStrict: "ignored",
+          reasoningEffort: "supported",
+          reasoningEffortValues: ["low", "high"],
+        },
+      },
+      { id: "vendor/unknown" },
+      { id: "vendor/id-only" },
+    ])
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("catalog discards the response if its saved revision changes during the request", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  const local = fixture(() => {
+    started.resolve()
+    return pending.promise
+  })
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const first = yield* service.save(polza)
+    const loading = yield* Effect.forkChild(Effect.flip(service.catalog(first.revision)))
+    yield* Effect.promise(() => started.promise)
+    yield* service.save({ ...polza, name: "Renamed", key: null, expectedRevision: first.revision })
+    pending.resolve(Response.json({ data: [{ id: "vendor/obsolete" }] }))
+    expect(yield* Fiber.join(loading)).toBe("stale-profile")
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
 test("catalog loading rejects an oversized response and cancels its stream", async () => {
   let cancelled = false
   const local = fixture(
     async () =>
       new Response(
         new ReadableStream<Uint8Array>({
-          start: (controller) => controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1)),
+          start: (controller) => controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)),
           cancel: () => {
             cancelled = true
           },

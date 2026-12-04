@@ -18,6 +18,7 @@ import { TextField } from "@opencode/ui/text-field"
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { Platform } from "@/runtime/platform/platform"
+import { transitionProviderSettings, type ProviderSettingsState } from "./efp-provider-machine"
 
 const errorKeys = {
   "invalid-input": "settings.efpProvider.error.invalid",
@@ -33,14 +34,12 @@ const errorKeys = {
   "stale-profile": "settings.efpProvider.error.stale",
 } as const satisfies Record<ProviderFailure, string>
 
-type Status = "saved" | "catalogLoaded" | "catalogEmpty" | "probeDone"
-
 const isModelId = Schema.is(EfpDesktopModelId)
 const decodeKind = Schema.decodeUnknownOption(ProviderKind)
 const decodeFailure = Schema.decodeUnknownOption(ProviderFailure)
 const decodeFailureEnvelope = Schema.decodeUnknownOption(Schema.Struct({ code: ProviderFailure }))
 
-/** Manages the local API profile and starts network actions only on explicit requests. */
+/** Saves the local API profile and discovers models after saving a new credential. */
 export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvider"]> }) {
   const language = useLanguage()
   const heading = createUniqueId()
@@ -73,9 +72,18 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
     },
   ] as const
   const [models, setModels] = createSignal<readonly ProviderModel[]>([])
-  const [busy, setBusy] = createSignal(false)
-  const [status, setStatus] = createSignal<Status>()
-  const [failure, setFailure] = createSignal<(typeof errorKeys)[ProviderFailure]>()
+  const [actionState, setActionState] = createSignal<ProviderSettingsState>({ type: "idle" })
+  const dispatch = (event: Parameters<typeof transitionProviderSettings>[1]) =>
+    setActionState((current) => transitionProviderSettings(current, event))
+  const busy = () => actionState().type === "pending"
+  const status = () => {
+    const current = actionState()
+    return current.type === "disposed" ? undefined : current.status
+  }
+  const failure = () => {
+    const current = actionState()
+    return current.type !== "disposed" && current.failure ? errorKeys[current.failure] : undefined
+  }
   const lifetime = new AbortController()
 
   const modelIds = () =>
@@ -106,21 +114,19 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
   const canRetainKey = () => savedEndpoint() && profile()?.hasKey === true
 
   /** Serializes settings actions and discards completions after the settings screen is disposed. */
-  async function perform(action: () => Promise<void>) {
-    if (busy() || lifetime.signal.aborted) return
+  async function perform(action: (attempt: symbol) => Promise<void>) {
+    if (actionState().type !== "idle") return
 
-    setBusy(true)
-    setFailure(undefined)
-    setStatus(undefined)
+    const attempt = Symbol()
+    dispatch({ type: "start", attempt })
     try {
-      await action()
+      await action(attempt)
+      dispatch({ type: "finish", attempt })
     } catch (error) {
       const code =
         Option.getOrUndefined(decodeFailure(error)) ?? Option.getOrUndefined(decodeFailureEnvelope(error))?.code
 
-      if (!lifetime.signal.aborted) setFailure(errorKeys[code ?? "request-failed"])
-    } finally {
-      if (!lifetime.signal.aborted) setBusy(false)
+      dispatch({ type: "finish", attempt, failure: code ?? "request-failed" })
     }
   }
 
@@ -136,6 +142,15 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
     setAutoWorkerModels(value.autoWorkerModels ?? {})
   }
 
+  /** Loads catalog entries for the saved revision without probing generation. */
+  async function loadCatalog(revision: string, attempt: symbol) {
+    const result = await props.api.catalog(revision, lifetime.signal)
+    if (lifetime.signal.aborted || profile()?.revision !== revision) return
+
+    setModels(result)
+    dispatch({ type: "report", attempt, status: result.length ? "catalogLoaded" : "catalogEmpty" })
+  }
+
   onMount(
     () =>
       void perform(async () => {
@@ -144,7 +159,10 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
         if (current && !lifetime.signal.aborted) applyProfile(current)
       }),
   )
-  onCleanup(() => lifetime.abort())
+  onCleanup(() => {
+    dispatch({ type: "dispose" })
+    lifetime.abort()
+  })
 
   return (
     <section class="settings-section" aria-labelledby={heading} data-component="efp-provider-settings">
@@ -159,7 +177,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
           setKey("")
           const endpointChanged = !savedEndpoint()
           const decision = approvedAssignments(autoModels())
-          void perform(async () => {
+          void perform(async (attempt) => {
             const saved = await props.api.save({
               kind: kind(),
               expectedRevision: profile()?.revision ?? null,
@@ -176,7 +194,8 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             applyProfile(saved)
             if (endpointChanged || submittedKey) setModels([])
 
-            setStatus("saved")
+            dispatch({ type: "report", attempt, status: "saved" })
+            if (submittedKey) await loadCatalog(saved.revision, attempt)
           })
         }}
       >
@@ -200,7 +219,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
                   setAutoModels({})
                   setAutoWorkerModels({})
                   setModels([])
-                  setStatus(undefined)
+                  dispatch({ type: "reset" })
                   setKey("")
                 }}
               >
@@ -234,7 +253,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
               setAutoModels({})
               setAutoWorkerModels({})
               setModels([])
-              setStatus(undefined)
+              dispatch({ type: "reset" })
               setKey("")
             }}
             required
@@ -256,7 +275,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             value={model()}
             onChange={(value) => {
               setModel(value)
-              setStatus((current) => (current === "probeDone" ? undefined : current))
+              dispatch({ type: "model-changed" })
             }}
             list={models().length ? catalogList : undefined}
             autocomplete="off"
@@ -325,15 +344,11 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
               data-action="efp-provider-catalog"
               disabled={!savedEndpoint()}
               onClick={() =>
-                void perform(async () => {
+                void perform(async (attempt) => {
                   const revision = profile()?.revision
                   if (!revision) return
 
-                  const result = await props.api.catalog(revision, lifetime.signal)
-                  if (lifetime.signal.aborted) return
-
-                  setModels(result)
-                  setStatus(result.length ? "catalogLoaded" : "catalogEmpty")
+                  await loadCatalog(revision, attempt)
                 })
               }
             >
@@ -344,13 +359,13 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
               data-action="efp-provider-probe"
               disabled={!savedEndpoint() || !model().trim()}
               onClick={() =>
-                void perform(async () => {
+                void perform(async (attempt) => {
                   const revision = profile()?.revision
                   if (!revision) return
 
                   await props.api.probe(revision, model().trim(), lifetime.signal)
 
-                  if (!lifetime.signal.aborted) setStatus("probeDone")
+                  dispatch({ type: "report", attempt, status: "probeDone" })
                 })
               }
             >

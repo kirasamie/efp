@@ -14,7 +14,7 @@ export const ProviderPresets = {
   polza: {
     name: "Polza AI",
     baseUrl: "https://polza.ai/api/v1",
-    catalog: { path: "/models?type=chat", authorization: "none" },
+    catalog: { path: "/models?type=chat&include_providers=true&include_capabilities=true", authorization: "none" },
   },
   openrouter: {
     name: "OpenRouter",
@@ -63,8 +63,35 @@ export const ProviderSave = Schema.Struct({
 
 export type ProviderSave = typeof ProviderSave.Type
 
-/** A provider model ID suitable for saving as the manual selection. */
-export const ProviderModel = Schema.Struct({ id: Schema.String })
+/** Recognized categories from the provider's catalog, distinct from input and output modalities. */
+export const ProviderModelType = Schema.Literals([
+  "chat", "image", "embedding", "audio", "video", "tts", "stt", "classification",
+])
+
+/** Known catalog modalities that can cross the Desktop IPC boundary. */
+export const ProviderModelModality = Schema.Literals(["text", "image", "audio", "video", "embeddings"])
+
+/** Status claimed by the catalog, with missing metadata treated as unknown. */
+export const ProviderModelCapability = Schema.Literals(["supported", "rejected", "ignored", "unknown"])
+
+/** Explicitly recognized reasoning values; other provider values remain unadvertised. */
+export const ProviderModelReasoningEffort = Schema.Literals(["low", "medium", "high"])
+
+/** A model ID with optional catalog facts, which do not authorize execution or prove key access. */
+export const ProviderModel = Schema.Struct({
+  id: Schema.String,
+  type: Schema.optionalKey(ProviderModelType),
+  inputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
+  outputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      tools: Schema.optionalKey(ProviderModelCapability),
+      jsonSchemaStrict: Schema.optionalKey(ProviderModelCapability),
+      reasoningEffort: Schema.optionalKey(ProviderModelCapability),
+      reasoningEffortValues: Schema.optionalKey(Schema.Array(ProviderModelReasoningEffort)),
+    }),
+  ),
+})
 
 export type ProviderModel = typeof ProviderModel.Type
 

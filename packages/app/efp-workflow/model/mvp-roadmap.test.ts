@@ -21,12 +21,16 @@ test("schedules OpenCode Desktop after the Workflow backend and keeps its web cl
   const backend = local.indexOf("github-adapter")
 
   expect(backend).toBeGreaterThanOrEqual(0)
-  expect(local.slice(backend + 1, backend + 7)).toEqual([
+  expect(local.slice(backend + 1)).toEqual([
     "desktop-coder",
     "desktop-provider",
     "desktop-modes",
     "desktop-agent-trace",
     "desktop-edit-flow",
+    "desktop-model-discovery",
+    "desktop-auto-profile",
+    "desktop-auto-profile-settings",
+    "desktop-auto-delegation-eval",
     "local-regression",
   ])
   const later = mvpTasks.filter((task) => task.scope === "later").map((task) => task.id)
