@@ -81,6 +81,10 @@ const server = createServer(async (req, res) => {
           out({}, "tool_calls") +
           done,
       )
+    if (hasInput("EFP default approval fixture")) {
+      if (input.messages.some((part) => part.role === "tool")) return finish("Default approval fixture finished")
+      return tool("call_default_edit", "edit", { path: "preview.ts", oldString: "before", newString: "after" })
+    }
     if (hasInput("EFP worker fixture")) {
       delegationCalls.push(input.model)
       return finish("Worker finished the fixture")
@@ -457,6 +461,31 @@ async function run() {
   assert.match(recovered.result, /fixture ok/)
   await eventually("diff after restart", async () => (await diff()).result.includes("hello"))
   assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
+  const previewFile = join(project, "preview.ts")
+  writeFileSync(previewFile, 'export const value = "before"\n')
+  const defaults = await request("/api/session", {
+    model,
+    title: "Default approval fixture",
+    location: { directory: project },
+  })
+  assert.equal(defaults.status, 200)
+  const defaultSession = "/api/session/" + JSON.parse(defaults.result).data.id
+  assert.equal(
+    (await request(defaultSession + "/prompt", { text: "EFP default approval fixture", efpModel: auto })).status,
+    200,
+  )
+  const defaultPermission = await eventually("default edit approval", async () => {
+    const response = await request(defaultSession + "/permission")
+    if (response.status === 200) return JSON.parse(response.result).data?.[0]
+  })
+  assert.match(defaultPermission.metadata.files[0].patch, /before/)
+  assert.match(defaultPermission.metadata.files[0].patch, /after/)
+  assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
+  assert.equal(
+    (await request(defaultSession + "/permission/" + defaultPermission.id + "/reply", { decision: "reject" })).status,
+    204,
+  )
+  assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
   const delegated = await request("/api/session", {
     model,
     title: "Delegation fixture",

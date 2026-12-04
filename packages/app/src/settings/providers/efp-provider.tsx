@@ -265,6 +265,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             data-action="efp-provider-approved-models"
             label={language.t("settings.efpProvider.approvedModels")}
             description={language.t("settings.efpProvider.approvedModelsHint")}
+            placeholder={"vendor/model-a\nvendor/model-b"}
             multiline
             value={approvedModels()}
             onChange={setApprovedModels}
@@ -272,6 +273,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             autocomplete="off"
             spellcheck={false}
           />
+          <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.autoHint")}</p>
           <For each={autoFields}>
             {(field) => (
               <div class="grid gap-2 sm:grid-cols-3">

@@ -3,6 +3,7 @@ export * as Agent from "./agent.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Array, Context, Effect, Layer, Types } from "effect"
 import { Agent } from "@opencode/schema/agent"
+import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import { State } from "./state.js"
 
@@ -49,7 +50,14 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ag
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const app = yield* App.Service
     const bus = yield* Bus.Service
+    /** EFP previews edits by default before agent, project and session rules are applied. */
+    function initialAgent(id: ID) {
+      const info = Info.default(id) as Types.DeepMutable<Info>
+      if (app.channel === "efp") info.permissions.push({ action: "edit", resource: "*", effect: "ask" })
+      return info
+    }
     const selectable = (agent: Info | undefined) =>
       agent && agent.mode !== "subagent" && !agent.hidden ? agent : undefined
     const selectedDefault = (data: Data) => {
@@ -78,7 +86,7 @@ const layer = Layer.effect(
           editor.default = id
         },
         update: (id, fn) => {
-          const current = editor.agents.get(id) ?? (Info.default(id) as Types.DeepMutable<Info>)
+          const current = editor.agents.get(id) ?? initialAgent(id)
           if (!editor.agents.has(id)) editor.agents.set(id, current)
           fn(current)
           current.id = id
@@ -112,4 +120,4 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [App.node, Bus.node] })
