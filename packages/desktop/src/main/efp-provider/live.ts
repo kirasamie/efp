@@ -7,6 +7,7 @@ import { Effect, Layer, Redacted, Schema } from "effect"
 
 import { DesktopProvider, type ProviderRecord } from "./service"
 import { readDesktopAutoPolicy } from "./model-policy"
+import { readCatalogSnapshot, replaceCatalogSnapshot } from "./catalog-store"
 
 /** Decodes the one stored profile without including the ciphertext in diagnostics. */
 const ProfileJson = Schema.fromJsonString(ProviderProfile)
@@ -56,6 +57,20 @@ function write(record: ProviderRecord) {
   })
 }
 
+/** Reads the singleton snapshot for the current profile, including pre-snapshot database versions. */
+const catalogStore: NonNullable<DesktopProvider.Dependencies["Service"]["catalogStore"]> = {
+  read: (revision) => Effect.try({
+    try: () => withDatabase((db) => readCatalogSnapshot(db, revision), true),
+    catch: (): ProviderFailure => "storage-unavailable",
+  }),
+  replace: (snapshot) => Effect.try({
+    try: () => {
+      withDatabase((db) => replaceCatalogSnapshot(db, snapshot))
+    },
+    catch: (): ProviderFailure => "storage-unavailable",
+  }),
+}
+
 /** Requires a supported Windows vault; never substitutes plaintext storage. */
 async function requireVault() {
   if (process.platform !== "win32" || !(await safeStorage.isAsyncEncryptionAvailable()))
@@ -89,6 +104,7 @@ const dependencies = Layer.succeed(
       }),
     fetch: (url, init) => fetch(url, init),
     autoPolicy: (baseUrl) => policies.get(baseUrl),
+    catalogStore,
   }),
 )
 

@@ -5,17 +5,19 @@ import {
   ProviderAdditionalModels,
   ProviderAssignmentMode,
   ProviderKind,
+  type ProviderCatalogSnapshot,
   type ProviderFailure,
   type ProviderModel,
   type ProviderProfile,
   type ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
 import { EfpDesktopAutoModels, efpDesktopAutoEffort, efpDesktopEfforts } from "@opencode/schema/efp-desktop-runtime"
-import { Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "effect"
+import { Clock, Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "effect"
 
 import { catalogModels, probeModel } from "./transport"
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
+import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
 
 const StoredCredential = Schema.fromJsonString(
   Schema.Struct({
@@ -52,6 +54,10 @@ export class Dependencies extends Context.Service<
     readonly decrypt: (encrypted: Uint8Array) => Effect.Effect<Redacted.Redacted<string>, ProviderFailure>
     readonly fetch: (url: string, init: RequestInit) => Promise<Response>
     readonly autoPolicy?: (baseUrl: string) => DesktopAutoPolicy | undefined
+    readonly catalogStore?: {
+      readonly read: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
+      readonly replace: (snapshot: ProviderCatalogSnapshot) => Effect.Effect<void, ProviderFailure>
+    }
   }
 >()("EFP/DesktopProviderDependencies") {}
 
@@ -65,6 +71,10 @@ export class Service extends Context.Service<
     readonly save: (input: ProviderSave) => Effect.Effect<ProviderProfile, ProviderFailure>
     /** Loads selectable model IDs from the saved API. */
     readonly catalog: (revision: string) => Effect.Effect<readonly ProviderModel[], ProviderFailure>
+    /** Reads the last attempt and successful catalog for the current profile revision. */
+    readonly snapshot: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
+    /** Refreshes a due snapshot without changing the saved connection or assignments. */
+    readonly refreshCatalogIfDue: Effect.Effect<void, ProviderFailure>
     /** Refreshes a saved automatic profile from the catalog without running generation. */
     readonly configureAuto: (revision: string) => Effect.Effect<{
       readonly profile: ProviderProfile
@@ -88,6 +98,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const deps = yield* Dependencies
     const writes = yield* Semaphore.make(1)
+    const catalogReads = yield* Semaphore.make(1)
 
     /** Seals assignments from either the user's manual profile or the verified server-side policy. */
     const save = Effect.fnUntraced(function* (
@@ -241,7 +252,7 @@ export const layer = Layer.effect(
     })
 
     /** Reads one catalog using the connection that owns the requested revision. */
-    const catalog = Effect.fnUntraced(function* (revision: string) {
+    const loadCatalog = Effect.fnUntraced(function* (revision: string) {
       const current = yield* configured(revision)
       const { key } = yield* credential(current)
       const models = yield* catalogModels(deps.fetch, current.profile.baseUrl + "/models", key)
@@ -249,16 +260,47 @@ export const layer = Layer.effect(
       return models
     })
 
+    /** Saves explicitly loaded metadata after Apply without making cache failures block setup. */
+    const rememberCatalog = Effect.fnUntraced(function* (revision: string, models: readonly ProviderModel[]) {
+      if (!deps.catalogStore) return
+      const current = yield* deps.catalogStore.read(revision)
+      const now = yield* Clock.currentTimeMillis
+      const next = catalogSuccess(revision, models, now, current)
+      if (next) yield* deps.catalogStore.replace(next)
+    })
+
+    const snapshot = Effect.fnUntraced(function* (revision: string) {
+      yield* configured(revision)
+      return deps.catalogStore ? yield* deps.catalogStore.read(revision) : null
+    })
+
+    const refreshCatalogIfDue = Effect.gen(function* () {
+      if (!deps.catalogStore) return
+      const current = yield* deps.read()
+      if (!current?.profile.hasKey) return
+      const revision = current.profile.revision
+      yield* refreshCatalogSnapshot(revision, loadCatalog, deps.catalogStore)
+    })
+
     return Service.of({
       read: () => deps.read().pipe(Effect.map((record) => record?.profile ?? null)),
       save: (input) => writes.withPermit(save(input)),
-      catalog,
-      configureAuto: Effect.fnUntraced(function* (revision: string) {
+      catalog: (revision) => catalogReads.withPermit(Effect.gen(function* () {
+        const models = yield* loadCatalog(revision)
+        yield* rememberCatalog(revision, models).pipe(Effect.ignore)
+        return models
+      })),
+      snapshot,
+      refreshCatalogIfDue: catalogReads.withPermit(refreshCatalogIfDue),
+      configureAuto: (revision) => catalogReads.withPermit(Effect.gen(function* () {
         const current = yield* configured(revision)
         if (current.profile.assignmentMode !== "automatic") return yield* Effect.fail<ProviderFailure>("invalid-input")
         const policy = deps.autoPolicy?.(current.profile.baseUrl)
-        const models = yield* catalog(revision)
-        if (!policy) return { profile: current.profile, models }
+        const models = yield* loadCatalog(revision)
+        if (!policy) {
+          yield* rememberCatalog(revision, models).pipe(Effect.ignore)
+          return { profile: current.profile, models }
+        }
         const resolved = resolveDesktopAutoProfile(policy, models)
         const profile = yield* writes.withPermit(save({
           kind: current.profile.kind,
@@ -269,8 +311,9 @@ export const layer = Layer.effect(
           key: null,
           expectedRevision: revision,
         }, resolved))
+        yield* rememberCatalog(profile.revision, models).pipe(Effect.ignore)
         return { profile, models }
-      }),
+      })),
       probe: Effect.fnUntraced(function* (revision: string, modelId: string) {
         const id = modelId.trim()
         if (!validModelId(id)) return yield* Effect.fail<ProviderFailure>("invalid-input")

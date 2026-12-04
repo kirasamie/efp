@@ -4,6 +4,9 @@ import { Effect, Layer } from "effect"
 import { Plugins } from "./plugin"
 import { Ipc } from "./ipc"
 import { DesktopProviderLive } from "./efp-provider/live"
+import { DesktopProvider } from "./efp-provider/service"
+import { runCatalogRefresh } from "./efp-provider/catalog-refresh"
+import { IS_EFP_DESKTOP } from "./constants"
 import { DesktopInitialization } from "./lifecycle/desktop-initialization"
 import { installContextMenu } from "./lifecycle/environment"
 import { ApplicationLifecycle } from "./lifecycle"
@@ -25,6 +28,10 @@ const runIpc = Effect.fn("Desktop.runIpc")(function* () {
   // list, and menu items they contribute are present at startup. Their heavy modules load lazily on
   // first use.
   yield* Effect.forkScoped(plugins.start)
+  if (IS_EFP_DESKTOP && process.platform === "win32") {
+    const provider = yield* DesktopProvider.Service
+    yield* Effect.forkScoped(runCatalogRefresh(provider.refreshCatalogIfDue))
+  }
 
   if (lifecycle.restoreWindows().length) ipc.installMenu()
   // The first window's renderer now has its IPC port and is hydrating its stores over it. The crash

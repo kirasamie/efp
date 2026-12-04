@@ -1,4 +1,6 @@
-import type { ProviderAutoConfiguration, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
+import type {
+  ProviderAutoConfiguration, ProviderCatalogSnapshot, ProviderModel, ProviderProfile, ProviderSave,
+} from "@opencode/schema/efp-desktop-provider"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@opencode/app/desktop-menu"
 import type { DesktopNativeBundle } from "@opencode/app/i18n/desktop-native"
 import type { StorageSnapshot } from "../shared/ipc-transport"
@@ -22,6 +24,7 @@ export type ElectronAPI = {
     save(input: ProviderSave): Promise<ProviderProfile>
     activate(revision: string): Promise<void>
     catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
+    catalogSnapshot(revision: string, signal?: AbortSignal): Promise<ProviderCatalogSnapshot | null>
     configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
   }

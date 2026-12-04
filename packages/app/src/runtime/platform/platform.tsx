@@ -1,5 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
-import type { ProviderAutoConfiguration, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
+import type { ProviderAutoConfiguration, ProviderCatalogSnapshot, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
@@ -43,6 +43,8 @@ type PlatformBase = {
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
+    /** Reads the local catalog snapshot for the saved connection without querying the provider. */
+    catalogSnapshot?(revision: string, signal?: AbortSignal): Promise<ProviderCatalogSnapshot | null>
     configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
     /** Reloads the service catalog after a persisted settings change. */
     activate?(revision: string): Promise<void>

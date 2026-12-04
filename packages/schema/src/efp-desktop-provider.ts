@@ -105,3 +105,17 @@ export const ProviderFailure = Schema.Literals([
 ])
 
 export type ProviderFailure = typeof ProviderFailure.Type
+
+/** Sanitized catalog state for one saved revision, including the last successful refresh time. */
+export const ProviderCatalogSnapshot = Schema.Struct({
+  revision: Schema.String,
+  models: Schema.Array(ProviderModel).check(Schema.isMaxLength(2000)),
+  refreshedAt: Schema.NullOr(Schema.Natural),
+  attemptedAt: Schema.Natural,
+  nextAttemptAt: Schema.Natural,
+  lastFailure: Schema.NullOr(ProviderFailure),
+  addedIds: Schema.Array(Schema.String).check(Schema.isMaxLength(2000)),
+  unavailableIds: Schema.Array(Schema.String).check(Schema.isMaxLength(2000)),
+})
+
+export type ProviderCatalogSnapshot = typeof ProviderCatalogSnapshot.Type

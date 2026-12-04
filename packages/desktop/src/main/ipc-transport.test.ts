@@ -65,6 +65,16 @@ describe("desktop RPC transport", () => {
       expectedRevision: null,
       key,
     }
+    const snapshot = {
+      revision: profile.revision,
+      models: [{ id: "synthetic-model" }],
+      refreshedAt: 100,
+      attemptedAt: 100,
+      nextAttemptAt: 86_400_100,
+      lastFailure: null,
+      addedIds: [],
+      unavailableIds: [],
+    }
     const received: unknown[] = []
     const handlers = EfpProviderRpcs.toLayer({
       EfpProviderRead: () => Effect.succeed(null),
@@ -74,6 +84,8 @@ describe("desktop RPC transport", () => {
           return { ...profile, key: input.key }
         }),
       EfpProviderCatalog: () => Effect.succeed([]),
+      EfpProviderCatalogSnapshot: ({ revision }) =>
+        revision === profile.revision ? Effect.succeed({ ...snapshot, key }) : Effect.fail("stale-profile"),
       EfpProviderActivate: ({ revision }) =>
         revision === profile.revision ? Effect.void : Effect.fail("stale-profile"),
       EfpProviderConfigureAuto: () => Effect.succeed({ profile: { ...profile, key }, models: [{ id: "synthetic-model" }] }),
@@ -105,6 +117,12 @@ describe("desktop RPC transport", () => {
       expect(received).toStrictEqual([payload])
       const auto = await call(channel.port2, 4, "EfpProviderConfigureAuto", { revision: profile.revision })
       expect(auto.exit).toStrictEqual(success({ profile, models: [{ id: "synthetic-model" }] }))
+
+      const cached = await call(channel.port2, 5, "EfpProviderCatalogSnapshot", { revision: profile.revision })
+      expect(cached.exit).toStrictEqual(success(snapshot))
+      expect(JSON.stringify(cached)).not.toContain(key)
+      const staleSnapshot = await call(channel.port2, 6, "EfpProviderCatalogSnapshot", { revision: "older-revision" })
+      expect(staleSnapshot.exit).toStrictEqual(failed("stale-profile"))
     } finally {
       channel.port2.close()
       await runtime.dispose()
