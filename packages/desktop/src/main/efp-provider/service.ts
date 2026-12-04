@@ -198,7 +198,9 @@ export const layer = Layer.effect(
         const current = yield* configured(revision)
         const catalog = ProviderPresets[current.profile.kind].catalog
         const key = catalog.authorization === "bearer" ? (yield* credential(current)).key : undefined
-        return yield* catalogModels(deps.fetch, current.profile.baseUrl + catalog.path, key)
+        const models = yield* catalogModels(deps.fetch, current.profile.baseUrl + catalog.path, key)
+        yield* configured(revision)
+        return models
       }),
       probe: Effect.fnUntraced(function* (revision: string, modelId: string) {
         const id = modelId.trim()

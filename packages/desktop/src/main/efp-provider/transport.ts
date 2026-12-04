@@ -1,14 +1,30 @@
-import type { ProviderFailure } from "@opencode/schema/efp-desktop-provider"
-import { Effect, Redacted, Schema } from "effect"
+import {
+  type ProviderFailure,
+  type ProviderModel,
+  ProviderModelCapability,
+  ProviderModelModality,
+  ProviderModelReasoningEffort,
+  ProviderModelType,
+} from "@opencode/schema/efp-desktop-provider"
+import { Effect, Option, Redacted, Schema } from "effect"
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
 const maxBodyBytes = 2 * 1024 * 1024
+// The detailed public Polza chat catalog was about 2.7 MB for 277 models.
+const maxCatalogBytes = 4 * 1024 * 1024
 
 /** Validates the catalog envelope while tolerating provider-specific extra fields. */
 const CatalogReply = Schema.fromJsonString(
   Schema.Struct({
-    data: Schema.Array(Schema.Struct({ id: Schema.String })),
+    data: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        type: Schema.optionalKey(Schema.Unknown),
+        architecture: Schema.optionalKey(Schema.Unknown),
+        top_provider: Schema.optionalKey(Schema.Unknown),
+      }),
+    ),
   }),
 )
 
@@ -20,7 +36,7 @@ const ProbeReply = Schema.fromJsonString(
 )
 
 /** Bounds the decompressed bytes consumed from the response stream. */
-async function readBody(body: ReadableStream<Uint8Array> | null) {
+async function readBody(body: ReadableStream<Uint8Array> | null, maxBytes: number) {
   if (!body) return undefined
 
   const reader = body.getReader()
@@ -32,7 +48,7 @@ async function readBody(body: ReadableStream<Uint8Array> | null) {
       const { done, value } = await reader.read()
       if (done) return text + decoder.decode()
       size += value.byteLength
-      if (size > maxBodyBytes) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => undefined)
         return undefined
       }
@@ -49,11 +65,12 @@ const request = Effect.fnUntraced(function* (
   url: string,
   unavailable: ProviderFailure,
   init: RequestInit,
+  maxBytes = maxBodyBytes,
 ) {
   const response = yield* Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(url, { ...init, redirect: "error", signal })
-      if (response.ok) return { status: response.status, text: await readBody(response.body) }
+      if (response.ok) return { status: response.status, text: await readBody(response.body, maxBytes) }
 
       void response.body?.cancel().catch(() => undefined)
       return { status: response.status }
@@ -71,24 +88,79 @@ const request = Effect.fnUntraced(function* (
   return response.text
 })
 
-/** Lists unique model IDs using the saved endpoint and its provider-specific authorization policy. */
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeType = Schema.decodeUnknownOption(ProviderModelType)
+const decodeModality = Schema.decodeUnknownOption(ProviderModelModality)
+const decodeStatus = Schema.decodeUnknownOption(ProviderModelCapability)
+const decodeReasoningEffort = Schema.decodeUnknownOption(ProviderModelReasoningEffort)
+
+/** Keeps only recognized catalog values without dropping a usable ID when metadata varies. */
+function catalogValues<A>(value: unknown, decode: (input: unknown) => Option.Option<A>) {
+  if (!Array.isArray(value)) return undefined
+  const recognized = Array.from(new Set(value.flatMap((item) => Option.toArray(decode(item)))))
+  return recognized.length ? recognized : undefined
+}
+
+/** Copies only documented facts from the catalog's top provider to Desktop IPC. */
+function catalogFacts(item: (typeof CatalogReply.Type)["data"][number]): ProviderModel {
+  const type = Option.getOrUndefined(decodeType(item.type))
+  const architecture = Option.getOrUndefined(decodeRecord(item.architecture))
+  const inputModalities = catalogValues(architecture?.input_modalities, decodeModality)
+  const outputModalities = catalogValues(architecture?.output_modalities, decodeModality)
+  const provider = Option.getOrUndefined(decodeRecord(item.top_provider))
+  const facts = Option.getOrUndefined(decodeRecord(provider?.capabilities))
+  const tools = Option.getOrUndefined(
+    decodeRecord(facts?.tools).pipe(Option.flatMap((fact) => decodeStatus(fact.status))),
+  )
+  const jsonSchemaStrict = Option.getOrUndefined(
+    decodeRecord(facts?.json_schema_strict).pipe(Option.flatMap((fact) => decodeStatus(fact.status))),
+  )
+  const reasoning = Option.getOrUndefined(decodeRecord(facts?.reasoning_effort))
+  const reasoningEffort = Option.getOrUndefined(decodeStatus(reasoning?.status))
+  const reasoningEffortValues =
+    reasoningEffort === "supported" ? catalogValues(reasoning?.values, decodeReasoningEffort) : undefined
+  return {
+    id: item.id,
+    ...(type ? { type } : {}),
+    ...(inputModalities ? { inputModalities } : {}),
+    ...(outputModalities ? { outputModalities } : {}),
+    ...(tools || jsonSchemaStrict || reasoningEffort
+      ? {
+          capabilities: {
+            ...(tools ? { tools } : {}),
+            ...(jsonSchemaStrict ? { jsonSchemaStrict } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            ...(reasoningEffortValues ? { reasoningEffortValues } : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+/** Lists unique model IDs and declared facts using the saved endpoint and its authorization policy. */
 export const catalogModels = Effect.fnUntraced(function* (
   fetch: Fetch,
   endpoint: string,
   key: Redacted.Redacted<string> | undefined,
 ) {
   const secret = key === undefined ? undefined : Redacted.value(key)
-  const text = yield* request(fetch, endpoint, "catalog-unavailable", {
-    method: "GET",
-    headers: secret === undefined ? {} : { Authorization: "Bearer " + secret },
-  })
+  const text = yield* request(
+    fetch,
+    endpoint,
+    "catalog-unavailable",
+    { method: "GET", headers: secret === undefined ? {} : { Authorization: "Bearer " + secret } },
+    maxCatalogBytes,
+  )
   const reply = yield* Schema.decodeUnknownEffect(CatalogReply)(text).pipe(
     Effect.mapError((): ProviderFailure => "catalog-unavailable"),
   )
-  const ids = reply.data
-    .map((item) => item.id)
-    .filter((id) => /^[!-~]{1,256}$/.test(id) && (secret === undefined || !id.includes(secret)))
-  return Array.from(new Set(ids), (id) => ({ id }))
+  const models = new Map<string, ProviderModel>()
+  for (const item of reply.data) {
+    if (!/^[!-~]{1,256}$/.test(item.id) || (secret !== undefined && item.id.includes(secret)) || models.has(item.id))
+      continue
+    models.set(item.id, catalogFacts(item))
+  }
+  return Array.from(models.values())
 })
 
 /** Checks a saved credential with one fixed message and a four-token output cap. */
