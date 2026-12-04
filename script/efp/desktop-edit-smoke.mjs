@@ -10,6 +10,7 @@ import { randomUUID, randomBytes } from "node:crypto"
 const bun = process.execPath
 const repo = fileURLToPath(new URL("../../", import.meta.url))
 const packaged = process.argv.includes("--packaged")
+const delegationOnly = process.argv.includes("--delegation-only")
 const cli = packaged ? join(repo, "dist", "desktop", "app", "resources", "opencode-cli.exe") : bun
 if (packaged && !existsSync(cli)) throw Error("Build EFP Desktop before running the packaged sidecar smoke.")
 const home = mkdtempSync(join(tmpdir(), "efp-desktop-edit-"))
@@ -26,6 +27,14 @@ const basic = Buffer.from("opencode:" + password).toString("base64")
 const calls = []
 const codingCalls = []
 const delegationCalls = []
+const lowCalls = []
+let workerReceivedParentPrompt = false
+const usage = {
+  low: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+  handoff: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+  worker: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+  decision: { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 },
+}
 const server = createServer(async (req, res) => {
   if (
     req.headers.authorization !== "Bearer " + token ||
@@ -63,13 +72,9 @@ const server = createServer(async (req, res) => {
       "\n\n"
 
     const done = "data: [DONE]\n\n"
-    const finish = (text) =>
-      res.end(
-        out({ role: "assistant", content: text }, null) +
-          out({}, "stop", { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 }) +
-          done,
-      )
-    const tool = (id, name, args) =>
+    const finish = (text, counters = { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 }) =>
+      res.end(out({ role: "assistant", content: text }, null) + out({}, "stop", counters) + done)
+    const tool = (id, name, args, counters) =>
       res.end(
         out(
           {
@@ -78,16 +83,23 @@ const server = createServer(async (req, res) => {
           },
           null,
         ) +
-          out({}, "tool_calls") +
+          out({}, "tool_calls", counters) +
           done,
       )
     if (hasInput("EFP default approval fixture")) {
       if (input.messages.some((part) => part.role === "tool")) return finish("Default approval fixture finished")
       return tool("call_default_edit", "edit", { path: "preview.ts", oldString: "before", newString: "after" })
     }
+    if (hasInput("EFP low greeting fixture")) {
+      lowCalls.push(input.model)
+      return finish("Hello from the Low fixture", usage.low)
+    }
     if (hasInput("EFP worker fixture")) {
       delegationCalls.push(input.model)
-      return finish("Worker finished the fixture")
+      workerReceivedParentPrompt ||= input.messages.some((part) =>
+        JSON.stringify(part.content)?.includes("EFP delegation fixture"),
+      )
+      return finish("Worker finished the fixture", usage.worker)
     }
     if (hasInput("EFP delegation fixture")) {
       const step = delegationCalls.filter((id) => id !== worker.id).length
@@ -96,16 +108,21 @@ const server = createServer(async (req, res) => {
         const sawResult = input.messages.some(
           (part) => part.role === "tool" && JSON.stringify(part.content)?.includes("Worker finished the fixture"),
         )
-        return finish(sawResult ? "Decision received the worker result" : "Missing worker result")
+        return finish(sawResult ? "Decision received the worker result" : "Missing worker result", usage.decision)
       }
       if (!input.tools?.some((item) => item.function?.name === "subagent"))
         return finish("Native subagent tool is absent")
-      return tool("call_worker_" + step, "subagent", {
-        agent: "general",
-        description: "Review synthetic greeting",
-        prompt: "EFP worker fixture: report that you completed this read-only test.",
-        ...(step === 0 ? { model: model.providerID + "/" + model.id } : {}),
-      })
+      return tool(
+        "call_worker_" + step,
+        "subagent",
+        {
+          agent: "general",
+          description: "Review synthetic greeting",
+          prompt: "EFP worker fixture: report that you completed this read-only test.",
+          ...(step === 0 ? { model: model.providerID + "/" + model.id } : {}),
+        },
+        usage.handoff,
+      )
     }
 
     const task = input.messages?.some(
@@ -254,7 +271,7 @@ async function run() {
         revision: profileRevision,
         modelId: model.id,
         modelIds: [alternate.id, worker.id],
-        autoModels: { standard: alternate.id, high: model.id },
+        autoModels: { low: worker.id, standard: alternate.id },
         autoWorkerModels: { standard: worker.id },
       }) + "\n",
     )
@@ -365,27 +382,10 @@ async function run() {
   if (catalog.status !== 200 || !allowed.every((id) => catalog.result.includes(id)))
     throw Error("Approved models not listed together")
   const auto = { ...model, id: "efp-auto:standard" }
-  if (!catalog.result.includes(auto.id) || catalog.result.includes("efp-auto:low"))
+  const low = { ...model, id: "efp-auto:low" }
+  if (!catalog.result.includes(auto.id) || !catalog.result.includes(low.id) || catalog.result.includes("efp-auto:high"))
     throw Error("Auto catalogue states are wrong")
 
-  const created = await request("/api/session", {
-    model,
-    title: "Coding fixture",
-    location: { directory: project },
-    permissions: [
-      { action: "question", resource: "*", effect: "allow" },
-      { action: "edit", resource: "*", effect: "ask" },
-      { action: "shell", resource: "*", effect: "allow" },
-    ],
-  })
-  assert.equal(created.status, 200)
-  const id = JSON.parse(created.result).data.id
-  const session = "/api/session/" + id
-  const prompt = await request(session + "/prompt", {
-    text: "EFP coding fixture: choose the greeting, update the source, then run its unit test.",
-    efpModel: auto,
-  })
-  assert.equal(prompt.status, 200)
   /** Waits for an observable sidecar state without retrying mutations. */
   const eventually = async (stage, check) => {
     const deadline = Date.now() + 30_000
@@ -394,98 +394,156 @@ async function run() {
       if (value) return value
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
-    throw Error(
-      "Timed out at " +
-        stage +
-        ". Tool requests: " +
-        JSON.stringify(codingCalls) +
-        " Process log: " +
-        stderr.slice(-1300),
-    )
+    throw Error("Timed out at " + stage + ". Process log: " + stderr.slice(-1300))
   }
-  const form = await eventually("question", async () => {
-    const response = await request(session + "/form")
-    if (response.status === 200) return JSON.parse(response.result).data[0]
-  })
-  assert.equal(form.fields[0].key, "q0")
-  assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /goodbye/)
-  assert.equal((await request(session + "/form/" + form.id + "/reply", { answer: { q0: "hello" } })).status, 204)
-  const editPermission = await eventually("edit approval", async () => {
-    const response = await request(session + "/permission")
-    if (response.status === 200) return JSON.parse(response.result).data?.[0]
-  })
-  assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /goodbye/)
-  assert.match(editPermission.metadata.files[0].patch, /goodbye/)
-  assert.match(editPermission.metadata.files[0].patch, /hello/)
-  assert.equal(
-    (await request(session + "/permission/" + editPermission.id + "/reply", { decision: "once" })).status,
-    204,
-  )
-  const traceRoute = "/api/experimental/session/" + id + "/efp-trace"
-  const complete = await eventually("trace", async () => {
-    const response = await request(traceRoute)
-    if (response.status !== 200) return
-    const first = JSON.parse(response.result)
-    const events = [...first.events]
-    let page = first
-    for (let remaining = 20; page.more; remaining--) {
-      assert.ok(remaining > 0, "Trace exceeded the maximum number of pages")
-      const cursor = page.through
-      const next = await request(traceRoute + "?after=" + page.through)
-      if (next.status !== 200) return
-      page = JSON.parse(next.result)
-      assert.ok(Number.isSafeInteger(page.through) && page.through > cursor, "Trace cursor did not advance")
-      events.push(...page.events)
-    }
-    if (events.some((event) => event.kind === "execution.failed"))
-      throw Error("Execution failed: " + JSON.stringify(events))
-    if (events.some((event) => event.kind === "execution.succeeded")) return events
-  })
-  assert.ok(
-    complete.some((event) => event.kind === "process.succeeded" && event.category === "test" && event.exitCode === 0),
-    JSON.stringify(complete),
-  )
-  assert.ok(complete.some((event) => event.kind === "step.started" && event.modelId === alternate.id))
-  assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
-  const diff = () => request("/api/vcs/diff?mode=working&location%5Bdirectory%5D=" + encodeURIComponent(project))
-  const before = await diff()
-  assert.equal(before.status, 200)
-  assert.match(before.result, /goodbye/)
-  assert.match(before.result, /hello/)
-  assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /hello/)
-  await stop()
-  await start(revision)
-  await eventually("restart", async () => (await request(session)).status === 200)
-  const recovered = await request(session + "/message")
-  assert.equal(recovered.status, 200)
-  assert.match(recovered.result, /fixture ok/)
-  await eventually("diff after restart", async () => (await diff()).result.includes("hello"))
-  assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
-  const previewFile = join(project, "preview.ts")
-  writeFileSync(previewFile, 'export const value = "before"\n')
-  const defaults = await request("/api/session", {
+
+  /** Collects a completed fixture trace with the same bounded paging used by the client. */
+  const completedTrace = (id) =>
+    eventually("completed trace", async () => {
+      const traceRoute = "/api/experimental/session/" + id + "/efp-trace"
+      const response = await request(traceRoute)
+      if (response.status !== 200) return
+      const first = JSON.parse(response.result)
+      const events = [...first.events]
+      let page = first
+      for (let remaining = 20; page.more; remaining--) {
+        assert.ok(remaining > 0, "Trace exceeded the maximum number of pages")
+        const cursor = page.through
+        const next = await request(traceRoute + "?after=" + cursor)
+        if (next.status !== 200) return
+        page = JSON.parse(next.result)
+        assert.ok(Number.isSafeInteger(page.through) && page.through > cursor, "Trace cursor did not advance")
+        events.push(...page.events)
+      }
+      assert.ok(!events.some((event) => event.kind === "execution.failed"), "Fixture execution failed")
+      if (events.some((event) => event.kind === "execution.succeeded")) return events
+    })
+
+  /** Joins model and agent identity to measured usage by the public assistant message ID. */
+  const roleSteps = (events) =>
+    events
+      .filter((event) => event.kind === "step.started")
+      .map((event) => ({
+        agentId: event.agentId,
+        modelId: event.modelId,
+        usage: events.find((end) => end.kind === "step.succeeded" && end.messageId === event.messageId)?.usage,
+      }))
+
+  /** Lists durable child sessions owned by the supplied parent. */
+  const children = async (id) => {
+    const response = await request("/api/session?parentID=" + encodeURIComponent(id))
+    assert.equal(response.status, 200)
+    return JSON.parse(response.result).data
+  }
+
+  if (!delegationOnly) {
+    const created = await request("/api/session", {
+      model,
+      title: "Coding fixture",
+      location: { directory: project },
+      permissions: [
+        { action: "question", resource: "*", effect: "allow" },
+        { action: "edit", resource: "*", effect: "ask" },
+        { action: "shell", resource: "*", effect: "allow" },
+      ],
+    })
+    assert.equal(created.status, 200)
+    const id = JSON.parse(created.result).data.id
+    const session = "/api/session/" + id
+    const prompt = await request(session + "/prompt", {
+      text: "EFP coding fixture: choose the greeting, update the source, then run its unit test.",
+      efpModel: auto,
+    })
+    assert.equal(prompt.status, 200)
+    const form = await eventually("question", async () => {
+      const response = await request(session + "/form")
+      if (response.status === 200) return JSON.parse(response.result).data[0]
+    })
+    assert.equal(form.fields[0].key, "q0")
+    assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /goodbye/)
+    assert.equal((await request(session + "/form/" + form.id + "/reply", { answer: { q0: "hello" } })).status, 204)
+    const editPermission = await eventually("edit approval", async () => {
+      const response = await request(session + "/permission")
+      if (response.status === 200) return JSON.parse(response.result).data?.[0]
+    })
+    assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /goodbye/)
+    assert.match(editPermission.metadata.files[0].patch, /goodbye/)
+    assert.match(editPermission.metadata.files[0].patch, /hello/)
+    assert.equal(
+      (await request(session + "/permission/" + editPermission.id + "/reply", { decision: "once" })).status,
+      204,
+    )
+    const complete = await completedTrace(id)
+    assert.ok(
+      complete.some((event) => event.kind === "process.succeeded" && event.category === "test" && event.exitCode === 0),
+      JSON.stringify(complete),
+    )
+    assert.ok(complete.some((event) => event.kind === "step.started" && event.modelId === alternate.id))
+    assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
+    const diff = () => request("/api/vcs/diff?mode=working&location%5Bdirectory%5D=" + encodeURIComponent(project))
+    const before = await diff()
+    assert.equal(before.status, 200)
+    assert.match(before.result, /goodbye/)
+    assert.match(before.result, /hello/)
+    assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /hello/)
+    await stop()
+    await start(revision)
+    await eventually("restart", async () => (await request(session)).status === 200)
+    const recovered = await request(session + "/message")
+    assert.equal(recovered.status, 200)
+    assert.match(recovered.result, /fixture ok/)
+    await eventually("diff after restart", async () => (await diff()).result.includes("hello"))
+    assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
+    const previewFile = join(project, "preview.ts")
+    writeFileSync(previewFile, 'export const value = "before"\n')
+    const defaults = await request("/api/session", {
+      model,
+      title: "Default approval fixture",
+      location: { directory: project },
+    })
+    assert.equal(defaults.status, 200)
+    const defaultSession = "/api/session/" + JSON.parse(defaults.result).data.id
+    assert.equal(
+      (await request(defaultSession + "/prompt", { text: "EFP default approval fixture", efpModel: auto })).status,
+      200,
+    )
+    const defaultPermission = await eventually("default edit approval", async () => {
+      const response = await request(defaultSession + "/permission")
+      if (response.status === 200) return JSON.parse(response.result).data?.[0]
+    })
+    assert.match(defaultPermission.metadata.files[0].patch, /before/)
+    assert.match(defaultPermission.metadata.files[0].patch, /after/)
+    assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
+    assert.equal(
+      (await request(defaultSession + "/permission/" + defaultPermission.id + "/reply", { decision: "reject" })).status,
+      204,
+    )
+    assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
+  }
+
+  const greeting = await request("/api/session", {
     model,
-    title: "Default approval fixture",
+    title: "Low greeting fixture",
     location: { directory: project },
+    permissions: [{ action: "subagent", resource: "general", effect: "allow" }],
   })
-  assert.equal(defaults.status, 200)
-  const defaultSession = "/api/session/" + JSON.parse(defaults.result).data.id
-  assert.equal(
-    (await request(defaultSession + "/prompt", { text: "EFP default approval fixture", efpModel: auto })).status,
-    200,
-  )
-  const defaultPermission = await eventually("default edit approval", async () => {
-    const response = await request(defaultSession + "/permission")
-    if (response.status === 200) return JSON.parse(response.result).data?.[0]
+  assert.equal(greeting.status, 200)
+  const lowId = JSON.parse(greeting.result).data.id
+  const beforeLow = calls.length
+  const greetingResponse = await request("/api/session/" + lowId + "/prompt", {
+    text: "EFP low greeting fixture: say hello.",
+    efpModel: low,
   })
-  assert.match(defaultPermission.metadata.files[0].patch, /before/)
-  assert.match(defaultPermission.metadata.files[0].patch, /after/)
-  assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
-  assert.equal(
-    (await request(defaultSession + "/permission/" + defaultPermission.id + "/reply", { decision: "reject" })).status,
-    204,
-  )
-  assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
+  assert.equal(greetingResponse.status, 200)
+  assert.equal(JSON.parse(greetingResponse.result).data.payload.efpModelPin.workerModelId, undefined)
+  const lowTrace = await completedTrace(lowId)
+  assert.deepEqual(lowCalls, [worker.id])
+  assert.deepEqual(calls.slice(beforeLow), [worker.id])
+  assert.deepEqual(await children(lowId), [])
+  assert.deepEqual(roleSteps(lowTrace), [
+    { agentId: "build", modelId: worker.id, usage: { inputTokens: 3, outputTokens: 2 } },
+  ])
+
   const delegated = await request("/api/session", {
     model,
     title: "Delegation fixture",
@@ -493,7 +551,9 @@ async function run() {
     permissions: [{ action: "subagent", resource: "general", effect: "allow" }],
   })
   assert.equal(delegated.status, 200)
-  const decision = "/api/session/" + JSON.parse(delegated.result).data.id
+  const decisionId = JSON.parse(delegated.result).data.id
+  const decision = "/api/session/" + decisionId
+  const beforeStandard = calls.length
   const accepted = await request(decision + "/prompt", {
     text: "EFP delegation fixture. Ask an assigned worker to verify the synthetic greeting.",
     efpModel: auto,
@@ -507,6 +567,27 @@ async function run() {
   })
   assert.match(handoff, /Omit the model argument/)
   assert.deepEqual(delegationCalls, [alternate.id, alternate.id, worker.id, alternate.id])
+  const decisionTrace = await completedTrace(decisionId)
+  const linked = await children(decisionId)
+  assert.equal(linked.length, 1)
+  assert.equal(linked[0].parentID, decisionId)
+  const workerTrace = await completedTrace(linked[0].id)
+  assert.deepEqual(calls.slice(beforeStandard), [alternate.id, alternate.id, worker.id, alternate.id])
+  assert.equal(workerReceivedParentPrompt, false)
+  assert.deepEqual(roleSteps(decisionTrace), [
+    { agentId: "build", modelId: alternate.id, usage: { inputTokens: 5, outputTokens: 1 } },
+    { agentId: "build", modelId: alternate.id, usage: { inputTokens: 5, outputTokens: 1 } },
+    { agentId: "build", modelId: alternate.id, usage: { inputTokens: 11, outputTokens: 4 } },
+  ])
+  assert.deepEqual(roleSteps(workerTrace), [
+    { agentId: "general", modelId: worker.id, usage: { inputTokens: 7, outputTokens: 3 } },
+  ])
+  if (delegationOnly) {
+    console.log(
+      "PASS Desktop Auto evaluation: Low direct, Standard Decision → Worker → Decision, role identities and usage",
+    )
+    return
+  }
   const unavailable = await request("/api/session", {
     model,
     title: "Unavailable fixture",
