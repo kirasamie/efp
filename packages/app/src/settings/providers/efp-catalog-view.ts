@@ -16,7 +16,7 @@ export function acceptProviderCatalogSnapshot(
   return incoming
 }
 
-/** Picks suggestions only for the current connection and prefers a newer successful read. */
+/** Keeps an explicit result when storage cannot establish an order, otherwise prefers the newer success. */
 export function selectProviderCatalogModels(
   revision: string | undefined,
   live: LiveProviderCatalog | undefined,
@@ -25,7 +25,10 @@ export function selectProviderCatalogModels(
 ) {
   if (!revision || revision === invalidRevision) return []
   const saved = cached?.revision === revision ? cached : undefined
-  if (live && live.revision === revision && (saved?.successfulSequence ?? -1) <= (live.successfulSequence ?? -1))
+  if (
+    live?.revision === revision &&
+    (live.successfulSequence === null || (saved?.successfulSequence ?? -1) <= live.successfulSequence)
+  )
     return live.models
   return saved?.models ?? []
 }
