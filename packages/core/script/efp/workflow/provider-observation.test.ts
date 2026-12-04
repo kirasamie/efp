@@ -86,6 +86,7 @@ test("exports only allowlisted attempt metadata and leaves usage unknown when th
       yield* observation.record(
         { ...attempt, attemptId: "attempt-2", status: "failed", failure: "provider-timeout", usage: null },
         "run-1",
+        "researcher",
       )
     }).pipe(
       Effect.provide(providerObservationLayer(config)),
@@ -128,6 +129,7 @@ test("exports only allowlisted attempt metadata and leaves usage unknown when th
     expect(attrs[1]).toMatchObject({
       "langfuse.observation.metadata.attempt_id": "attempt-2",
       "langfuse.observation.metadata.status": "failed",
+      "langfuse.observation.metadata.role": "researcher",
       "langfuse.observation.level": "ERROR",
       "langfuse.observation.status_message": "provider-timeout",
     })

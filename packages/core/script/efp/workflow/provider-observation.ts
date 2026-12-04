@@ -17,7 +17,11 @@ export class ProviderObservation extends Context.Service<
   ProviderObservation,
   {
     /** Records only the safe attempt metadata and its workflow run identifier. */
-    readonly record: (attempt: WorkflowProviderAttempt, runId: string) => Effect.Effect<void>
+    readonly record: (
+      attempt: WorkflowProviderAttempt,
+      runId: string,
+      role?: "decision" | "researcher",
+    ) => Effect.Effect<void>
   }
 >()("EFP/ProviderObservation") {}
 
@@ -70,7 +74,7 @@ export function providerObservationLayer(config?: ProviderObservationConfig) {
       )
 
       return ProviderObservation.of({
-        record: (attempt, runId) =>
+        record: (attempt, runId, role) =>
           Effect.sync(() => {
             if (attempt.status === "pending" || attempt.finishedAt === null) return
 
@@ -91,6 +95,7 @@ export function providerObservationLayer(config?: ProviderObservationConfig) {
             span.attribute("langfuse.observation.metadata.run_id", runId)
             span.attribute("langfuse.observation.metadata.attempt_id", attempt.attemptId)
             span.attribute("langfuse.observation.metadata.status", attempt.status)
+            if (role) span.attribute("langfuse.observation.metadata.role", role)
             if (attempt.failure) {
               span.attribute("langfuse.observation.level", "ERROR")
               span.attribute("langfuse.observation.status_message", attempt.failure)

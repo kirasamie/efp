@@ -1,10 +1,18 @@
 import { Global } from "@opencode/util/global"
-import { Schema } from "effect"
+import { Schema, type Layer } from "effect"
+import type { ResearchRoles } from "./workflow/research-roles"
 import { join } from "node:path"
 import { evaluateRegression } from "./regression"
 import type { GithubPrConfig } from "./workflow/github-pr-service"
 import { readProviderObservationConfig, type ProviderObservationConfig } from "./workflow/provider-observation"
-import { readProviderTextConfig, type providerTextLayer, type ProviderTextConfig } from "./workflow/provider-text"
+import {
+  readProviderTextConfig,
+  readProviderTextConnection,
+  type providerTextLayer,
+  type ProviderTextConfig,
+  type ProviderTextConnection,
+} from "./workflow/provider-text"
+import { readDesktopTraceConfig, type DesktopTraceConfig } from "./workflow/desktop-trace-source"
 import { startWorkflowRoutes } from "./workflow/start-http"
 
 const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
@@ -15,20 +23,27 @@ export function startWorkflowServer(
   deployedRevision = process.env.EFP_REVISION,
   options: {
     readonly repoRoot?: string
+    readonly desktopTrace?: DesktopTraceConfig
     readonly webOrigin: string
     readonly dbPath?: string
     readonly providerConfig?: ProviderTextConfig
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
     readonly routingProfilePath?: string
+    readonly researchFixture?: boolean
+    readonly researchProvider?: ProviderTextConnection
+    readonly researchRoles?: Layer.Layer<ResearchRoles>
     readonly githubPr?: GithubPrConfig
   } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
+    desktopTrace: readDesktopTraceConfig(process.env),
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,
     providerConfig: readProviderTextConfig(process.env),
     observationConfig: readProviderObservationConfig(process.env),
     routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
+    researchFixture: process.env.EFP_RESEARCH_FIXTURE === "1",
+    researchProvider: process.env.EFP_RESEARCH_LIVE === "1" ? readProviderTextConnection(process.env) : undefined,
     githubPr: { repository: process.env.EFP_WORKFLOW_GITHUB_REPO ?? "" },
   },
 ) {
@@ -51,6 +66,7 @@ export function startWorkflowServer(
       if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/github-pr$/.test(path)) {
         server.timeout(req, 35)
       }
+      if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/research$/.test(path)) server.timeout(req, 40)
       if (req.method === "GET" && path === "/health") {
         return Response.json({ service: "efp-workflow", status: "ok", revision: deployedRevision ?? null })
       }
@@ -87,5 +103,8 @@ export function startWorkflowServer(
 if (import.meta.main) {
   const port = Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid EFP_WORKFLOW_PORT")
-  console.log("EFP workflow:", startWorkflowServer(port).url.href)
+  const localServer = startWorkflowServer(port)
+  // The trace adapter has already captured its credential as a Redacted value.
+  delete process.env.EFP_WORKFLOW_OPENCODE_PASSWORD
+  console.log("EFP workflow:", localServer.url.href)
 }

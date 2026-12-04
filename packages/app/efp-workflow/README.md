@@ -9,11 +9,15 @@ Bun вызывает команды пакета `app`, где Vite разреш
 Укажи доверенный локальный корень Git-репозитория при старте бэкенда и открой веб-клиент в другом терминале.
 
 ```bash
-EFP_WORKFLOW_REPO="C:/Work/train/elbrus/efp/opencode" npm run dev:server
+EFP_WORKFLOW_REPO="C:/Work/train/elbrus/efp/opencode" \
+EFP_WORKFLOW_GITHUB_REPO="kirasamie/efp" \
+npm run dev:server
 npm run dev:workflow
 ```
 
 Форма «Запуск с Git» показывает текущую ветку и SHA. После отправки сервис возвращает ID и ссылку на карточку запуска. Если HEAD успел измениться, обнови данные Git перед повтором. Git читается локально. При смене порта API задай `EFP_WORKFLOW_PORT` для обеих команд. При смене адреса веб-клиента укажи его точный origin в `EFP_WORKFLOW_WEB_ORIGIN` у сервиса.
+
+У локального Workflow нет входа в аккаунт. Проверка публичного GitHub PR использует настроенный `EFP_WORKFLOW_GITHUB_REPO` и доступна без токена. Настройки читаются при запуске бэкенда. Для импорта трассы Desktop отдельно передай процессу бэкенда порт и локальный пароль текущего экземпляра OpenCode через `EFP_WORKFLOW_OPENCODE_PORT` и `EFP_WORKFLOW_OPENCODE_PASSWORD`. Профиль AI API в Desktop хранится отдельно от подключения бэкенда.
 
 «История запусков» загружает до 20 записей EFP за страницу. Поиск работает по заданию, ветке, SHA и ID. Карточку можно открыть по прямой ссылке после перезапуска сервиса. SQLite хранится в `efp-workflow/runs.sqlite` под каталогом данных OpenCode. Путь к отдельному файлу можно задать при запуске через `EFP_WORKFLOW_DB`.
 

@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { EfpSessionTraceEvent } from "./efp-session-trace.js"
 
 /** Git object ID from a SHA-1 or SHA-256 repository. */
 const GitRevision = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/))
@@ -55,7 +56,17 @@ export const WorkflowRunId = Identifier
 /** Positive position in the append-only journal of one run. */
 export const WorkflowEventSequence = Schema.Int.check(Schema.isGreaterThan(0))
 
-/** Evidence of admission or a confirmed local control action on the pinned revision. */
+/** Records the exact model and lifecycle status of a local research role without any message content. */
+export const WorkflowAgentStepEvent = Schema.Struct({
+  role: Schema.Literals(["decision", "researcher"]),
+  status: Schema.Literals(["started", "succeeded", "failed", "interrupted"]),
+  providerId: Identifier,
+  modelId: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:/@+\-]{0,255}$/)),
+})
+
+export type WorkflowAgentStepEvent = typeof WorkflowAgentStepEvent.Type
+
+/** Evidence of admission, controls, or agent activity on the pinned revision. */
 export const WorkflowRunEvent = Schema.Struct({
   runId: WorkflowRunId,
   sequence: WorkflowEventSequence,
@@ -65,10 +76,21 @@ export const WorkflowRunEvent = Schema.Struct({
     "run.resumed",
     "run.clarification.requested",
     "run.clarification.answered",
+    "agent.step.changed",
+    "desktop.trace.recorded",
   ]),
+  agent: Schema.optionalKey(WorkflowAgentStepEvent),
+  desktop: Schema.optionalKey(EfpSessionTraceEvent),
   revision: GitRevision,
   occurredAt: Schema.Int,
-})
+}).check(
+  Schema.makeFilter(
+    (event) =>
+      (event.type === "agent.step.changed") === (event.agent !== undefined) &&
+      (event.type === "desktop.trace.recorded") === (event.desktop !== undefined),
+    { message: "Event metadata must match its source type" },
+  ),
+)
 
 export type WorkflowRunEvent = typeof WorkflowRunEvent.Type
 
@@ -204,6 +226,9 @@ const FailureCode = Schema.Literals([
   "service-unavailable",
   "provider-unconfigured",
   "provider-in-progress",
+  "trace-unconfigured",
+  "trace-source-unavailable",
+  "trace-scope-mismatch",
 ])
 
 /** Public failure body with an updated revision when available. */

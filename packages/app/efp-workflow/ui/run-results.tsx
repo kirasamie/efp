@@ -2,9 +2,11 @@ import type { WorkflowRunReport } from "@opencode/schema/efp-workflow"
 import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitReport } from "../model/git-start-client"
+import { DesktopTracePanel } from "./desktop-trace-panel"
 import { GithubPrPanel } from "./github-pr-panel"
 import { WorkflowLink } from "./navigation"
 import { ProviderAttempts } from "./provider-attempts"
+import { ResearchRun } from "./research-run"
 import { eventsHref, historyHref } from "./route"
 import { workflowRunStatus } from "./run-labels"
 import "./run-results.css"
@@ -172,7 +174,7 @@ export function RunResults(props: { runId: string }) {
               </div>
               <dl class="run-results-meta">
                 <div>
-                  <dt>Измеренные токены</dt>
+                  <dt>Измеренные токены ролей</dt>
                   <dd>{tokens(current().usage.knownTokens)}</dd>
                 </div>
                 <Show when={current().usage.totalAttempts > 0}>
@@ -203,6 +205,19 @@ export function RunResults(props: { runId: string }) {
                 </For>
               </ul>
             </section>
+            <Show when={props.runId} keyed>
+              {(id) => (
+                <ResearchRun
+                  runId={id}
+                  status={current().runId === id ? current().status : undefined}
+                  canStart={!loading() && current().runId === id && current().status === "accepted"}
+                  onChanged={() => setReload((count) => count + 1)}
+                />
+              )}
+            </Show>
+            <Show when={props.runId} keyed>
+              {(id) => <DesktopTracePanel runId={id} />}
+            </Show>
             <GithubPrPanel runId={props.runId} />
             <ProviderAttempts
               runId={props.runId}

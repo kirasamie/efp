@@ -1,14 +1,21 @@
+import { randomBytes } from "node:crypto"
 import { StartWorkflow, WorkflowRunId } from "@opencode/schema/efp-workflow"
 import { Effect, Layer, ManagedRuntime, Match, Schema } from "effect"
+import { desktopTraceHttp } from "./desktop-trace-http"
+import { desktopTraceSourceLayer, type DesktopTraceConfig } from "./desktop-trace-source"
 import { gitWorkspaceLayer } from "./git-workspace"
 import { githubPrHttp } from "./github-pr-http"
 import { githubPrLayer, type GithubPrConfig } from "./github-pr-service"
 import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import { providerAttemptHttp } from "./provider-attempt-http"
 import { providerObservationLayer, type ProviderObservationConfig } from "./provider-observation"
-import { providerTextLayer, type ProviderTextConfig } from "./provider-text"
+import { providerTextLayer, type ProviderTextConfig, type ProviderTextConnection } from "./provider-text"
+import { researchHttp } from "./research-http"
+import { researchFixtureLayer, type ResearchRoles } from "./research-roles"
+import { researchProviderId, researchProviderLayer } from "./research-provider"
+import type { ResearchExecutionConfig } from "./research-execution"
 import { routingHttp } from "./routing-http"
-import { routingServiceLayer } from "./routing-service"
+import { RoutingService, routingServiceLayer } from "./routing-service"
 import { runClarificationHttp } from "./run-clarification-http"
 import { runEventHttp } from "./run-event-http"
 import { runReportHttp } from "./run-report-http"
@@ -29,25 +36,43 @@ const allowedHistoryParams = new Set(["limit", "cursor"])
 /** Builds the local workflow HTTP routes over a single shared run service. */
 export function startWorkflowRoutes(options: {
   readonly repoRoot?: string
+  readonly desktopTrace?: DesktopTraceConfig
   readonly webOrigin: string
   readonly dbPath: string
   readonly providerConfig?: ProviderTextConfig
   readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
   readonly observationConfig?: ProviderObservationConfig
   readonly routingProfilePath?: string
+  readonly researchFixture?: boolean
+  readonly researchProvider?: ProviderTextConnection
+  readonly researchRoles?: Layer.Layer<ResearchRoles>
   readonly githubPr?: GithubPrConfig
 }) {
+  const store = runStoreLayer(options.dbPath)
+  const live = options.researchFixture ? undefined : options.researchProvider
+  const researchConfig: ResearchExecutionConfig | undefined = live
+    ? {
+        mode: "live",
+        provider: live.provider,
+        connectionId: researchProviderId(live),
+        confirmationId: randomBytes(32).toString("hex"),
+      }
+    : options.researchFixture
+      ? { mode: "fixture" }
+      : undefined
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
-      runServiceLayer.pipe(
-        Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), runStoreLayer(options.dbPath))),
-      ),
+      runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), store))),
       providerTextLayer(options.providerConfig, options.providerOptions),
       providerObservationLayer(options.observationConfig),
       githubPrLayer(options.githubPr),
+      desktopTraceSourceLayer(options.desktopTrace, options.repoRoot),
+      store,
+      options.researchRoles ?? (live ? researchProviderLayer(live, options.providerOptions) : researchFixtureLayer),
     ),
   )
   const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath))
+
   /** Serves only authorized reads of local history and rejects unknown or duplicate query parameters. */
   function readHistory(request: Request, params: URLSearchParams, runId: string | undefined) {
     if (!isWorkflowClient(request)) return failureResponse({ code: "invalid-origin" })
@@ -91,7 +116,9 @@ export function startWorkflowRoutes(options: {
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
     const journal =
-      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr)$/.exec(path)
+      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr|research|desktop-trace)$/.exec(
+        path,
+      )
     const routing = path === "/api/efp/routing/catalog" || path === "/api/efp/routing/preview"
     if (path !== "/api/efp/repository" && path !== "/api/efp/runs" && !detail && !journal && !routing) return
 
@@ -113,8 +140,19 @@ export function startWorkflowRoutes(options: {
           { signal: request.signal },
         )
       }
+      if (journal[2] === "research") {
+        const routing = await routingRuntime.runPromise(RoutingService, { signal: request.signal })
+        return runtime.runPromise(
+          researchHttp(request, journal[1], options.webOrigin, researchConfig).pipe(
+            Effect.provideService(RoutingService, routing),
+            Effect.catch((error) => Effect.succeed(failureResponse(error))),
+          ),
+          { signal: request.signal },
+        )
+      }
       const kind = journal[2]
       const effect = Match.value(kind).pipe(
+        Match.when("desktop-trace", () => desktopTraceHttp(request, journal[1], options.webOrigin)),
         Match.when("report", () => runReportHttp(request, journal[1])),
         Match.when("clarification", () => runClarificationHttp(request, journal[1], options.webOrigin)),
         Match.when("github-pr", () => githubPrHttp(request, journal[1], options.webOrigin)),

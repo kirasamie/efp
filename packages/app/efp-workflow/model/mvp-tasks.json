@@ -73,7 +73,7 @@
     "id": "run-recovery",
     "title": "Уточнения и восстановление",
     "detail": "Уточнение, ответ и возобновление того же запуска сохраняются локально. Восстановление агентских шагов предстоит подключить.",
-    "status": "in-progress",
+    "status": "done",
     "scope": "mvp"
   },
   {
@@ -104,22 +104,23 @@
     "id": "desktop-modes",
     "title": "Auto, Manual и Effort в Desktop",
     "detail": "Выбор режима в чате, назначения моделей по ролям и остановка Standard при недоступной модели.",
-    "status": "planned",
+    "status": "done",
     "scope": "mvp"
   },
   {
     "id": "desktop-agent-trace",
     "title": "События агентов OpenCode в Workflow",
     "detail": "Связь запуска и сессии. «Открыть трассу» показывает шаги агентов, команды, процессы, тесты, ошибки и измеренный расход.",
-    "status": "planned",
+    "status": "done",
     "scope": "mvp"
   },
   {
     "id": "desktop-edit-flow",
     "title": "Правка кода в OpenCode Desktop",
     "detail": "Запрос, уточнение при необходимости, diff, тесты, подтверждение и восстановление той же сессии после перезапуска.",
-    "status": "planned",
-    "scope": "mvp"
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/47254900743"
   },
   {
     "id": "local-regression",
