@@ -6,6 +6,7 @@ import {
   ProviderModelReasoningEffort,
   ProviderModelType,
 } from "@opencode/schema/efp-desktop-provider"
+import { randomUUID } from "node:crypto"
 import { Effect, Option, Redacted, Schema } from "effect"
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -34,6 +35,24 @@ const ProbeReply = Schema.fromJsonString(
     choices: Schema.NonEmptyArray(Schema.Struct({ message: Schema.Struct({ role: Schema.Literal("assistant") }) })),
   }),
 )
+
+/** Reads the structured fields used by the synthetic tool round trip. */
+const CalibrationReply = Schema.fromJsonString(Schema.Struct({
+  choices: Schema.NonEmptyArray(Schema.Struct({
+    message: Schema.Struct({
+      role: Schema.Literal("assistant"),
+      content: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      tool_calls: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({
+        id: Schema.String,
+        type: Schema.Literal("function"),
+        function: Schema.Struct({ name: Schema.String, arguments: Schema.String }),
+      })))),
+    }),
+  })),
+}))
+
+/** Requires the exact synthetic argument before returning a tool result. */
+const CalibrationArguments = Schema.fromJsonString(Schema.Struct({ slot: Schema.Literal("demo") }))
 
 /** Bounds the decompressed bytes consumed from the response stream. */
 async function readBody(body: ReadableStream<Uint8Array> | null, maxBytes: number) {
@@ -66,6 +85,7 @@ const request = Effect.fnUntraced(function* (
   unavailable: ProviderFailure,
   init: RequestInit,
   maxBytes = maxBodyBytes,
+  classifyCalibrationRejection = false,
 ) {
   const response = yield* Effect.tryPromise({
     try: async (signal) => {
@@ -84,6 +104,8 @@ const request = Effect.fnUntraced(function* (
   )
   if (response.status === 401 || response.status === 403) return yield* Effect.fail<ProviderFailure>("unauthorized")
   if (response.status === 429) return yield* Effect.fail<ProviderFailure>("rate-limited")
+  if (classifyCalibrationRejection && [400, 404, 422].includes(response.status))
+    return yield* Effect.fail<ProviderFailure>("calibration-no-match")
   if (response.text === undefined) return yield* Effect.fail(unavailable)
   return response.text
 })
@@ -192,4 +214,56 @@ export const probeModel = Effect.fnUntraced(function* (
     }),
   })
   yield* Schema.decodeUnknownEffect(ProbeReply)(text).pipe(Effect.mapError((): ProviderFailure => "request-failed"))
+})
+
+/** Verifies tool selection, argument validation and consumption of a synthetic tool result. */
+export const calibrateToolModel = Effect.fnUntraced(function* (
+  fetch: Fetch,
+  baseUrl: string,
+  key: Redacted.Redacted<string>,
+  modelId: string,
+) {
+  const tool = {
+    type: "function",
+    function: {
+      name: "read_calibration_value",
+      description: "Read a synthetic calibration value.",
+      parameters: {
+        type: "object",
+        properties: { slot: { type: "string", enum: ["demo"] } },
+        required: ["slot"],
+        additionalProperties: false,
+      },
+    },
+  }
+  const user = { role: "user", content: "Use read_calibration_value with slot demo. After the tool replies, return its value verbatim." }
+  /** Sends a probe through the same bounded transport used by the saved connection. */
+  const send = Effect.fnUntraced(function* (messages: readonly object[], toolChoice: "auto" | "none") {
+    const text = yield* request(fetch, baseUrl + "/chat/completions", "request-failed", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + Redacted.value(key), "Content-Type": "application/json" },
+      body: JSON.stringify({ model: modelId, messages, tools: [tool], tool_choice: toolChoice, max_tokens: 256, stream: false }),
+    }, maxBodyBytes, true)
+    const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(CalibrationReply)(text))
+    return decoded?.choices[0].message
+  })
+  const first = yield* send([user], "auto")
+  const call = first?.tool_calls?.[0]
+  if (
+    first?.tool_calls?.length !== 1 || !call || !/^[a-zA-Z0-9_-]{1,128}$/.test(call.id) ||
+    call.id.includes(Redacted.value(key)) || call.function.name !== tool.function.name ||
+    Option.isNone(Schema.decodeUnknownOption(CalibrationArguments, { onExcessProperty: "error" })(call.function.arguments))
+  ) return false
+
+  const value = randomUUID()
+  const second = yield* send([
+    user,
+    {
+      role: "assistant", content: null, tool_calls: [{
+        id: call.id, type: "function", function: { name: tool.function.name, arguments: JSON.stringify({ slot: "demo" }) },
+      }],
+    },
+    { role: "tool", tool_call_id: call.id, content: value },
+  ], "none")
+  return second?.content?.trim() === value && !second.tool_calls?.length
 })

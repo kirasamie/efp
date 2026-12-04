@@ -3,6 +3,7 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { Show, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
+import { CodeExecutionPanel } from "./code-execution-panel"
 import { eventsHref, historyHref, reportHref } from "./route"
 import { workflowRunStatus } from "./run-labels"
 import "./git-start-panel.css"
@@ -81,6 +82,9 @@ export function LivePipeline(props: { runId: string }) {
               <dt>Принят</dt>
               <dd>{acceptedAt(current().createdAt)}</dd>
             </dl>
+            <Show when={current().runId} keyed>
+              {(runId) => <CodeExecutionPanel runId={runId} canStart={current().status === "accepted"} />}
+            </Show>
             <nav class="toolbar-actions" aria-label="Страницы запуска">
               <WorkflowLink class="button" href={historyHref(current().runId)}>К карточке</WorkflowLink>
               <WorkflowLink class="button" href={eventsHref(current().runId)}>Открыть журнал</WorkflowLink>

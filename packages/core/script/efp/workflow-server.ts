@@ -28,6 +28,7 @@ export function startWorkflowServer(
     readonly webOrigin: string
     readonly dbPath?: string
     readonly providerConfig?: ProviderTextConfig
+    readonly codeProvider?: ProviderTextConnection
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
     readonly routingProfilePath?: string
@@ -42,6 +43,7 @@ export function startWorkflowServer(
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,
     providerConfig: readProviderTextConfig(process.env),
+    codeProvider: readProviderTextConnection(process.env),
     observationConfig: readProviderObservationConfig(process.env),
     routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
     researchFixture: process.env.EFP_RESEARCH_FIXTURE === "1",
@@ -61,6 +63,7 @@ export function startWorkflowServer(
     maxRequestBodySize: 128 * 1024,
     async fetch(req, server) {
       const path = new URL(req.url).pathname
+      if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/code-execution$/.test(path)) server.timeout(req, 120)
       if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/provider-attempts$/.test(path)) {
         // Give the 30-second provider deadline time to return a typed receipt.
         server.timeout(req, 40)

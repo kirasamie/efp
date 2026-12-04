@@ -324,6 +324,10 @@ export const DESKTOP_NATIVE_ENGLISH = {
     "Your sessions, terminals and MCP servers keep going after you quit. You can change this anytime in Settings > General.",
   "desktop.backgroundNotice.quit": "Quit",
   "desktop.backgroundNotice.openSettings": "Open Settings",
+  "desktop.efpDemoUpdate.message": "EFP Desktop {{version}} is ready",
+  "desktop.efpDemoUpdate.detail": "Restart EFP Desktop to apply the update. You can also restart later.",
+  "desktop.efpDemoUpdate.restart": "Restart Now",
+  "desktop.efpDemoUpdate.later": "Later",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

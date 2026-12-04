@@ -25,7 +25,7 @@ export type ElectronAPI = {
     activate(revision: string): Promise<void>
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>
     catalogSnapshot(revision: string, signal?: AbortSignal): Promise<ProviderCatalogSnapshot | null>
-    configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
+    configureAuto(revision: string, signal?: AbortSignal, calibrate?: boolean): Promise<ProviderAutoConfiguration>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
   }
   awaitInitialization(): Promise<ServerReadyData>

@@ -51,7 +51,7 @@ type PlatformBase = {
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>
     /** Reads the local catalog snapshot for the saved connection without querying the provider. */
     catalogSnapshot?(revision: string, signal?: AbortSignal): Promise<ProviderCatalogSnapshot | null>
-    configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
+    configureAuto(revision: string, signal?: AbortSignal, calibrate?: boolean): Promise<ProviderAutoConfiguration>
     /** Reloads the service catalog after a persisted settings change. */
     activate?(revision: string): Promise<void>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>

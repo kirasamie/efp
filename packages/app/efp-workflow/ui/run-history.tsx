@@ -5,6 +5,7 @@ import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../mo
 import { WorkflowLink } from "./navigation"
 import { eventsHref, historyHref, reportHref, runHref } from "./route"
 import { RunClarification } from "./run-clarification"
+import { CodeExecutionPanel } from "./code-execution-panel"
 import { workflowRunStatus } from "./run-labels"
 import "./run-catalog.css"
 
@@ -246,6 +247,9 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
                 <dt>Принят</dt>
                 <dd>{acceptedAt(item().createdAt)}</dd>
               </dl>
+              <Show when={item().runId} keyed>
+                {(runId) => <CodeExecutionPanel runId={runId} canStart={item().status === "accepted"} />}
+              </Show>
               <Show when={item().runId} keyed>
                 {(runId) => (
                   <RunClarification runId={runId} onStatus={(status) => setClarificationStatus({ runId, status })} />

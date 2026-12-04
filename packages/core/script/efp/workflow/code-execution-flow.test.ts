@@ -1,0 +1,129 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Redacted, Schema } from "effect"
+import { WorkflowRepository, WorkflowRun, WorkflowRunEventPage, WorkflowRunReport } from "@opencode/schema/efp-workflow"
+import { CodeReceipt } from "./code-receipt"
+import { startWorkflowRoutes } from "./start-http"
+
+const origin = "http://127.0.0.1:4176"
+const source = "export const title = 'Before'\n"
+const changed = "export const title = 'After'\n"
+
+/** Runs only fixed test fixture commands against the temporary repository. */
+function git(root: string, ...args: string[]) {
+  const child = Bun.spawnSync(["git", "-C", root, "-c", "user.name=EFP Test", "-c",
+    "user.email=efp@example.test", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=" + join(root, "no-hooks"), ...args])
+  if (child.exitCode !== 0) throw new Error(new TextDecoder().decode(child.stderr))
+  return new TextDecoder().decode(child.stdout).trim()
+}
+
+test.each(["patch", "escape"] as const)("executes the real Workflow HTTP code boundary: %s", async (kind) => {
+  const temporary = await realpath(tmpdir())
+  const root = await mkdtemp(join(temporary, "efp-code-flow-"))
+  let worktree: string | undefined
+  let calls = 0
+  let catalogCalls = 0
+  const connection = { provider: "fixture", endpoint: "https://api.example.test/v1/chat/completions", key: Redacted.make("fixture-secret") }
+  git(root, "init", "--template=", "-b", "develop")
+  await writeFile(join(root, "theme.ts"), source)
+  git(root, "add", "theme.ts")
+  git(root, "commit", "-m", "Workflow base")
+
+  const options = {
+    repoRoot: root, gitBaseBranch: "develop", webOrigin: origin, dbPath: join(root, "runs.db"), codeProvider: connection,
+    providerOptions: {
+      fetch: async (target: string, init?: RequestInit) => {
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-secret")
+        if (target.endsWith("/models")) {
+          catalogCalls++
+          return Response.json({ data: [
+            { id: "fixture/expensive", type: "chat", pricing: { prompt: 2, completion: 2 } },
+            { id: "fixture/cheap", type: "chat", pricing: { prompt: 1, completion: 1 } },
+          ] })
+        }
+        const body = JSON.parse(String(init?.body))
+        expect(body.model).toBe("fixture/cheap")
+        const input = JSON.parse(body.messages[1].content)
+        const output = ++calls === 1
+          ? { paths: ["theme.ts"] }
+          : { files: [{ path: kind === "escape" ? "../theme.ts" : "theme.ts", content: changed }] }
+        if (calls === 1) expect(input.paths).toEqual(["theme.ts"])
+        if (calls === 2) expect(input.sources).toEqual([{ path: "theme.ts", content: source }])
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify(output) } }],
+          usage: { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10 },
+        })
+      },
+    },
+  }
+  let routes = startWorkflowRoutes(options)
+  /** Drives the production router with the same headers as the local browser. */
+  const request = async (path: string, input?: object, webOrigin = origin, signal?: AbortSignal) => {
+    const url = new URL(path, "http://127.0.0.1:4318")
+    const response = await routes.handle(new Request(url.href, {
+      method: input === undefined ? "GET" : "POST",
+      headers: { host: url.host, origin: webOrigin, "x-efp-client": "workflow", "content-type": "application/json" },
+      body: input === undefined ? undefined : JSON.stringify(input),
+      signal,
+    }), url.pathname)
+    if (!response) throw new Error("Missing route")
+    return response
+  }
+  try {
+    const repo = Schema.decodeUnknownSync(WorkflowRepository)(await (await request("/api/efp/repository")).json())
+    const admitted = await request("/api/efp/runs", {
+      task: "Update the chat theme title",
+      repoId: repo.repoId, expectedBaseRevision: repo.baseRevision, requestId: "test-code-execution",
+    })
+    expect(admitted.status).toBe(201)
+    const run = Schema.decodeUnknownSync(WorkflowRun)(await admitted.json())
+    const base = "/api/efp/runs/" + run.runId
+    const action = base + "/code-execution"
+    expect(await (await request(action)).json()).toEqual({ status: "pending", changedPaths: [] })
+    expect((await request(action, {}, "https://other.invalid")).status).toBe(403)
+    expect(calls).toBe(0)
+    const caller = new AbortController()
+    const response = await request(action, {}, origin, caller.signal)
+    expect(response.status).toBe(200)
+    const decodeReceipt = Schema.decodeUnknownSync(CodeReceipt)
+    let receipt = decodeReceipt(await response.json())
+    expect(receipt.status).toBe("running")
+    caller.abort()
+    for (let attempt = 0; receipt.status === "running" && attempt < 120; attempt++) {
+      await Bun.sleep(25)
+      receipt = decodeReceipt(await (await request(action)).json())
+    }
+    worktree = receipt.worktree
+    expect(receipt.usage).toEqual({ knownTokens: 20, measuredAttempts: 2, totalAttempts: 2 })
+    if (kind === "patch") {
+      expect(receipt).toMatchObject({ status: "succeeded", check: "passed", changedPaths: ["theme.ts"] })
+      if (!worktree) throw new Error("Worktree not returned")
+      expect(await readFile(join(worktree, "theme.ts"), "utf8")).toBe(changed)
+      expect(git(worktree, "diff", "--cached", "--name-only")).toBe("theme.ts")
+      expect(receipt.branch).toBe(git(worktree, "branch", "--show-current"))
+    } else {
+      expect(receipt).toMatchObject({ status: "failed", failure: "invalid-proposal", changedPaths: [] })
+    }
+    expect(await readFile(join(root, "theme.ts"), "utf8")).toBe(source)
+    expect(git(root, "branch", "--show-current")).toBe("develop")
+    const events = Schema.decodeUnknownSync(WorkflowRunEventPage)(await (await request(base + "/events")).json())
+    expect(events.items.map((row) => row.agent?.status)).toEqual([
+      undefined, "started", kind === "patch" ? "succeeded" : "failed",
+    ])
+    const report = Schema.decodeUnknownSync(WorkflowRunReport)(await (await request(base + "/report")).json())
+    expect(report.roles).toEqual([{ role: "developer", attempts: 2, knownTokens: 20 }])
+    await routes.dispose()
+    routes = startWorkflowRoutes(options)
+    expect(await (await request(action, {})).json()).toEqual(receipt)
+    expect(calls).toBe(2)
+    expect(catalogCalls).toBe(1)
+  } finally {
+    await routes.dispose()
+    if (worktree && worktree.startsWith(join(temporary, "efp-code-"))) git(root, "worktree", "remove", "--force", worktree)
+    if (root.startsWith(join(temporary, "efp-code-flow-")) && await realpath(root) === root)
+      await rm(root, { force: true, recursive: true })
+  }
+}, 20_000)

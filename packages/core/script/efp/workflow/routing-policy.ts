@@ -70,6 +70,19 @@ function classify(task: string): Intent | undefined {
   if (questionRequest.test(task)) return "question"
 }
 
+/** Removes courtesy prefixes before intent and publication checks. */
+function intentTask(normalized: string) {
+  return normalized.replace(salutation, "")
+    .replace(/^(?:пожалуйста|можешь|можете|нужно|надо|хочу|please|can you|could you)[, ]+/u, "")
+}
+
+/** Allows direct code execution only for the same source-edit intent used by preview. */
+export function isWorkflowCodeTask(input: string) {
+  const task = intentTask(input.trim().toLowerCase().replace(/\s+/gu, " "))
+  const clauses = task.split(clauseSeparator)
+  return classify(task) === "code-change" && !clauses.some((clause) => publication.test(clause) || mediaRequest.test(clause))
+}
+
 /** Previews the exact route against a profile snapshot without invoking a model, tool, or publication. */
 export function previewWorkflowRouting(
   input: WorkflowRoutingPreview,
@@ -89,9 +102,7 @@ export function previewWorkflowRouting(
     }
   }
 
-  const task = normalized
-    .replace(salutation, "")
-    .replace(/^(?:пожалуйста|можешь|можете|нужно|надо|хочу|please|can you|could you)[, ]+/u, "")
+  const task = intentTask(normalized)
   const clauses = task.split(clauseSeparator)
   if (clauses.some((clause) => publication.test(clause))) return { kind: "needs-input", reason: "publication-intent" }
   if (clauses.some((clause) => mediaRequest.test(clause))) return { kind: "blocked", reason: "unsupported-modality" }

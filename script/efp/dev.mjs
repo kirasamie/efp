@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { delimiter, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { parseEnv } from "node:util"
+import { demoManifest, isDemoVersion } from "./desktop-demo.mjs"
 
 const repo = fileURLToPath(new URL("../../", import.meta.url))
 
@@ -62,6 +64,8 @@ const modes = {
     "./script/efp/workflow/github-pr-http.test.ts",
     "./script/efp/workflow/provider-text.test.ts",
     "./script/efp/workflow/provider-flow.test.ts",
+    "./script/efp/workflow/code-execution-flow.test.ts",
+    "./script/efp/workflow/code-workspace.test.ts",
     "./script/efp/workflow/provider-observation.test.ts",
     "./script/efp/workflow/routing-policy.test.ts",
     "./script/efp/workflow/routing-http.test.ts",
@@ -96,6 +100,34 @@ function runDesktop() {
   })
 }
 
+/** Launches or checks the newest Desktop build using the saved Workflow release path. */
+function runDesktopDemo() {
+  const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
+  const releasePath = (env.EFP_DESKTOP_DEMO_RELEASES ?? env.EFP_WORKFLOW_DESKTOP_RELEASES ?? local.EFP_WORKFLOW_DESKTOP_RELEASES)?.trim()
+  if (!releasePath) {
+    console.error("Set EFP_WORKFLOW_DESKTOP_RELEASES in .local/provider.env to the local Desktop release directory.")
+    return 1
+  }
+
+  const check = args[0] === "--check"
+  const version = check ? args[1] : args[0]
+  if (args.length > (check ? 2 : 1)) {
+    console.error("Usage: npm start -- [--check] [X.Y.Z]")
+    return 1
+  }
+  const result = spawnSync(process.execPath, [
+    "script/efp/desktop-demo.mjs",
+    check ? "check" : "launch",
+    ...(version === undefined ? [] : [version]),
+  ], {
+    cwd: repo,
+    env: { ...env, EFP_DESKTOP_DEMO_RELEASES: releasePath },
+    stdio: "inherit",
+  })
+  if (result.error) console.error("Could not start the Desktop demo launcher.")
+  return result.status ?? 1
+}
+
 /** Packs Windows Desktop only after the matching CLI has been built from this checkout. */
 function buildDesktop() {
   if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
@@ -105,6 +137,17 @@ function buildDesktop() {
 
   const desktopTarget = `windows-${process.arch}`
   const cliTarget = process.arch === "x64" ? "windows-x64-baseline" : desktopTarget
+  const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
+  const releasePath = (env.EFP_WORKFLOW_DESKTOP_RELEASES ?? local.EFP_WORKFLOW_DESKTOP_RELEASES)?.trim()
+  const demo = (env.EFP_DESKTOP_DEMO_VERSION ?? local.EFP_DESKTOP_DEMO_VERSION)?.trim() || undefined
+  if (releasePath && !demo) {
+    console.error("Set EFP_DESKTOP_DEMO_VERSION to a new X.Y.Z before installing a local Workflow build.")
+    return 1
+  }
+  if (demo !== undefined && !isDemoVersion(demo)) {
+    console.error("EFP_DESKTOP_DEMO_VERSION must use X.Y.Z format.")
+    return 1
+  }
   const buildEnv = { ...env, OPENCODE_CHANNEL: "dev", OPENCODE_DESKTOP_APP: "" }
   const cliResult = runBun(["run", "--cwd", "packages/cli", "build", "--skip-install"], {
     ...buildEnv,
@@ -120,17 +163,39 @@ function buildDesktop() {
     return 1
   }
 
-  const desktopEnv = { ...buildEnv, OPENCODE_TARGET: desktopTarget, OPENCODE_EFP_DESKTOP: "1" }
+  const desktopEnv = {
+    ...buildEnv,
+    ...(demo ? { OPENCODE_VERSION: demo } : {}),
+    OPENCODE_TARGET: desktopTarget,
+    OPENCODE_EFP_DESKTOP: "1",
+  }
   const desktopResult = runBun(["run", "--cwd", "packages/desktop", "build"], desktopEnv)
   if (desktopResult !== 0) return desktopResult
-  return runBun(["run", "--cwd", "packages/desktop", "pack"], desktopEnv)
+  const packResult = runBun(["run", "--cwd", "packages/desktop", "pack"], desktopEnv)
+  if (packResult === 0 && demo)
+    writeFileSync(
+      resolve(repo, "dist/desktop/app", demoManifest),
+      JSON.stringify({ version: demo, platform: process.platform, arch: process.arch }) + "\n",
+    )
+  if (packResult !== 0 || !releasePath) return packResult
+
+  const verified = runBun(["script/efp/desktop-edit-smoke.mjs", "--packaged"], env)
+  if (verified !== 0) return verified
+  const install = spawnSync(process.execPath, ["script/efp/desktop-demo.mjs", "install"], {
+    cwd: repo,
+    env: { ...env, EFP_DESKTOP_DEMO_RELEASES: releasePath },
+    stdio: "inherit",
+  })
+  if (install.error) console.error("Could not start the local Desktop release publisher.")
+  return install.status ?? 1
 }
 
 const mode = process.argv[2]
 if (mode === "desktop") process.exitCode = runDesktop()
+else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
 else {
   const cmd = modes[mode]
-  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-build, server, workflow, workflow-build or test")
+  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-demo, desktop-build, server, workflow, workflow-build or test")
   process.exitCode = runBun(cmd)
 }

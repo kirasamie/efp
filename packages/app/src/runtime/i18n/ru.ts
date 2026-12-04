@@ -1,4 +1,8 @@
 export const dict = {
+  "desktop.efpDemoUpdate.message": "Доступно обновление EFP Desktop до версии {{version}}",
+  "desktop.efpDemoUpdate.detail": "Для применения обновления перезапустите EFP Desktop. Это можно сделать позже.",
+  "desktop.efpDemoUpdate.restart": "Перезапустить сейчас",
+  "desktop.efpDemoUpdate.later": "Позже",
   "desktop.menu.app": "OpenCode",
   "desktop.menu.file": "Файл",
   "desktop.menu.edit": "Правка",
@@ -523,7 +527,7 @@ export const dict = {
   "settings.efpProvider.catalogMoreChanges": "Других ID моделей: {{count}}",
   "settings.efpProvider.catalogRevisionChanged": "Подключение изменилось в другом окне. Скопируйте нужные несохранённые правки и заново откройте настройки AI API, чтобы загрузить текущее подключение.",
   "settings.efpProvider.configureManually": "Настроить вручную",
-  "settings.efpProvider.automaticHint": "Auto подбирает модели по каталогу вашего API и политике EFP. Если уровень недоступен, настройте его вручную.",
+  "settings.efpProvider.automaticHint": "Сохраните подключение и нажмите «Настроить Auto», чтобы проверить модели из каталога. Загрузка каталога обновляет список моделей.",
   "settings.efpProvider.autoEffort.low": "Low",
   "settings.efpProvider.autoEffort.standard": "Standard",
   "settings.efpProvider.autoEffort.high": "High",
@@ -547,6 +551,9 @@ export const dict = {
   "settings.efpProvider.save": "Применить",
   "settings.efpProvider.catalog": "Загрузить модели",
   "settings.efpProvider.probe": "Проверить модель",
+  "settings.efpProvider.calibrate": "Настроить Auto",
+  "settings.efpProvider.calibrateNotice": "Настройка Auto отправит до шести коротких запросов к сохранённому API и может расходовать квоту.",
+  "settings.efpProvider.error.calibrationNoMatch": "В этой группе нет моделей, прошедших проверку инструментов. Повторите настройку для следующей группы или выберите модель вручную.",
   "settings.efpProvider.probeNotice":
     "Проверка отправит один короткий запрос сохранённому провайдеру и может использовать квоту API.",
   "settings.efpProvider.pending": "Выполняется…",

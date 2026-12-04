@@ -10,6 +10,7 @@ import { IS_EFP_DESKTOP } from "./constants"
 import { DesktopInitialization } from "./lifecycle/desktop-initialization"
 import { installContextMenu } from "./lifecycle/environment"
 import { ApplicationLifecycle } from "./lifecycle"
+import { runDemoUpdate } from "./lifecycle/demo-update"
 import { DesktopLogging } from "./native/logging"
 import { BackgroundService } from "./service/background-service"
 import { DesktopCli } from "./service/desktop-cli"
@@ -31,6 +32,7 @@ const runIpc = Effect.fn("Desktop.runIpc")(function* () {
   if (IS_EFP_DESKTOP && process.platform === "win32") {
     const provider = yield* DesktopProvider.Service
     yield* Effect.forkScoped(runCatalogRefresh(provider.refreshCatalogIfDue))
+    if (app.isPackaged) yield* Effect.forkScoped(runDemoUpdate(process.env.EFP_DESKTOP_DEMO_RELEASES, lifecycle))
   }
 
   if (lifecycle.restoreWindows().length) ipc.installMenu()

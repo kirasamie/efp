@@ -1439,7 +1439,7 @@ export const dict = {
   "settings.efpProvider.catalogMoreChanges": "Additional model IDs: {{count}}",
   "settings.efpProvider.catalogRevisionChanged": "The connection changed in another window. Copy any unsaved edits you want to keep, then reopen AI API settings to load the current connection.",
   "settings.efpProvider.configureManually": "Configure manually",
-  "settings.efpProvider.automaticHint": "Auto uses your API catalog and the EFP model policy. Switch to manual setup if an effort is unavailable.",
+  "settings.efpProvider.automaticHint": "Save your connection, then select Set up Auto to test models from the catalog. Loading the catalog alone refreshes the list.",
   "settings.efpProvider.autoEffort.low": "Low",
   "settings.efpProvider.autoEffort.standard": "Standard",
   "settings.efpProvider.autoEffort.high": "High",
@@ -1463,6 +1463,9 @@ export const dict = {
   "settings.efpProvider.save": "Apply",
   "settings.efpProvider.catalog": "Load models",
   "settings.efpProvider.probe": "Test model",
+  "settings.efpProvider.calibrate": "Set up Auto",
+  "settings.efpProvider.calibrateNotice": "Auto setup sends up to six short requests to the saved API and may use your API quota.",
+  "settings.efpProvider.error.calibrationNoMatch": "No model in this batch passed the tool check. Run setup again to try the next batch or choose a model manually.",
   "settings.efpProvider.probeNotice":
     "Testing sends one short request to the saved provider and may use your API quota.",
   "settings.efpProvider.pending": "Working…",

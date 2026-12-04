@@ -336,6 +336,103 @@ test.each([
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 
+test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable"] as const)(
+  "calibrates an unknown catalog ID through the saved API: %s",
+  async (scenario) => {
+    let completions = 0
+    let listed = true
+    const { layer } = fixture(async (url, init) => {
+      expect(init.headers).toMatchObject({ Authorization: "Bearer " + custom.key })
+      if (url.endsWith("/models")) return Response.json({ data: listed ? [{ id: "team-coder" }] : [] })
+      expect(url).toBe(custom.baseUrl + "/chat/completions")
+      completions++
+      const body = JSON.parse(String(init.body))
+      expect(body.model).toBe("team-coder")
+      if (scenario === "unauthorized") return new Response(null, { status: 401 })
+      if (scenario === "upstream-unavailable") return new Response(null, { status: 502 })
+      if (scenario === "text-only") {
+        return Response.json({ choices: [{ message: { role: "assistant", content: "read_calibration_value" } }] })
+      }
+      if (completions === 1) {
+        expect(body.tool_choice).toBe("auto")
+        return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{
+          id: "fixture-call",
+          type: "function",
+          function: { name: body.tools[0].function.name, arguments: JSON.stringify({ slot: "demo" }) },
+        }] } }] })
+      }
+      expect(body.messages[2]).toMatchObject({ role: "tool", tool_call_id: "fixture-call" })
+      return Response.json({ choices: [{ message: { role: "assistant", content: body.messages[2].content } }] })
+    }, () => undefined)
+    await Effect.runPromise(Effect.gen(function* () {
+      const service = yield* DesktopProvider.Service
+      const initial = yield* service.save({ ...custom, assignmentMode: "automatic" })
+      expect((yield* service.configureAuto(initial.revision)).models).toEqual([{ id: "team-coder" }])
+      expect(completions).toBe(0)
+      const calibration = service.configureAuto(initial.revision, true)
+      if (scenario !== "tool-round-trip") {
+        const failure = {
+          unauthorized: "unauthorized",
+          "text-only": "calibration-no-match",
+          "upstream-unavailable": "request-failed",
+        }[scenario]
+        expect(yield* Effect.flip(calibration)).toBe(failure)
+        expect(yield* service.read()).toEqual(initial)
+        expect(completions).toBe(1)
+        return
+      }
+      const { profile } = yield* calibration
+      expect(profile.autoModels).toEqual({ low: "team-coder", standard: "team-coder" })
+      expect(profile.modelIds).toEqual(["team-coder"])
+      expect((yield* service.configureAuto(profile.revision)).profile).toEqual(profile)
+      listed = false
+      const { profile: refreshed } = yield* service.configureAuto(profile.revision)
+      expect(refreshed.autoModels).toBeUndefined()
+      expect(refreshed.modelIds).toBeUndefined()
+      expect(completions).toBe(2)
+    }).pipe(Effect.provide(layer)))
+  },
+)
+
+test("repeating setup tries the next batch without exceeding the per-attempt limit", async () => {
+  const queried: string[] = []
+  const modelIds = ["first", "second", "third", "fourth"]
+  const { layer } = fixture(async (url, init) => {
+    if (url.endsWith("/models")) return Response.json({ data: modelIds.map((id) => ({ id })) })
+    queried.push(JSON.parse(String(init.body)).model)
+    return new Response(null, { status: 422 })
+  }, () => undefined)
+  await Effect.runPromise(Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
+    expect(queried).toEqual(modelIds.slice(0, 3))
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
+    expect(queried).toEqual(modelIds)
+  }).pipe(Effect.provide(layer)))
+})
+
+test("interrupting setup aborts the paid probe and leaves the saved profile intact", async () => {
+  const started = Promise.withResolvers<AbortSignal>()
+  const { layer } = fixture(async (url, init) => {
+    if (url.endsWith("/models")) return Response.json({ data: [{ id: "team-coder" }] })
+    if (!init.signal) throw new Error("Missing cancellation signal")
+    started.resolve(init.signal)
+    return new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("Aborted")), { once: true })
+    })
+  }, () => undefined)
+  await Effect.runPromise(Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    const fiber = yield* Effect.forkChild(service.configureAuto(saved.revision, true))
+    const signal = yield* Effect.promise(() => started.promise)
+    yield* Fiber.interrupt(fiber)
+    expect(signal.aborted).toBe(true)
+    expect(yield* service.read()).toEqual(saved)
+  }).pipe(Effect.provide(layer)))
+})
+
 test("configureAuto leaves the stored profile intact without a policy", async () => {
   const local = fixture(async () => Response.json({ data: [{ id: "vendor/manual" }] }), () => undefined)
   await Effect.gen(function* () {

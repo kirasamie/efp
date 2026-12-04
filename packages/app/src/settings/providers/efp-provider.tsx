@@ -34,6 +34,7 @@ const errorKeys = {
   "catalog-unavailable": "settings.efpProvider.error.catalog",
   timeout: "settings.efpProvider.error.timeout",
   "request-failed": "settings.efpProvider.error.request",
+  "calibration-no-match": "settings.efpProvider.error.calibrationNoMatch",
   unavailable: "settings.efpProvider.error.request",
   "stale-profile": "settings.efpProvider.error.stale",
 } as const satisfies Record<ProviderFailure, string>
@@ -213,8 +214,8 @@ export function EfpProviderSettings(props: {
   }
 
   /** Applies a fresh server-calculated profile only to the same settings action. */
-  async function configureAutomatic(revision: string, attempt: symbol) {
-    const result = await props.api.configureAuto(revision, lifetime.signal)
+  async function configureAutomatic(revision: string, attempt: symbol, calibrate?: boolean) {
+    const result = await props.api.configureAuto(revision, lifetime.signal, calibrate)
     if (lifetime.signal.aborted || profile()?.revision !== revision) return result.profile
 
     setProfile(result.profile)
@@ -469,6 +470,22 @@ export function EfpProviderSettings(props: {
             >
               {language.t("settings.efpProvider.catalog")}
             </Button>
+            <Show when={!manual()}>
+              <Button
+                type="button"
+                data-action="efp-provider-calibrate"
+                disabled={invalidated() || !savedEndpoint() || !savedAutomatic()}
+                onClick={() => void perform(async (attempt) => {
+                  const previous = profile()
+                  if (!previous) return
+                  const current = await configureAutomatic(previous.revision, attempt, true)
+                  if (previous.revision !== current.revision || props.connectionState?.() === "failed")
+                    await activateConnection(previous, current, props.connectionState?.() === "failed")
+                })}
+              >
+                {language.t("settings.efpProvider.calibrate")}
+              </Button>
+            </Show>
             <Button
               type="button"
               data-action="efp-provider-probe"
@@ -487,7 +504,9 @@ export function EfpProviderSettings(props: {
               {language.t("settings.efpProvider.probe")}
             </Button>
           </div>
-          <p class="text-11-regular text-v2-text-text-muted">{language.t("settings.efpProvider.probeNotice")}</p>
+          <p class="text-11-regular text-v2-text-text-muted">
+            {language.t(manual() ? "settings.efpProvider.probeNotice" : "settings.efpProvider.calibrateNotice")}
+          </p>
         </fieldset>
         <Show when={busy()}>
           <div class="mt-2 flex items-center gap-2 text-11-regular text-v2-text-text-muted" role="status">

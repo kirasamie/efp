@@ -1,0 +1,49 @@
+import { WorkflowRunId } from "@opencode/schema/efp-workflow"
+import { Context, Effect, Layer, Schema } from "effect"
+import { GitStartError, requestWorkflow } from "./git-start-client"
+
+/** Result of the server-side coding workflow, separate from run intake. */
+const CodeExecution = Schema.Struct({
+  status: Schema.Literals(["pending", "running", "succeeded", "failed"]),
+  changedPaths: Schema.Array(Schema.String),
+  modelId: Schema.optionalKey(Schema.String),
+  branch: Schema.optionalKey(Schema.String),
+  worktree: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(Schema.String),
+  check: Schema.optionalKey(Schema.Literal("passed")),
+  failure: Schema.optionalKey(Schema.String),
+})
+
+export type CodeExecution = typeof CodeExecution.Type
+
+/** Separates reading a run receipt from explicitly starting its coding workflow. */
+export class CodeExecutionClient extends Context.Service<
+  CodeExecutionClient,
+  {
+    readonly read: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
+    readonly start: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
+  }
+>()("EFP/CodeExecutionClient") {}
+
+const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
+const decodeExecution = Schema.decodeUnknownEffect(CodeExecution)
+
+/** Validates the run identifier before addressing the local HTTP endpoint. */
+function request(runId: string, method: "GET" | "POST") {
+  return decodeRunId(runId).pipe(
+    Effect.mapError(() => new GitStartError({ code: "run-not-found" })),
+    Effect.flatMap((id) =>
+      requestWorkflow(
+        `/api/efp/runs/${encodeURIComponent(id)}/code-execution`,
+        method === "GET" ? { method } : { method, headers: { "content-type": "application/json" }, body: "{}" },
+        decodeExecution,
+      ),
+    ),
+  )
+}
+
+/** Supplies the same-origin Workflow transport. */
+export const codeExecutionHttpLayer = Layer.succeed(CodeExecutionClient, {
+  read: (runId) => request(runId, "GET"),
+  start: (runId) => request(runId, "POST"),
+})

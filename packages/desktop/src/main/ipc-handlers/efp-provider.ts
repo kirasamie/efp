@@ -40,8 +40,8 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
         authorize(context).pipe(Effect.flatMap(() => provider.catalog(revision))),
       EfpProviderCatalogSnapshot: ({ revision }, context) =>
         authorize(context).pipe(Effect.andThen(provider.snapshot(revision))),
-      EfpProviderConfigureAuto: ({ revision }, context) =>
-        authorize(context).pipe(Effect.flatMap(() => provider.configureAuto(revision))),
+      EfpProviderConfigureAuto: ({ revision, calibrate }, context) =>
+        authorize(context).pipe(Effect.flatMap(() => provider.configureAuto(revision, calibrate))),
       EfpProviderProbe: ({ revision, modelId }, context) =>
         authorize(context).pipe(Effect.flatMap(() => provider.probe(revision, modelId))),
     })

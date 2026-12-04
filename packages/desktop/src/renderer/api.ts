@@ -24,7 +24,8 @@ export const api: ElectronAPI = {
     activate: (revision) => invoke("EfpProviderActivate", { revision }),
     catalog: (revision, signal) => cancellable("EfpProviderCatalog", { revision }, signal),
     catalogSnapshot: (revision, signal) => cancellable("EfpProviderCatalogSnapshot", { revision }, signal),
-    configureAuto: (revision, signal) => cancellable("EfpProviderConfigureAuto", { revision }, signal),
+    configureAuto: (revision, signal, calibrate) =>
+      cancellable("EfpProviderConfigureAuto", { revision, ...(calibrate === undefined ? {} : { calibrate }) }, signal),
     probe: (revision, modelId, signal) => cancellable("EfpProviderProbe", { revision, modelId }, signal),
   },
   awaitInitialization: () => invoke("AppAwaitInitialization"),
