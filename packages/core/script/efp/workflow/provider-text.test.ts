@@ -3,7 +3,12 @@ import { Effect, Fiber, Redacted, Result } from "effect"
 import { it } from "../../../test/lib/effect"
 import { ProviderText, providerTextLayer, readProviderTextConfig, type ProviderTextError } from "./provider-text"
 
-const env = { AI_API_PROVIDER: "Polza", AI_API_KEY: "test-key", AI_MODEL_ID: "test/model" }
+const env = {
+  AI_API_PROVIDER: "Custom API",
+  AI_API_BASE_URL: "https://api.example.test/v1",
+  AI_API_KEY: "test-key",
+  AI_MODEL_ID: "test/model",
+}
 const config = readProviderTextConfig(env)
 const completion = { choices: [{ message: { content: "Hello" } }] }
 const generate = Effect.flatMap(ProviderText, (provider) => provider.generate("Say hello"))
@@ -14,12 +19,13 @@ const expectCode = (result: Result.Result<unknown, ProviderTextError>, code: Pro
 }
 
 test("reads explicit server configuration and redacts the key", () => {
-  expect(config?.provider).toBe("polza")
-  expect(config?.endpoint).toBe("https://polza.ai/api/v1/chat/completions")
+  expect(config?.provider).toBe("custom api")
+  expect(config?.endpoint).toBe("https://api.example.test/v1/chat/completions")
   expect(Redacted.isRedacted(config?.key)).toBe(true)
   expect(JSON.stringify(config)).not.toContain(env.AI_API_KEY)
   expect(readProviderTextConfig({ ...env, AI_API_PROVIDER: undefined })).toBeUndefined()
-  expect(readProviderTextConfig({ ...env, AI_API_PROVIDER: "other" })).toBeUndefined()
+  expect(readProviderTextConfig({ ...env, AI_API_BASE_URL: undefined })).toBeUndefined()
+  expect(readProviderTextConfig({ ...env, AI_API_REASONING_FORMAT: "unknown" })).toBeUndefined()
   expect(readProviderTextConfig({ ...env, AI_API_BASE_URL: "http://api.example.test/v1" })).toBeUndefined()
   expect(readProviderTextConfig({ ...env, AI_API_BASE_URL: "https://user:pass@api.example.test/v1" })).toBeUndefined()
   expect(
@@ -35,7 +41,7 @@ it.effect(
     const layer = providerTextLayer(config, {
       fetch: async (url, init) => {
         calls += 1
-        expect(url).toBe("https://polza.ai/api/v1/chat/completions")
+        expect(url).toBe("https://api.example.test/v1/chat/completions")
         expect(init?.method).toBe("POST")
         expect(init?.redirect).toBe("error")
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-key")
@@ -55,6 +61,50 @@ it.effect(
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
     })
     expect(calls).toBe(1)
+  }),
+)
+
+it.effect(
+  "encodes reasoning only in the configured protocol format",
+  Effect.gen(function* () {
+    for (const [format, fields] of [
+      ["flat", { reasoning_effort: "medium" }],
+      ["nested", { reasoning: { effort: "medium" } }],
+    ] as const) {
+      const layer = providerTextLayer(readProviderTextConfig({ ...env, AI_API_REASONING_FORMAT: format }), {
+        fetch: async (_url, init) => {
+          expect(JSON.parse(String(init?.body))).toEqual({
+            model: env.AI_MODEL_ID,
+            messages: [{ role: "user", content: "Say hello" }],
+            max_tokens: 64,
+            ...fields,
+            stream: false,
+          })
+          return Response.json(completion)
+        },
+      })
+      yield* Effect.flatMap(ProviderText, (provider) => provider.generate("Say hello", { reasoning: "medium" })).pipe(
+        Effect.provide(layer),
+      )
+    }
+  }),
+)
+
+it.effect(
+  "rejects explicitly requested reasoning before a network call when encoding is disabled",
+  Effect.gen(function* () {
+    for (const format of [undefined, "none"] as const) {
+      const layer = providerTextLayer(readProviderTextConfig({ ...env, AI_API_REASONING_FORMAT: format }), {
+        fetch: async () => {
+          throw new Error("unexpected fetch")
+        },
+      })
+      const result = yield* Effect.flatMap(ProviderText, (provider) => provider.generate("Say hello", { reasoning: "medium" })).pipe(
+        Effect.provide(layer),
+        Effect.result,
+      )
+      expectCode(result, "provider-reasoning-unsupported")
+    }
   }),
 )
 

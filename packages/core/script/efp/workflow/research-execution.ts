@@ -172,6 +172,7 @@ export const runResearch = Effect.fn("EFP.runResearch")(function* (
               failure:
                 failure === "provider-timeout" ||
                 failure === "provider-rate-limit" ||
+                failure === "provider-reasoning-unsupported" ||
                 failure === "provider-unavailable"
                   ? failure
                   : failure

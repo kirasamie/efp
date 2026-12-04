@@ -1,6 +1,6 @@
 export * as SessionCompaction from "./compaction.js"
 
-import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import { ManagedModel } from "../managed-model.js"
 import {
   ai,
   AIError,
@@ -257,6 +257,7 @@ const LEGACY_HEADING = "## Additional Context"
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const managedModels = yield* ManagedModel.policy
     const agents = yield* Agent.Service
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
@@ -287,8 +288,7 @@ export const layer = Layer.effect(
       buffer: Settings["buffer"],
       native: boolean,
     ) {
-      // An EFP summary must retain the session model even when a workspace sets a different compactor.
-      const agent = native || context.model.ref.providerID === efpDesktopProviderId
+      const agent = native || managedModels.forProvider(context.model.ref.providerID)?.sessionCompaction
         ? undefined
         : yield* agents.get(Agent.ID.make("compaction"))
       const model =
@@ -1005,6 +1005,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    ManagedModel.node,
     Agent.node,
     Bus.node,
     Database.node,

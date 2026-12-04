@@ -3,7 +3,7 @@ export * as SessionRunnerModel from "./model.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
-import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import { ManagedModel } from "../../managed-model.js"
 import { Provider } from "@opencode/schema/provider"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -83,6 +83,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const resolver = yield* ModelResolver.Service
+    const managedModels = yield* ManagedModel.policy
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
@@ -110,8 +111,7 @@ const layer = Layer.effect(
       select,
       resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, available, request) {
         const selected = yield* select(session, available)
-        // A pinned Desktop route keeps its exact model even when a plugin can resolve another.
-        if (request.exact || selected.info.providerID === efpDesktopProviderId)
+        if (request.exact || managedModels.forProvider(selected.info.providerID)?.exactSelection)
           return yield* resolver.resolveModel(selected.info, selected.variant)
         const ref = Model.Ref.make({
           providerID: selected.info.providerID,
@@ -138,5 +138,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node],
+  deps: [ModelResolver.node, ManagedModel.node, Agent.node, PluginHooks.node],
 })

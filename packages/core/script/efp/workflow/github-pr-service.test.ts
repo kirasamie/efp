@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { GithubPrService, githubPrLayer, type GithubPrConfig } from "./github-pr-service"
+import { GithubPrService, githubPrLayer, type GithubPrConfig, type GithubPrPolicy } from "./github-pr-service"
 
 const repo = { full_name: "owner/efp" }
 const headSha = "a".repeat(40)
@@ -17,6 +17,12 @@ const valid = {
   base: { ref: "develop", repo },
 }
 const paths = ["efp-workflow", "efp-pr-template", "check-test", "check-bot-scope"]
+const policy: GithubPrPolicy = {
+  targetBranch: "develop",
+  requiredWorkflows: new Map(paths.map((name) => [`.github/workflows/${name}.yml`, name])),
+  blockingLabel: (name) => name === "blocked",
+  complianceComment: (login, body) => login === "github-actions[bot]" && body.includes("<!-- issue-compliance -->"),
+}
 const green = paths.map((name, index) => ({
   id: index + 10,
   path: `.github/workflows/${name}.yml`,
@@ -64,10 +70,10 @@ function fixture(handler?: (url: URL, count: number) => Response | undefined) {
 }
 
 /** Runs the public inspector against the fixture, preserving its Effect Layer boundary. */
-function inspect(config?: GithubPrConfig, expectedBranch = branch) {
+function inspect(config?: GithubPrConfig, expectedBranch = branch, rules = policy) {
   return Effect.runPromise(
     Effect.flatMap(GithubPrService, (github) => github.inspect(input, expectedBranch)).pipe(
-      Effect.provide(githubPrLayer(config)),
+      Effect.provide(githubPrLayer(rules, config)),
     ),
   )
 }
@@ -79,6 +85,23 @@ test("passes only once the PR and four required workflows match the pinned branc
   expect(result.findings).toHaveLength(4)
   expect(calls.at(-1)?.pathname).toBe("/repos/owner/efp/pulls/14")
   expect(calls).toHaveLength(8)
+})
+
+test("applies the consuming project's branch and required checks", async () => {
+  const workflow = ".github/workflows/custom.yml"
+  const { config } = fixture((url) => {
+    if (url.pathname.endsWith("/pulls/14")) return Response.json({ ...valid, base: { ref: "integration", repo } })
+    if (url.pathname.endsWith("/actions/runs")) {
+      return Response.json({ workflow_runs: [{ ...green[0], path: workflow }] })
+    }
+  })
+  expect(
+    await inspect(config, branch, {
+      ...policy,
+      targetBranch: "integration",
+      requiredWorkflows: new Map([[workflow, "Custom CI"]]),
+    }),
+  ).toMatchObject({ state: "passed", findings: [{ label: "Custom CI", state: "passed" }] })
 })
 
 test("rejects foreign branches and reports a race without presenting stale successes", async () => {

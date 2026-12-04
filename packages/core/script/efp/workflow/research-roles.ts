@@ -13,7 +13,12 @@ type ResearchRoleOptions = { readonly reasoning?: "low" | "medium" | "high" }
 
 /** Limits errors to codes safe to include in a run report. */
 export class ResearchRoleError extends Schema.TaggedError<ResearchRoleError>()("ResearchRoleError", {
-  code: Schema.Literals(["provider-timeout", "provider-rate-limit", "provider-unavailable"]),
+  code: Schema.Literals([
+    "provider-timeout",
+    "provider-rate-limit",
+    "provider-reasoning-unsupported",
+    "provider-unavailable",
+  ]),
 }) {}
 
 /** Separates research role calls from orchestration and treats their replies as untrusted. */

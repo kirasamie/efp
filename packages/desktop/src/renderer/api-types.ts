@@ -20,6 +20,7 @@ export type ElectronAPI = {
   efpProvider: {
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
+    activate(revision: string): Promise<void>
     catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
     configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>

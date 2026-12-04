@@ -135,6 +135,7 @@ const ResearchStepStatus = Schema.Literals(["pending", "running", "succeeded", "
 const ResearchFailure = Schema.Literals([
   "provider-timeout",
   "provider-rate-limit",
+  "provider-reasoning-unsupported",
   "provider-unavailable",
   "invalid-role-response",
   "clarification-unavailable",

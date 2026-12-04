@@ -1,11 +1,11 @@
 export * as SessionContext from "./context.js"
 
-import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import type { EfpModelPin } from "@opencode/schema/session-message"
+import { ManagedModel } from "../managed-model.js"
 import { ModelResolver } from "../model-resolver.js"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
-import { Context, Effect, Layer, Option } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
@@ -95,7 +95,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const desktop = Option.getOrUndefined(yield* Effect.serviceOption(ModelResolver.DesktopConfig))?.model
+    const managedModels = yield* ManagedModel.policy
     const agents = yield* Agent.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
@@ -126,21 +126,21 @@ const layer = Layer.effect(
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
       pin?: EfpModelPin,
     ) => {
-      if (pin?.ref.providerID === efpDesktopProviderId && (!desktop || desktop.revision !== pin.revision))
+      const managed = managedModels.forProvider(pin?.ref.providerID)
+      if (pin && managed?.revisionRequired && managed.connection?.revision !== pin.revision)
         return Effect.fail(
           new ModelResolver.ModelConfigurationError({
             providerID: pin.ref.providerID,
             modelID: pin.ref.id,
-            package: "@opencode/ai/providers/openai-compatible",
-            detail: "The EFP Desktop connection changed after this message was queued.",
+            package: managed.transportPackage,
+            detail: "The managed model connection changed after this message was queued.",
           }),
         )
       return models.resolve(session, model.available, pin ? { ...request, exact: true } : request)
     }
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
-      // A pinned EFP turn does not start a separate paid request to name the session.
-      if (session.model?.providerID === efpDesktopProviderId) return
+      if (managedModels.forProvider(session.model?.providerID)?.auxiliaryTitle === false) return
       const agent = yield* agents.get(Agent.ID.make("title"))
       if (!agent) return
       const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
@@ -310,7 +310,7 @@ export const node = makeLocationNode({
     CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,
-    ModelResolver.desktopConfigNode,
+    ManagedModel.node,
     Database.node,
     Environment.node,
     FileAccess.node,

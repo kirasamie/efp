@@ -4,15 +4,20 @@ import { readProviderTextConfig, readProviderTextConnection } from "./provider-t
 import { researchProviderId, researchProviderLayer, ResearchProviderOutput } from "./research-provider"
 import { ResearchRoles } from "./research-roles"
 
-const env = { AI_API_PROVIDER: "Polza", AI_API_KEY: "research-fixture-only" }
+const env = {
+  AI_API_PROVIDER: "Custom API",
+  AI_API_BASE_URL: "https://api.example.test/v1",
+  AI_API_KEY: "research-fixture-only",
+  AI_API_REASONING_FORMAT: "nested",
+}
 const connection = readProviderTextConnection(env)
 if (!connection) throw Error("Missing test connection")
-const model = { providerId: "polza", modelId: "fixture/decision" }
+const model = { providerId: "custom api", modelId: "fixture/decision" }
 const usage = { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 }
 
 test("resolves the connection without a probe model and keys identity to the endpoint", () => {
   expect(readProviderTextConfig(env)).toBeUndefined()
-  expect(connection.endpoint).toBe("https://polza.ai/api/v1/chat/completions")
+  expect(connection.endpoint).toBe("https://api.example.test/v1/chat/completions")
   expect(researchProviderId(connection)).toMatch(/^[a-f0-9]{64}$/)
   expect(researchProviderId({ ...connection, key: Redacted.make("replacement-fixture-key") })).toBe(
     researchProviderId(connection),
@@ -20,6 +25,24 @@ test("resolves the connection without a probe model and keys identity to the end
   expect(researchProviderId({ ...connection, endpoint: "https://other.invalid" })).not.toBe(
     researchProviderId(connection),
   )
+  expect(researchProviderId({ ...connection, reasoningFormat: "flat" })).not.toBe(researchProviderId(connection))
+  expect(researchProviderId({ ...connection, reasoningFormat: "none" })).toBe(
+    researchProviderId({ ...connection, reasoningFormat: undefined }),
+  )
+})
+
+test("passes through a safe, precise role error when explicit reasoning cannot be encoded", async () => {
+  const layer = researchProviderLayer({ ...connection, reasoningFormat: "none" }, {
+    fetch: async () => {
+      throw new Error("unexpected fetch")
+    },
+  })
+  const result = await Effect.flatMap(ResearchRoles, (roles) => roles.decide({ model, task: "test", reasoning: "high" })).pipe(
+    Effect.provide(layer),
+    Effect.result,
+    Effect.runPromise,
+  )
+  expect(Result.isFailure(result) && result.failure.code).toBe("provider-reasoning-unsupported")
 })
 
 test("calls the exact models with trusted instructions and reports measured usage without sources", async () => {

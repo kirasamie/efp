@@ -1,6 +1,5 @@
 import { Context, Effect, Layer, Redacted, Schema, type Duration } from "effect"
 
-const polzaBaseUrl = "https://polza.ai/api/v1"
 const maxCompletionTokens = 64
 const maxResponseBytes = 64 * 1024
 
@@ -45,11 +44,15 @@ const Completion = Schema.fromJsonString(
 )
 const decodeCompletion = Schema.decodeUnknownEffect(Completion)
 
+/** Supported encodings for the optional reasoning parameter on the wire. */
+const ReasoningFormat = Schema.Literals(["none", "flat", "nested"])
+
 /** Binds a server-owned connection to one trusted endpoint and redacted credential. */
 export interface ProviderTextConnection {
   readonly provider: string
   readonly endpoint: string
   readonly key: Redacted.Redacted<string>
+  readonly reasoningFormat?: typeof ReasoningFormat.Type
 }
 
 /** Adds the exact legacy probe model to the trusted connection. */
@@ -70,6 +73,7 @@ export class ProviderTextError extends Schema.TaggedError<ProviderTextError>()("
     "provider-unconfigured",
     "provider-auth",
     "provider-rate-limit",
+    "provider-reasoning-unsupported",
     "provider-timeout",
     "provider-unavailable",
     "provider-invalid-response",
@@ -110,8 +114,9 @@ export function readProviderTextConnection(
 ): ProviderTextConnection | undefined {
   const provider = env.AI_API_PROVIDER?.trim().toLowerCase()
   const key = env.AI_API_KEY?.trim()
-  const baseUrl = env.AI_API_BASE_URL?.trim() || (provider === "polza" ? polzaBaseUrl : undefined)
-  if (!provider || !key || !baseUrl) return
+  const baseUrl = env.AI_API_BASE_URL?.trim()
+  const reasoningFormat = env.AI_API_REASONING_FORMAT?.trim() || "none"
+  if (!provider || !key || !baseUrl || !Schema.is(ReasoningFormat)(reasoningFormat)) return
 
   const endpoint = URL.parse(baseUrl)
   if (
@@ -126,7 +131,7 @@ export function readProviderTextConnection(
   }
 
   endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/chat/completions`
-  return { provider, endpoint: endpoint.href, key: Redacted.make(key) }
+  return { provider, endpoint: endpoint.href, key: Redacted.make(key), reasoningFormat }
 }
 
 /** Supplies the explicit model used by the standalone provider probe. */
@@ -148,12 +153,15 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
     const key = Redacted.value(config.key)
     if (input.includes(key)) return yield* new ProviderTextError({ code: "provider-invalid-response" })
     const reasoning = generation.reasoning
-    // Polza and OpenRouter document the reasoning object, while direct Chat Completions uses reasoning_effort.
-    const reasoningParameters = !reasoning
-      ? {}
-      : config.provider === "polza" || config.provider === "openrouter"
+    if (reasoning && (!config.reasoningFormat || config.reasoningFormat === "none")) {
+      return yield* new ProviderTextError({ code: "provider-reasoning-unsupported" })
+    }
+    const reasoningParameters =
+      reasoning && config.reasoningFormat === "nested"
         ? { reasoning: { effort: reasoning } }
-        : { reasoning_effort: reasoning }
+        : reasoning && config.reasoningFormat === "flat"
+          ? { reasoning_effort: reasoning }
+          : {}
 
     const response = yield* Effect.tryPromise({
       try: async (signal) => {

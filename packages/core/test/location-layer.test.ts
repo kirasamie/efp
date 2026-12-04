@@ -31,6 +31,7 @@ import { LocationLifecycle } from "@opencode/core/location-lifecycle"
 import { Config } from "@opencode/core/config"
 import { LocationWatcher } from "@opencode/core/filesystem/location-watcher"
 import { Plugin } from "@opencode/core/plugin"
+import { ManagedModel } from "@opencode/core/managed-model"
 import { Model } from "@opencode/core/model"
 import { Project } from "@opencode/core/project"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -55,6 +56,35 @@ const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
     Global.node.replace(tempGlobalLayer),
     offlineModels,
+  ]),
+)
+const alternateProvider = Provider.ID.make("fixture-managed")
+const managedFetch: typeof fetch = Object.assign(
+  async () => { throw new Error("Model resolution must not send requests") },
+  { preconnect: () => undefined },
+)
+const itWithManagedModel = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
+    Global.node.replace(tempGlobalLayer),
+    offlineModels,
+    ManagedModel.node.replace(Layer.succeed(ManagedModel.Service, {
+      active: true,
+      forProvider: (providerID) => providerID === alternateProvider ? {
+        transportPackage: "@opencode/ai/providers/openai-compatible",
+        exactSelection: true,
+        auxiliaryTitle: false,
+        sessionCompaction: true,
+        revisionRequired: true,
+        autoEffort: () => undefined,
+        connection: {
+          revision: "fixture-revision",
+          baseURL: "https://managed-model.invalid/v1",
+          fetch: managedFetch,
+          permits: (id) => id === "fixture/selected",
+          route: () => ({}),
+        },
+      } : undefined,
+    })),
   ]),
 )
 const activityLocations = Layer.effect(
@@ -713,12 +743,14 @@ describe("LocationServiceMap", () => {
     ),
   )
 
-  it.live("does not let a plugin replace a pinned EFP Desktop model", () =>
+  for (const { test, providerID } of [
+    { test: it.live, providerID: Provider.ID.make("efp-desktop") },
+    { test: itWithManagedModel.live, providerID: alternateProvider },
+  ]) test(`does not let a plugin replace an exact model for ${providerID}`, () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-          const providerID = Provider.ID.make("efp-desktop")
           const selected = Model.ID.make("fixture/selected")
           const other = Model.ID.make("fixture/other")
           const result = yield* Effect.gen(function* () {
@@ -751,19 +783,26 @@ describe("LocationServiceMap", () => {
               time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
               location,
             })
-            const failure = yield* models.resolve(session, catalog.available, {
+            const resolved = yield* models.resolve(session, catalog.available, {
               kind: "primary",
               agent: Agent.ID.make("build"),
-            }).pipe(Effect.flip)
-            return { failure, seen }
+            }).pipe(Effect.result)
+            return { resolved, seen }
           }).pipe(Effect.scoped, Effect.provide(LocationServiceMap.Service.get(location)))
 
           expect(result.seen).toEqual([])
-          expect(result.failure).toMatchObject({
-            _tag: "SessionRunnerModel.ModelConfigurationError",
-            providerID,
-            modelID: selected,
-          })
+          if (result.resolved._tag === "Success") {
+            expect(providerID).toBe(alternateProvider)
+            expect(result.resolved.success.ref).toEqual({ providerID, id: selected })
+            expect(result.resolved.success.fetch).toBe(managedFetch)
+          } else {
+            expect(providerID).not.toBe(alternateProvider)
+            expect(result.resolved.failure).toMatchObject({
+              _tag: "SessionRunnerModel.ModelConfigurationError",
+              providerID,
+              modelID: selected,
+            })
+          }
         }),
       ),
     ),

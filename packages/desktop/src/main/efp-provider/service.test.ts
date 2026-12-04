@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import { Effect, Exit, Fiber, Layer, Redacted } from "effect"
 
+import { readDesktopAutoPolicy, type DesktopAutoPolicy } from "./model-policy"
 import { DesktopProvider, type ProviderRecord } from "./service"
 
 const custom: ProviderSave = {
@@ -15,11 +16,19 @@ const custom: ProviderSave = {
 
 const polza: ProviderSave = { ...custom, kind: "polza", baseUrl: "https://polza.ai/api/v1/" }
 const openrouter: ProviderSave = { ...custom, kind: "openrouter", baseUrl: "https://openrouter.ai/api/v1/" }
+const policies = readDesktopAutoPolicy(JSON.stringify({
+  version: "desktop-auto-profile-v1",
+  connections: {
+    [polza.baseUrl.slice(0, -1)]: { low: ["fixture/lean"], standard: ["fixture/standard"], high: ["fixture/rich"] },
+    [custom.baseUrl]: { low: [], standard: ["fixture/verified-standard"], high: [] },
+  },
+}))
 
 function fixture(
   fetch: (url: string, init: RequestInit) => Promise<Response> = async () => {
     throw new Error("Unexpected network request")
   },
+  autoPolicy: (baseUrl: string) => DesktopAutoPolicy | undefined = (baseUrl) => policies.get(baseUrl),
 ) {
   let stored: ProviderRecord | null = null
   let decryptions = 0
@@ -36,6 +45,7 @@ function fixture(
         return Redacted.make(new TextDecoder().decode(encrypted))
       }),
     fetch,
+    autoPolicy,
   })
   return {
     layer: DesktopProvider.layer.pipe(Layer.provide(dependencies)),
@@ -76,8 +86,6 @@ test("retains a saved key only for its canonical provider endpoint, and returns 
     expect(yield* Effect.flip(service.save({ ...custom, key: null, expectedRevision: updated.revision }))).toBe(
       "key-required",
     )
-    expect(yield* Effect.flip(service.save({ ...polza, baseUrl: custom.baseUrl }))).toBe("invalid-input")
-    expect(yield* Effect.flip(service.save({ ...openrouter, baseUrl: polza.baseUrl }))).toBe("invalid-input")
     expect(yield* Effect.flip(service.save({ ...openrouter, key: null, expectedRevision: updated.revision }))).toBe(
       "key-required",
     )
@@ -86,9 +94,12 @@ test("retains a saved key only for its canonical provider endpoint, and returns 
     expect(yield* Effect.flip(service.save({ ...custom, baseUrl: custom.baseUrl + "/" + "x".repeat(2048) }))).toBe(
       "invalid-input",
     )
-    expect((yield* service.read())?.kind).toBe("polza")
+    const migrated = yield* service.save({
+      ...polza, kind: "custom", name: "", key: null, expectedRevision: updated.revision,
+    })
+    expect(migrated).toMatchObject({ kind: "custom", name: "polza.ai", hasKey: true })
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
-  expect(local.decryptions()).toBe(1)
+  expect(local.decryptions()).toBe(2)
 })
 
 test.each([
@@ -100,9 +111,9 @@ test.each([
   },
   {
     input: polza,
-    path: "https://polza.ai/api/v1/models?type=chat&include_providers=true&include_capabilities=true",
-    authorization: null,
-    decryptions: 0,
+    path: "https://polza.ai/api/v1/models",
+    authorization: "Bearer fixture-credential",
+    decryptions: 1,
   },
   {
     input: custom,
@@ -196,26 +207,28 @@ test("catalog discards the response if its saved revision changes during the req
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 
-test("automatic settings accept only server-selected models and load the catalog without generation", async () => {
+test.each([
+  { connection: polza, id: "fixture/standard", facts: { type: "chat", top_provider: { capabilities: { tools: { status: "supported" } } } } },
+  { connection: custom, id: "fixture/verified-standard", facts: { supported_parameters: ["tools"] } },
+])("automatic settings load verified catalog IDs without generation for $connection.kind", async ({ connection, id, facts }) => {
   const calls: string[] = []
   const usable = {
-    id: "openai/gpt-4.1-mini",
-    type: "chat",
+    id,
     architecture: { input_modalities: ["text"], output_modalities: ["text"] },
-    top_provider: { capabilities: { tools: { status: "supported" } } },
+    ...facts,
   }
-  const conflicted = { ...usable, id: "openai/gpt-4.1" }
+  const conflicted = { ...usable, id: "fixture/rich" }
   const local = fixture(async (_url, init) => {
     calls.push(init.method ?? "")
-    expect(new Headers(init.headers).get("authorization")).toBeNull()
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture-credential")
     return Response.json({ data: [usable, conflicted, { id: conflicted.id }] })
   })
   await Effect.gen(function* () {
     const service = yield* DesktopProvider.Service
-    expect(yield* Effect.flip(service.save({ ...polza, assignmentMode: "automatic", modelId: "direct" }))).toBe(
+    expect(yield* Effect.flip(service.save({ ...connection, assignmentMode: "automatic", modelId: "direct" }))).toBe(
       "invalid-input",
     )
-    const saved = yield* service.save({ ...polza, assignmentMode: "automatic" })
+    const saved = yield* service.save({ ...connection, assignmentMode: "automatic" })
     expect(calls).toEqual([])
     const result = yield* service.configureAuto(saved.revision)
     expect(calls).toEqual(["GET"])
@@ -230,6 +243,112 @@ test("automatic settings accept only server-selected models and load the catalog
     expect(yield* service.read()).toEqual(result.profile)
     expect(yield* Effect.flip(service.configureAuto(saved.revision))).toBe("stale-profile")
     expect(calls).toEqual(["GET"])
+    expect((yield* service.configureAuto(result.profile.revision)).profile).toEqual(result.profile)
+    expect(calls).toEqual(["GET", "GET"])
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("configureAuto leaves the stored profile intact without a policy", async () => {
+  const local = fixture(async () => Response.json({ data: [{ id: "vendor/manual" }] }), () => undefined)
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    expect(yield* service.configureAuto(saved.revision)).toEqual({ profile: saved, models: [{ id: "vendor/manual" }] })
+    expect(yield* service.read()).toEqual(saved)
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("keeps the approved snapshot when a policy is missing and clears it on explicit revocation", async () => {
+  let policy = policies.get(custom.baseUrl)
+  const local = fixture(async () => Response.json({ data: [{
+    id: "fixture/verified-standard",
+    architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+    supported_parameters: ["tools"],
+  }] }), () => policy)
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    const { profile } = yield* service.configureAuto(saved.revision)
+    expect(profile.autoModels).toEqual({ standard: "fixture/verified-standard" })
+    policy = undefined
+    expect((yield* service.configureAuto(profile.revision)).profile).toEqual(profile)
+    policy = { version: "revoked", classes: { low: [], standard: [], high: [] } }
+    const updated = (yield* service.configureAuto(profile.revision)).profile
+    expect(updated.revision).not.toBe(profile.revision)
+    expect(updated.autoModels).toBeUndefined()
+    expect(updated.modelIds).toBeUndefined()
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test.each([undefined, "manual"] as const)("automatic updates retain the $0 manual draft on the same connection", async (assignmentMode) => {
+  const resolvedId = "fixture/standard"
+  const local = fixture(async () => Response.json({
+    data: [{
+      id: resolvedId,
+      type: "chat",
+      architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+      top_provider: { capabilities: { tools: { status: "supported" } } },
+    }],
+  }))
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const draft = {
+      modelId: "manual/decision",
+      modelIds: ["manual/worker"],
+      autoModels: { standard: "manual/decision" },
+      autoWorkerModels: { standard: "manual/worker" },
+    }
+    const manual = yield* service.save({ ...polza, ...draft, ...(assignmentMode ? { assignmentMode } : {}) })
+    const input = { ...polza, assignmentMode: "automatic", key: null } as const
+    const automatic = yield* service.save({ ...input, expectedRevision: manual.revision })
+    expect(automatic.autoModels).toBeUndefined()
+    expect(automatic.manualDraft).toEqual(draft)
+    const configured = (yield* service.configureAuto(automatic.revision)).profile
+    expect(configured.manualDraft).toEqual(draft)
+    expect(configured.autoModels).toEqual({ standard: resolvedId })
+
+    const renamed = yield* service.save({ ...input, name: "Renamed", expectedRevision: configured.revision })
+    expect(renamed).toMatchObject({
+      modelIds: [resolvedId],
+      autoModels: { standard: resolvedId },
+      policyVersion: configured.policyVersion,
+      manualDraft: draft,
+    })
+    const rotated = yield* service.save({ ...input, key: "rotated-fixture-key", expectedRevision: renamed.revision })
+    expect(rotated.manualDraft).toEqual(draft)
+    expect(rotated.autoModels).toBeUndefined()
+    expect(rotated.modelIds).toBeUndefined()
+    expect(rotated.policyVersion).toBeUndefined()
+
+    const nextEndpoint = yield* service.save({ ...input, ...custom, assignmentMode: "automatic", expectedRevision: rotated.revision })
+    expect(nextEndpoint.manualDraft).toBeUndefined()
+    expect(nextEndpoint.autoModels).toBeUndefined()
+    expect(nextEndpoint.policyVersion).toBeUndefined()
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("switching to manual uses the submitted assignments instead of the earlier draft", async () => {
+  const local = fixture()
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const first = yield* service.save({ ...polza, modelId: "manual/earlier" })
+    const automatic = yield* service.save({
+      ...polza,
+      assignmentMode: "automatic",
+      key: null,
+      expectedRevision: first.revision,
+    })
+    const manual = yield* service.save({
+      ...polza,
+      assignmentMode: "manual",
+      key: null,
+      expectedRevision: automatic.revision,
+      modelId: "manual/new",
+      autoModels: { standard: "manual/new" },
+    })
+    expect(manual.manualDraft).toBeUndefined()
+    expect(manual.modelId).toBe("manual/new")
+    expect(manual.autoModels).toEqual({ standard: "manual/new" })
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 
@@ -384,7 +503,7 @@ test("an older window cannot replace the profile or send requests using a newer 
 
 test.each([
   { input: custom, error: "storage-unavailable" },
-  { input: openrouter, error: "invalid-input" },
+  { input: openrouter, error: "storage-unavailable" },
 ])("a changed saved endpoint for $input.kind never receives the sealed credential", async (row) => {
   let requests = 0
   const local = fixture(async () => {

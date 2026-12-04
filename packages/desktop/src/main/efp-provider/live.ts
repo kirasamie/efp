@@ -6,6 +6,7 @@ import { app, safeStorage } from "electron"
 import { Effect, Layer, Redacted, Schema } from "effect"
 
 import { DesktopProvider, type ProviderRecord } from "./service"
+import { readDesktopAutoPolicy } from "./model-policy"
 
 /** Decodes the one stored profile without including the ciphertext in diagnostics. */
 const ProfileJson = Schema.fromJsonString(ProviderProfile)
@@ -61,6 +62,8 @@ async function requireVault() {
     throw new Error("Windows credential storage is unavailable")
 }
 
+const policies = readDesktopAutoPolicy(process.env.EFP_DESKTOP_AUTO_POLICY)
+
 const dependencies = Layer.succeed(
   DesktopProvider.Dependencies,
   DesktopProvider.Dependencies.of({
@@ -85,6 +88,7 @@ const dependencies = Layer.succeed(
         catch: (): ProviderFailure => "storage-unavailable",
       }),
     fetch: (url, init) => fetch(url, init),
+    autoPolicy: (baseUrl) => policies.get(baseUrl),
   }),
 )
 

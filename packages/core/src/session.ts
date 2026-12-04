@@ -1,4 +1,4 @@
-import { ModelResolver } from "./model-resolver.js"
+import { ManagedModel } from "./managed-model.js"
 
 export * as Session from "./session.js"
 export * from "./session/schema.js"
@@ -304,13 +304,14 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const managedModels = yield* ManagedModel.policy
     const sessions = yield* Session.make()
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
     const result = Service.of({
-      efpModelPin: (sessionID, scope) => readEfpModelPin(db, sessionID, scope),
+      efpModelPin: (sessionID, scope) => readEfpModelPin(db, sessionID, managedModels, scope),
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
         const recorded = yield* store.get(sessionID)
@@ -603,7 +604,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionModelTransport.node,
     llmClient,
     SessionStore.node,
-    ModelResolver.desktopConfigNode,
+    ManagedModel.node,
     Instance.node,
     SessionInbox.node,
     SessionMove.node,

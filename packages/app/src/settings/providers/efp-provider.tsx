@@ -1,7 +1,5 @@
 import {
   ProviderFailure,
-  ProviderKind,
-  ProviderPresets,
   type ProviderModel,
   type ProviderProfile,
 } from "@opencode/schema/efp-desktop-provider"
@@ -18,6 +16,11 @@ import { TextField } from "@opencode/ui/text-field"
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { Platform } from "@/runtime/platform/platform"
+import {
+  shouldActivateProviderConnection,
+  type ProviderConnectionEvent,
+  type ProviderConnectionState,
+} from "@/runtime/platform/efp-provider-connection"
 import { transitionProviderSettings, type ProviderSettingsState } from "./efp-provider-machine"
 
 const errorKeys = {
@@ -35,20 +38,23 @@ const errorKeys = {
 } as const satisfies Record<ProviderFailure, string>
 
 const isModelId = Schema.is(EfpDesktopModelId)
-const decodeKind = Schema.decodeUnknownOption(ProviderKind)
 const decodeFailure = Schema.decodeUnknownOption(ProviderFailure)
 const decodeFailureEnvelope = Schema.decodeUnknownOption(Schema.Struct({ code: ProviderFailure }))
 
 /** Saves the local API profile and discovers models after saving a new credential. */
-export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvider"]> }) {
+export function EfpProviderSettings(props: {
+  api: NonNullable<Platform["efpProvider"]>
+  onConnectionChange?: (event: ProviderConnectionEvent) => void
+  connectionState?: () => ProviderConnectionState
+}) {
   const language = useLanguage()
   const heading = createUniqueId()
   const catalogList = createUniqueId()
   const [profile, setProfile] = createSignal<ProviderProfile | null>(null)
-  const [kind, setKind] = createSignal<ProviderProfile["kind"]>("custom")
   const [name, setName] = createSignal("")
   const [baseUrl, setBaseUrl] = createSignal("")
   const [key, setKey] = createSignal("")
+  const [assignmentMode, setAssignmentMode] = createSignal<"automatic" | "manual">("automatic")
   const [model, setModel] = createSignal("")
   const [approvedModels, setApprovedModels] = createSignal("")
   const [autoModels, setAutoModels] = createSignal<EfpDesktopAutoModels>({})
@@ -110,8 +116,13 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
     )
   }
 
-  const savedEndpoint = () => profile()?.kind === kind() && profile()?.baseUrl === baseUrl().trim()
+  const savedEndpoint = () => {
+    const saved = profile()
+    return !!saved && saved.baseUrl === URL.parse(baseUrl().trim())?.href.replace(/\/+$/, "")
+  }
   const canRetainKey = () => savedEndpoint() && profile()?.hasKey === true
+  const manual = () => assignmentMode() === "manual"
+  const savedAutomatic = () => savedEndpoint() && profile()?.assignmentMode === "automatic" ? profile() : undefined
 
   /** Serializes settings actions and discards completions after the settings screen is disposed. */
   async function perform(action: (attempt: symbol) => Promise<void>) {
@@ -133,13 +144,14 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
   /** Updates only public profile fields in the settings UI. */
   function applyProfile(value: ProviderProfile) {
     setProfile(value)
-    setKind(value.kind)
     setName(value.name)
-    setBaseUrl(ProviderPresets[value.kind].baseUrl ?? value.baseUrl)
-    setModel(value.modelId ?? "")
-    setApprovedModels((value.modelIds ?? []).join("\n"))
-    setAutoModels(value.autoModels ?? {})
-    setAutoWorkerModels(value.autoWorkerModels ?? {})
+    setBaseUrl(value.baseUrl)
+    setAssignmentMode(value.assignmentMode ?? "manual")
+    const editable = value.assignmentMode === "automatic" ? value.manualDraft : value
+    setModel(editable?.modelId ?? "")
+    setApprovedModels((editable?.modelIds ?? []).join("\n"))
+    setAutoModels(editable?.autoModels ?? {})
+    setAutoWorkerModels(editable?.autoWorkerModels ?? {})
   }
 
   /** Loads catalog entries for the saved revision without probing generation. */
@@ -149,6 +161,31 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
 
     setModels(result)
     dispatch({ type: "report", attempt, status: result.length ? "catalogLoaded" : "catalogEmpty" })
+  }
+
+  /** Applies a fresh server-calculated profile only to the same settings action. */
+  async function configureAutomatic(revision: string, attempt: symbol) {
+    const result = await props.api.configureAuto(revision, lifetime.signal)
+    if (lifetime.signal.aborted || profile()?.revision !== revision) return result.profile
+
+    setProfile(result.profile)
+    setModels(result.models)
+    dispatch({ type: "report", attempt, status: "saved" })
+    return result.profile
+  }
+
+  /** Refreshes the service snapshot after a saved route changed or was removed. */
+  async function activateConnection(before: ProviderProfile | null, after: ProviderProfile, retry: boolean) {
+    if (shouldActivateProviderConnection(before, after, retry)) {
+      props.onConnectionChange?.({ type: "activating" })
+      try {
+        await props.api.activate?.(after.revision)
+      } catch (error) {
+        props.onConnectionChange?.({ type: "failed" })
+        throw error
+      }
+    }
+    props.onConnectionChange?.({ type: "applied", profile: after })
   }
 
   onMount(
@@ -173,79 +210,51 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
         aria-busy={busy()}
         onSubmit={(event) => {
           event.preventDefault()
+          if (busy()) return
           const submittedKey = key().trim()
           setKey("")
           const endpointChanged = !savedEndpoint()
+          const mode = assignmentMode()
           const decision = approvedAssignments(autoModels())
+          const previous = profile()
+          const retry = props.connectionState?.() === "failed"
           void perform(async (attempt) => {
             const saved = await props.api.save({
-              kind: kind(),
-              expectedRevision: profile()?.revision ?? null,
-              name: name().trim(),
+              kind: "custom",
+              expectedRevision: previous?.revision ?? null,
+              name: name().trim() || URL.parse(baseUrl().trim())?.hostname.slice(0, 120) || "",
               baseUrl: baseUrl().trim(),
-              modelId: model().trim() || null,
-              modelIds: modelIds(),
-              autoModels: decision,
-              autoWorkerModels: approvedAssignments(autoWorkerModels(), decision),
+              assignmentMode: mode,
+              modelId: mode === "manual" ? model().trim() || null : null,
+              ...(mode === "manual" ? {
+                modelIds: modelIds(),
+                autoModels: decision,
+                autoWorkerModels: approvedAssignments(autoWorkerModels(), decision),
+              } : {}),
               key: submittedKey || null,
             })
-            if (lifetime.signal.aborted) return
+            props.onConnectionChange?.({ type: "activating" })
+            let current = saved
+            try {
+              if (lifetime.signal.aborted) return
+              applyProfile(saved)
+              if (endpointChanged || submittedKey) setModels([])
 
-            applyProfile(saved)
-            if (endpointChanged || submittedKey) setModels([])
-
-            dispatch({ type: "report", attempt, status: "saved" })
-            if (submittedKey) await loadCatalog(saved.revision, attempt)
+              dispatch({ type: "report", attempt, status: "saved" })
+              if (mode === "automatic") current = await configureAutomatic(saved.revision, attempt)
+              else if (submittedKey) await loadCatalog(saved.revision, attempt)
+            } finally {
+              await activateConnection(previous, current, retry)
+            }
           })
         }}
       >
         <fieldset class="flex min-w-0 flex-col gap-3" disabled={busy()}>
-          <div class="self-start">
-            <label class="flex flex-col gap-1 text-12-medium text-v2-text-text-base">
-              {language.t("settings.efpProvider.preset")}
-              <select
-                class="min-h-8 rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
-                data-action="efp-provider-preset"
-                value={kind()}
-                onChange={(event) => {
-                  const value = Option.getOrUndefined(decodeKind(event.currentTarget.value))
-                  if (!value || value === kind() || busy()) return
-                  setKind(value)
-                  const preset = ProviderPresets[value]
-                  setName(preset.name ?? "")
-                  setBaseUrl(preset.baseUrl ?? "")
-                  setModel("")
-                  setApprovedModels("")
-                  setAutoModels({})
-                  setAutoWorkerModels({})
-                  setModels([])
-                  dispatch({ type: "reset" })
-                  setKey("")
-                }}
-              >
-                <For each={ProviderKind.literals}>
-                  {(id) => (
-                    <option value={id} selected={id === kind()}>
-                      {ProviderPresets[id].name ?? language.t("settings.efpProvider.custom")}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </label>
-          </div>
-          <TextField
-            data-action="efp-provider-name"
-            label={language.t("settings.efpProvider.name")}
-            value={name()}
-            onChange={setName}
-            required
-          />
           <TextField
             data-action="efp-provider-address"
             label={language.t("settings.efpProvider.address")}
             type="url"
             value={baseUrl()}
-            readOnly={ProviderPresets[kind()].baseUrl !== null}
             onChange={(value) => {
               setBaseUrl(value)
               setModel("")
@@ -269,6 +278,46 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             spellcheck={false}
             required={!canRetainKey()}
           />
+          <TextField
+            data-action="efp-provider-name"
+            label={language.t("settings.efpProvider.name")}
+            value={name()}
+            onChange={setName}
+          />
+          <label class="flex items-center gap-2 text-12-medium text-v2-text-text-base">
+            <input
+              type="checkbox"
+              data-action="efp-provider-manual"
+              checked={manual()}
+              onChange={(event) => {
+                setAssignmentMode(event.currentTarget.checked ? "manual" : "automatic")
+                dispatch({ type: "reset" })
+              }}
+            />
+            {language.t("settings.efpProvider.configureManually")}
+          </label>
+          <Show when={manual()} fallback={
+            <div class="flex flex-col gap-2 text-12-regular text-v2-text-text-weak" data-component="efp-provider-auto-summary">
+              <p>{language.t("settings.efpProvider.automaticHint")}</p>
+              <Show when={savedAutomatic()}>
+                {(saved) => (
+                  <dl class="grid gap-2 sm:grid-cols-3">
+                    <For each={efpDesktopEfforts}>
+                      {(effort) => (
+                        <div class="min-w-0">
+                          <dt class="text-12-medium text-v2-text-text-base">{language.t(`settings.efpProvider.autoEffort.${effort}`)}</dt>
+                          <dd class="break-all">{saved().autoModels?.[effort] ?? language.t("settings.efpProvider.autoUnavailable")}</dd>
+                          <Show when={saved().autoWorkerModels?.[effort]}>
+                            {(worker) => <dd class="break-all">{language.t("settings.efpProvider.workerAssignment", { model: worker() })}</dd>}
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </dl>
+                )}
+              </Show>
+            </div>
+          }>
           <TextField
             data-action="efp-provider-model"
             label={language.t("settings.efpProvider.model")}
@@ -332,6 +381,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
               </div>
             )}
           </For>
+          </Show>
           <datalist id={catalogList}>
             <For each={models()}>{(item) => <option value={item.id} />}</For>
           </datalist>
@@ -342,13 +392,20 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             <Button
               type="button"
               data-action="efp-provider-catalog"
-              disabled={!savedEndpoint()}
+              disabled={!savedEndpoint() || (!manual() && !savedAutomatic())}
               onClick={() =>
                 void perform(async (attempt) => {
-                  const revision = profile()?.revision
-                  if (!revision) return
+                  const previous = profile()
+                  if (!previous) return
+                  const retry = props.connectionState?.() === "failed"
 
-                  await loadCatalog(revision, attempt)
+                  if (manual()) {
+                    await loadCatalog(previous.revision, attempt)
+                    if (retry) await activateConnection(previous, previous, true)
+                    return
+                  }
+                  const current = await configureAutomatic(previous.revision, attempt)
+                  if (previous.revision !== current.revision || retry) await activateConnection(previous, current, retry)
                 })
               }
             >
@@ -357,7 +414,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             <Button
               type="button"
               data-action="efp-provider-probe"
-              disabled={!savedEndpoint() || !model().trim()}
+              disabled={!manual() || !savedEndpoint() || !model().trim()}
               onClick={() =>
                 void perform(async (attempt) => {
                   const revision = profile()?.revision

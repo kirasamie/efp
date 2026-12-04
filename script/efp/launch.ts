@@ -3,10 +3,21 @@ import { resolve } from "node:path"
 
 /** Builds the optional provider configuration and rejects incomplete credentials. */
 export function providerConfig(env: NodeJS.ProcessEnv) {
-  const { AI_API_PROVIDER: provider, AI_API_KEY: key, AI_MODEL_ID: model } = env
-  if (!provider && !model && !key) return undefined
-  if (provider !== "polza" || !key?.trim() || !model?.trim()) {
-    throw new Error("Configure AI_API_PROVIDER=polza, AI_MODEL_ID and AI_API_KEY together.")
+  const { AI_API_PROVIDER: provider, AI_API_BASE_URL: baseUrl, AI_API_KEY: key, AI_MODEL_ID: model } = env
+  if (!provider && !baseUrl && !model && !key) return undefined
+  if (!provider?.trim() || !baseUrl?.trim() || !key?.trim() || !model?.trim()) {
+    throw new Error("Configure AI_API_PROVIDER, AI_API_BASE_URL, AI_MODEL_ID and AI_API_KEY together.")
+  }
+  const endpoint = URL.parse(baseUrl.trim())
+  if (
+    !endpoint ||
+    endpoint.protocol !== "https:" ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash
+  ) {
+    throw new Error("AI_API_BASE_URL must be an HTTPS URL without credentials, query or fragment.")
   }
   return {
     model: "efp/selected",
@@ -14,7 +25,7 @@ export function providerConfig(env: NodeJS.ProcessEnv) {
       efp: {
         env: ["AI_API_KEY"],
         package: "@opencode/ai/providers/openai-compatible",
-        settings: { baseURL: "https://polza.ai/api/v1" },
+        settings: { baseURL: endpoint.href.replace(/\/+$/, "") },
         models: { selected: { modelID: model.trim() } },
       },
     },

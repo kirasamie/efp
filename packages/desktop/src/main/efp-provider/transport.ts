@@ -11,7 +11,6 @@ import { Effect, Option, Redacted, Schema } from "effect"
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
 const maxBodyBytes = 2 * 1024 * 1024
-// The detailed public Polza chat catalog was about 2.7 MB for 277 models.
 const maxCatalogBytes = 4 * 1024 * 1024
 
 /** Validates the catalog envelope while tolerating provider-specific extra fields. */
@@ -23,6 +22,7 @@ const CatalogReply = Schema.fromJsonString(
         type: Schema.optionalKey(Schema.Unknown),
         architecture: Schema.optionalKey(Schema.Unknown),
         top_provider: Schema.optionalKey(Schema.Unknown),
+        supported_parameters: Schema.optionalKey(Schema.Unknown),
       }),
     ),
   }),
@@ -101,16 +101,24 @@ function catalogValues<A>(value: unknown, decode: (input: unknown) => Option.Opt
   return recognized.length ? recognized : undefined
 }
 
-/** Copies only documented facts from the catalog's top provider to Desktop IPC. */
+/** Normalizes capability facts from nested and parameter-list catalog representations. */
 function catalogFacts(item: (typeof CatalogReply.Type)["data"][number]): ProviderModel {
-  const type = Option.getOrUndefined(decodeType(item.type))
   const architecture = Option.getOrUndefined(decodeRecord(item.architecture))
   const inputModalities = catalogValues(architecture?.input_modalities, decodeModality)
   const outputModalities = catalogValues(architecture?.output_modalities, decodeModality)
   const provider = Option.getOrUndefined(decodeRecord(item.top_provider))
   const facts = Option.getOrUndefined(decodeRecord(provider?.capabilities))
-  const tools = Option.getOrUndefined(
+  const declaredTools = Option.getOrUndefined(
     decodeRecord(facts?.tools).pipe(Option.flatMap((fact) => decodeStatus(fact.status))),
+  )
+  const parameterTools = Array.isArray(item.supported_parameters) && item.supported_parameters.includes("tools")
+  // An explicit capability status takes priority over a broader list of accepted parameters.
+  const tools = declaredTools ?? (facts?.tools === undefined && parameterTools ? "supported" : undefined)
+  const declaredType = Option.getOrUndefined(decodeType(item.type))
+  const type = declaredType ?? (
+    item.type === undefined && parameterTools && inputModalities?.includes("text") && outputModalities?.includes("text")
+      ? "chat"
+      : undefined
   )
   const jsonSchemaStrict = Option.getOrUndefined(
     decodeRecord(facts?.json_schema_strict).pipe(Option.flatMap((fact) => decodeStatus(fact.status))),

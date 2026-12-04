@@ -3,7 +3,9 @@ import { Effect } from "effect"
 import { EfpProviderRpcs } from "../../shared/ipc-rpc/efp-provider"
 import { IS_EFP_DESKTOP } from "../constants"
 import { DesktopProvider } from "../efp-provider/service"
+import { activateProvider } from "../efp-provider/activate"
 import { IpcPortHandoff } from "../ipc-transport"
+import { BackgroundService } from "../service/background-service"
 import { getMainWindows } from "../windows"
 import { receivesPluginPort } from "../windows/security"
 import type { RpcContext } from "./context"
@@ -13,6 +15,7 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
   Effect.gen(function* () {
     const handoff = yield* IpcPortHandoff
     const provider = yield* DesktopProvider.Service
+    const background = yield* BackgroundService.Service
 
     const authorize = (context: RpcContext) =>
       Effect.suspend(() => {
@@ -31,6 +34,8 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
     return EfpProviderRpcs.of({
       EfpProviderRead: (_, context) => authorize(context).pipe(Effect.flatMap(() => provider.read())),
       EfpProviderSave: (input, context) => authorize(context).pipe(Effect.flatMap(() => provider.save(input))),
+      EfpProviderActivate: ({ revision }, context) =>
+        authorize(context).pipe(Effect.andThen(activateProvider(revision, provider.read(), background.reconnect))),
       EfpProviderCatalog: ({ revision }, context) =>
         authorize(context).pipe(Effect.flatMap(() => provider.catalog(revision))),
       EfpProviderConfigureAuto: ({ revision }, context) =>

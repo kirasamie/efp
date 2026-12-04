@@ -3,7 +3,7 @@ import { Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionMessageTable } from "./sql.js"
-import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import type { ManagedModel } from "../managed-model.js"
 import { EfpModelPin } from "@opencode/schema/session-message"
 
 const decode = Schema.decodeUnknownOption(Schema.NullOr(EfpModelPin))
@@ -12,6 +12,7 @@ const decode = Schema.decodeUnknownOption(Schema.NullOr(EfpModelPin))
 export const readEfpModelPin = Effect.fnUntraced(function* (
   db: Database.Interface["db"],
   sessionID: SessionSchema.ID,
+  managedModels: ManagedModel.Policy,
   scope: "active" | "latest" = "active",
 ) {
   const pinnedUser = and(
@@ -37,7 +38,7 @@ export const readEfpModelPin = Effect.fnUntraced(function* (
   if (
     Option.isNone(pin) ||
     (pin.value !== null &&
-      pin.value.ref.providerID !== efpDesktopProviderId &&
+      managedModels.forProvider(pin.value.ref.providerID)?.revisionRequired !== true &&
       (pin.value.revision !== null ||
         pin.value.autoEffort !== undefined ||
         pin.value.workerModelId !== undefined ||
