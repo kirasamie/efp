@@ -23,6 +23,7 @@ import {
 } from "@/runtime/platform/efp-provider-connection"
 import { transitionProviderSettings, type ProviderSettingsState } from "./efp-provider-machine"
 import { acceptProviderCatalogSnapshot, selectProviderCatalogModels, type LiveProviderCatalog } from "./efp-catalog-view"
+import { initializeAutoSettings } from "./efp-auto-setup"
 
 const errorKeys = {
   "invalid-input": "settings.efpProvider.error.invalid",
@@ -48,7 +49,7 @@ function providerFailure(error: unknown) {
   return Option.getOrUndefined(decodeFailure(error)) ?? Option.getOrUndefined(decodeFailureEnvelope(error))?.code
 }
 
-/** Saves the local API profile and discovers models after saving a new credential. */
+/** Saves the local API profile and calibrates Auto when the connection is first applied. */
 export function EfpProviderSettings(props: {
   api: NonNullable<Platform["efpProvider"]>
   onConnectionChange?: (event: ProviderConnectionEvent) => void
@@ -141,6 +142,7 @@ export function EfpProviderSettings(props: {
   )
   const manual = () => assignmentMode() === "manual"
   const savedAutomatic = () => savedEndpoint() && profile()?.assignmentMode === "automatic" ? profile() : undefined
+  const startsAutoSetup = () => !manual() && (profile()?.assignmentMode !== "automatic" || Boolean(key().trim()))
 
   // Reads only local cache data. Changing connections cancels the previous revision's reads.
   createEffect(() => {
@@ -270,6 +272,7 @@ export function EfpProviderSettings(props: {
           const mode = assignmentMode()
           const decision = approvedAssignments(autoModels())
           const previous = profile()
+          const firstAutoSetup = mode === "automatic" && (previous?.assignmentMode !== "automatic" || Boolean(submittedKey))
           const retry = props.connectionState?.() === "failed"
           void perform(async (attempt) => {
             const saved = await props.api.save({
@@ -293,7 +296,15 @@ export function EfpProviderSettings(props: {
               applyProfile(saved)
 
               dispatch({ type: "report", attempt, status: "saved" })
-              if (mode === "automatic") current = await configureAutomatic(saved.revision, attempt)
+              if (firstAutoSetup) {
+                await initializeAutoSettings({
+                  initial: saved,
+                  signal: lifetime.signal,
+                  calibrate: (revision) => configureAutomatic(revision, attempt, true),
+                  onSaved: (profile) => { current = profile },
+                  isEmptyBatch: (error) => providerFailure(error) === "calibration-no-match",
+                })
+              } else if (mode === "automatic") current = await configureAutomatic(saved.revision, attempt)
               else if (submittedKey) await loadCatalog(saved.revision, attempt)
             } finally {
               await activateConnection(previous, current, retry)
@@ -443,6 +454,9 @@ export function EfpProviderSettings(props: {
             <p class="text-11-regular text-v2-state-fg-danger" role="alert">
               {language.t("settings.efpProvider.catalogRevisionChanged")}
             </p>
+          </Show>
+          <Show when={startsAutoSetup()}>
+            <p class="text-11-regular text-v2-text-text-weak">{language.t("settings.efpProvider.initialAutoNotice")}</p>
           </Show>
           <div class="flex flex-wrap gap-2">
             <Button type="submit" data-action="efp-provider-save" disabled={invalidated()}>
