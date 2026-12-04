@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
-import type { ProviderSave } from "@opencode/schema/efp-desktop-provider"
+import type { ProviderCatalogSnapshot, ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import { Effect, Exit, Fiber, Layer, Redacted } from "effect"
+import { TestClock } from "effect/testing"
 
 import { readDesktopAutoPolicy, type DesktopAutoPolicy } from "./model-policy"
 import { DesktopProvider, type ProviderRecord } from "./service"
@@ -31,6 +32,7 @@ function fixture(
   autoPolicy: (baseUrl: string) => DesktopAutoPolicy | undefined = (baseUrl) => policies.get(baseUrl),
 ) {
   let stored: ProviderRecord | null = null
+  let catalog: ProviderCatalogSnapshot | null = null
   let decryptions = 0
   const dependencies = Layer.succeed(DesktopProvider.Dependencies, {
     read: () => Effect.sync(() => stored),
@@ -46,6 +48,12 @@ function fixture(
       }),
     fetch,
     autoPolicy,
+    catalogStore: {
+      read: (revision) => Effect.sync(() => catalog?.revision === revision ? catalog : null),
+      replace: (value) => Effect.sync(() => {
+        if (stored?.profile.revision === value.revision) catalog = value
+      }),
+    },
   })
   return {
     layer: DesktopProvider.layer.pipe(Layer.provide(dependencies)),
@@ -61,6 +69,81 @@ function fixture(
     },
   }
 }
+
+test("startup catch-up is daily, backs off after failures, and detects changes without modifying the profile", async () => {
+  const replies = [
+    Response.json({ data: [{ id: "vendor/old" }] }),
+    new Response(null, { status: 429 }),
+    Response.json({ data: Array.from({ length: 2001 }, (_, index) => ({ id: `vendor/model-${index}` })) }),
+    Response.json({ data: [{ id: "vendor/new" }] }),
+  ]
+  let requests = 0
+  const local = fixture(async (url, init) => {
+    expect(url).toBe(custom.baseUrl + "/models")
+    expect(init.method).toBe("GET")
+    return replies[requests++]!
+  })
+
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const profile = yield* service.save({ ...custom, modelId: "vendor/manually-pinned" })
+    expect(yield* service.snapshot(profile.revision)).toBeNull()
+    yield* service.refreshCatalogIfDue
+    const initial = yield* service.snapshot(profile.revision)
+    expect(initial).toMatchObject({ models: [{ id: "vendor/old" }], addedIds: [], lastFailure: null })
+    yield* TestClock.adjust("23 hours")
+    yield* service.refreshCatalogIfDue
+    expect(requests).toBe(1)
+    yield* TestClock.adjust("1 hour")
+    yield* service.refreshCatalogIfDue
+    expect(yield* service.snapshot(profile.revision)).toMatchObject({
+      models: [{ id: "vendor/old" }], refreshedAt: initial!.refreshedAt, lastFailure: "rate-limited",
+    })
+    yield* service.refreshCatalogIfDue
+    expect(requests).toBe(2)
+    yield* TestClock.adjust("5 minutes")
+    yield* service.refreshCatalogIfDue
+    expect(yield* service.snapshot(profile.revision)).toMatchObject({
+      models: [{ id: "vendor/old" }], lastFailure: "catalog-unavailable",
+    })
+    yield* TestClock.adjust("9 minutes")
+    yield* service.refreshCatalogIfDue
+    expect(requests).toBe(3)
+    yield* TestClock.adjust("1 minute")
+    yield* service.refreshCatalogIfDue
+    expect(yield* service.snapshot(profile.revision)).toMatchObject({
+      models: [{ id: "vendor/new" }], addedIds: ["vendor/new"], unavailableIds: ["vendor/old"], lastFailure: null,
+    })
+    expect(yield* service.read()).toEqual(profile)
+  }).pipe(Effect.provide(local.layer), Effect.provide(TestClock.layer()), Effect.runPromise)
+})
+
+test("a profile replacement discards stale refreshes, and explicit load seeds the new revision", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  let requests = 0
+  const local = fixture(async () => {
+    if (++requests > 1) return Response.json({ data: [{ id: "vendor/current" }] })
+    started.resolve()
+    return pending.promise
+  })
+
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const previous = yield* service.save(custom)
+    const refresh = yield* Effect.forkChild(service.refreshCatalogIfDue)
+    yield* Effect.promise(() => started.promise)
+    const current = yield* service.save({ ...custom, key: "rotated", expectedRevision: previous.revision })
+    pending.resolve(Response.json({ data: [{ id: "vendor/stale" }] }))
+    yield* Fiber.join(refresh)
+    expect(yield* Effect.flip(service.snapshot(previous.revision))).toBe("stale-profile")
+    expect(yield* service.snapshot(current.revision)).toBeNull()
+    yield* service.catalog(current.revision)
+    expect(yield* service.snapshot(current.revision)).toMatchObject({ models: [{ id: "vendor/current" }] })
+    yield* service.refreshCatalogIfDue
+    expect(requests).toBe(2)
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
 
 test("retains a saved key only for its canonical provider endpoint, and returns metadata alone", async () => {
   const local = fixture()
