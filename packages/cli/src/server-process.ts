@@ -3,6 +3,7 @@ export * as ServerProcess from "./server-process"
 import { NodeServices } from "@effect/platform-node"
 import { Service } from "@opencode/client/effect/service"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { createEfpDesktopModel, desktopProviderConfig } from "./services/efp-desktop-model"
 import { Global } from "@opencode/util/global"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
@@ -11,6 +12,7 @@ import { Effect, Option, Redacted, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
+import { readEfpBrokerBootstrap } from "./services/efp-broker-bootstrap"
 import { Env } from "./env"
 import { PortOwner } from "./services/port-owner"
 import { ServiceConfig } from "./services/service-config"
@@ -27,6 +29,7 @@ export type Options = {
   readonly hostname?: string
   readonly port?: number
   readonly cors?: readonly string[]
+  readonly efpDesktopBroker?: boolean
 }
 
 // The process effect lives until server shutdown; tracing it would parent every request to one process-lifetime trace.
@@ -46,6 +49,12 @@ export const run = Effect.fnUntraced(function* (options: Options) {
 })
 
 const processEffect = Effect.fnUntraced(function* (options: Options) {
+  const desktopModel = yield* Effect.gen(function* () {
+    if (!options.efpDesktopBroker) return undefined
+    if (options.mode !== "stdio" || OPENCODE_CHANNEL !== "efp" || options.hostname !== "127.0.0.1")
+      return yield* Effect.fail(new Error("EFP Desktop broker requires the EFP stdio loopback server"))
+    return createEfpDesktopModel(yield* readEfpBrokerBootstrap(process.stdin))
+  })
   const inherited = process.env.OPENCODE_PTY_HANDOFF
   delete process.env.OPENCODE_PTY_HANDOFF
   const handoff =
@@ -107,6 +116,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           },
           hostname,
           port,
+          efpDesktopModel: desktopModel,
+          // Desktop can replay its session journal after reconnecting to the local sidecar.
+          events: OPENCODE_CHANNEL === "efp" && hostname === "127.0.0.1" ? { persist: true } : undefined,
           cors: options.cors ?? config.cors,
           password,
           pty: { handoff },
@@ -130,7 +142,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
             ),
             file: process.env.OPENCODE_CONFIG,
-            content: process.env.OPENCODE_CONFIG_CONTENT,
+            content: desktopModel ? desktopProviderConfig(desktopModel) : process.env.OPENCODE_CONFIG_CONTENT,
           },
           instructions: {
             claude: !(

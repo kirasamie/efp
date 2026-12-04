@@ -36,3 +36,29 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused http://127.0.0.1:4318/health | jq -e --arg sha "$EFP_REVISION" '.status == "ok" and .revision == $sha'
+  desktop:
+    if: ${{ github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      BUN_NO_ENV_FILE: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install pinned Bun
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$env:RUNNER_TEMP/efp-tools/node_modules/.bin"
+      - run: bun install --frozen-lockfile
+      - name: Check native session recovery
+        working-directory: packages/core
+        run: bun test ./test/session-execution.test.ts ./test/session-prompt.test.ts ./test/session-projector.test.ts
+      - run: npm run build:efp:desktop
+      - name: Verify the packaged sidecar
+        run: npm run test:efp:desktop-edit -- --packaged

@@ -713,6 +713,62 @@ describe("LocationServiceMap", () => {
     ),
   )
 
+  it.live("does not let a plugin replace a pinned EFP Desktop model", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const providerID = Provider.ID.make("efp-desktop")
+          const selected = Model.ID.make("fixture/selected")
+          const other = Model.ID.make("fixture/other")
+          const result = yield* Effect.gen(function* () {
+            const providers = yield* Provider.Service
+            yield* providers.transform((editor) => {
+              editor.update(providerID, (provider) => {
+                provider.package = "@opencode/ai/providers/openai-compatible"
+                provider.activation = "enabled"
+              })
+              editor.models.update(providerID, selected, () => {})
+              editor.models.update(providerID, other, () => {})
+            })
+            const hooks = yield* PluginHooks.Service
+            const seen: string[] = []
+            yield* hooks.register("session", "experimental.model.resolve", (event) =>
+              Effect.sync(() => {
+                seen.push(event.model.id)
+                event.model = Model.Ref.make({ providerID, id: other })
+              }),
+            )
+            const catalog = yield* Model.Service
+            const models = yield* SessionRunnerModel.Service
+            const session = Session.Info.make({
+              id: Session.ID.make("ses_efp_pinned_model"),
+              projectID: Project.ID.global,
+              title: "fixture",
+              model: { id: selected, providerID },
+              cost: Money.USD.zero,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+              location,
+            })
+            const failure = yield* models.resolve(session, catalog.available, {
+              kind: "primary",
+              agent: Agent.ID.make("build"),
+            }).pipe(Effect.flip)
+            return { failure, seen }
+          }).pipe(Effect.scoped, Effect.provide(LocationServiceMap.Service.get(location)))
+
+          expect(result.seen).toEqual([])
+          expect(result.failure).toMatchObject({
+            _tag: "SessionRunnerModel.ModelConfigurationError",
+            providerID,
+            modelID: selected,
+          })
+        }),
+      ),
+    ),
+  )
+
   it.live("lets plugins serve a request with another model from the same provider", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -30,6 +32,21 @@ describe("SessionInbox.plan", () => {
   test("promotes every steered prompt together, at every reach", () => {
     const steers = [prompt("a", "steer"), synthetic("b", "steer")] as const
     for (const reach of reaches) expect(SessionInbox.plan(steers, reach)).toEqual({ _tag: "Promote", items: steers })
+  })
+
+  test("steers with different EFP routes are delivered at separate boundaries", () => {
+    const ref = Model.Ref.make({ providerID: Provider.ID.make("efp-desktop"), id: Model.ID.make("vendor/model") })
+    const standard = {
+      ...prompt("a", "steer"),
+      efpModelPin: { ref, revision: "fixed", autoEffort: "standard" as const },
+    }
+    const high = { ...prompt("b", "steer"), efpModelPin: { ref, revision: "fixed", autoEffort: "high" as const } }
+    const followup = synthetic("followup", "steer")
+    expect(SessionInbox.plan([standard, followup, high], "steer")).toEqual({
+      _tag: "Promote",
+      items: [standard, followup],
+    })
+    expect(SessionInbox.plan([followup, high], "steer")).toEqual({ _tag: "Promote", items: [followup] })
   })
 
   test("a steered compaction goes ahead of earlier steered prompts", () => {

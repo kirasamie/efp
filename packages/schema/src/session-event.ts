@@ -210,10 +210,17 @@ const InboxRef = {
   inboxID: SessionMessage.ID,
 }
 
+/** Pins an EFP prompt delivery to the canonical local Git worktree and commit. */
+export const EfpWorktree = Schema.Struct({
+  repoId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  revision: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)),
+})
+export type EfpWorktree = typeof EfpWorktree.Type
+
 export const InboxDelivered = Event.durable({
   type: "session.inbox.delivered",
   ...options,
-  schema: InboxRef,
+  schema: { ...InboxRef, efpWorktree: EfpWorktree.pipe(optional) },
 })
 export type InboxDelivered = typeof InboxDelivered.Type
 
@@ -329,6 +336,19 @@ export namespace Shell {
   })
   export type Ended = typeof Ended.Type
 }
+
+/** Durable metadata for an EFP agent-owned shell process. */
+export const EfpProcess = Event.durable({
+  type: "session.efp.process",
+  ...options,
+  schema: {
+    ...Base,
+    operationId: ShellSchema.ID,
+    category: Schema.Literals(["test", "command"]),
+    status: Schema.Literals(["started", "succeeded", "failed"]),
+    exitCode: Schema.Int.pipe(optional),
+  },
+})
 
 export namespace Step {
   export const Started = Event.durable({
@@ -722,6 +742,7 @@ export const DurableDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "durable"),
   UsageRecorded,
   MessageContentUpdated,
+  EfpProcess,
 )
 export const EphemeralDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "ephemeral"),

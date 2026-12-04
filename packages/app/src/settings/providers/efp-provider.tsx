@@ -1,4 +1,16 @@
-import { ProviderFailure, type ProviderModel, type ProviderProfile } from "@opencode/schema/efp-desktop-provider"
+import {
+  ProviderFailure,
+  ProviderKind,
+  ProviderPresets,
+  type ProviderModel,
+  type ProviderProfile,
+} from "@opencode/schema/efp-desktop-provider"
+import {
+  EfpDesktopModelId,
+  efpDesktopAutoEffort,
+  efpDesktopEfforts,
+  type EfpDesktopAutoModels,
+} from "@opencode/schema/efp-desktop-runtime"
 import { Option, Schema } from "effect"
 import { Button } from "@opencode/ui/button"
 import { Loader } from "@opencode/ui/loader"
@@ -6,8 +18,6 @@ import { TextField } from "@opencode/ui/text-field"
 import { createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { Platform } from "@/runtime/platform/platform"
-
-const polzaUrl = "https://polza.ai/api/v1"
 
 const errorKeys = {
   "invalid-input": "settings.efpProvider.error.invalid",
@@ -25,6 +35,8 @@ const errorKeys = {
 
 type Status = "saved" | "catalogLoaded" | "catalogEmpty" | "probeDone"
 
+const isModelId = Schema.is(EfpDesktopModelId)
+const decodeKind = Schema.decodeUnknownOption(ProviderKind)
 const decodeFailure = Schema.decodeUnknownOption(ProviderFailure)
 const decodeFailureEnvelope = Schema.decodeUnknownOption(Schema.Struct({ code: ProviderFailure }))
 
@@ -34,16 +46,61 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
   const heading = createUniqueId()
   const catalogList = createUniqueId()
   const [profile, setProfile] = createSignal<ProviderProfile | null>(null)
-  const [kind, setKind] = createSignal<ProviderProfile["kind"]>("polza")
-  const [name, setName] = createSignal("Polza AI")
-  const [baseUrl, setBaseUrl] = createSignal(polzaUrl)
+  const [kind, setKind] = createSignal<ProviderProfile["kind"]>("custom")
+  const [name, setName] = createSignal("")
+  const [baseUrl, setBaseUrl] = createSignal("")
   const [key, setKey] = createSignal("")
   const [model, setModel] = createSignal("")
+  const [approvedModels, setApprovedModels] = createSignal("")
+  const [autoModels, setAutoModels] = createSignal<EfpDesktopAutoModels>({})
+  const [autoWorkerModels, setAutoWorkerModels] = createSignal<EfpDesktopAutoModels>({})
+  const autoFields = [
+    {
+      label: "settings.efpProvider.autoModel",
+      empty: "settings.efpProvider.autoUnavailable",
+      action: "efp-provider-auto",
+      worker: false,
+      assignments: autoModels,
+      setAssignments: setAutoModels,
+    },
+    {
+      label: "settings.efpProvider.autoWorkerModel",
+      empty: "settings.efpProvider.autoWorkerNone",
+      action: "efp-provider-auto-worker",
+      worker: true,
+      assignments: autoWorkerModels,
+      setAssignments: setAutoWorkerModels,
+    },
+  ] as const
   const [models, setModels] = createSignal<readonly ProviderModel[]>([])
   const [busy, setBusy] = createSignal(false)
   const [status, setStatus] = createSignal<Status>()
   const [failure, setFailure] = createSignal<(typeof errorKeys)[ProviderFailure]>()
   const lifetime = new AbortController()
+
+  const modelIds = () =>
+    approvedModels()
+      .split(/\r?\n/)
+      .map((id) => id.trim())
+      .filter(Boolean)
+  const eligible = () =>
+    Array.from(new Set([model().trim(), ...modelIds()].filter((id) => isModelId(id) && !efpDesktopAutoEffort(id))))
+
+  /** Keeps assignments within the model IDs approved by the current form. */
+  function approvedAssignments(
+    assignments: EfpDesktopAutoModels,
+    decision?: EfpDesktopAutoModels,
+  ): EfpDesktopAutoModels {
+    const approved = eligible()
+    return Object.fromEntries(
+      efpDesktopEfforts.flatMap((effort) => {
+        const id = assignments[effort]
+        return id !== undefined && approved.includes(id) && (!decision || decision[effort] !== undefined)
+          ? [[effort, id]]
+          : []
+      }),
+    )
+  }
 
   const savedEndpoint = () => profile()?.kind === kind() && profile()?.baseUrl === baseUrl().trim()
   const canRetainKey = () => savedEndpoint() && profile()?.hasKey === true
@@ -72,8 +129,11 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
     setProfile(value)
     setKind(value.kind)
     setName(value.name)
-    setBaseUrl(value.baseUrl)
+    setBaseUrl(ProviderPresets[value.kind].baseUrl ?? value.baseUrl)
     setModel(value.modelId ?? "")
+    setApprovedModels((value.modelIds ?? []).join("\n"))
+    setAutoModels(value.autoModels ?? {})
+    setAutoWorkerModels(value.autoWorkerModels ?? {})
   }
 
   onMount(
@@ -98,6 +158,7 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
           const submittedKey = key().trim()
           setKey("")
           const endpointChanged = !savedEndpoint()
+          const decision = approvedAssignments(autoModels())
           void perform(async () => {
             const saved = await props.api.save({
               kind: kind(),
@@ -105,6 +166,9 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
               name: name().trim(),
               baseUrl: baseUrl().trim(),
               modelId: model().trim() || null,
+              modelIds: modelIds(),
+              autoModels: decision,
+              autoWorkerModels: approvedAssignments(autoWorkerModels(), decision),
               key: submittedKey || null,
             })
             if (lifetime.signal.aborted) return
@@ -125,19 +189,28 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
                 data-action="efp-provider-preset"
                 value={kind()}
                 onChange={(event) => {
-                  const value = event.currentTarget.value === "polza" ? "polza" : "custom"
-                  if (value === kind() || busy()) return
+                  const value = Option.getOrUndefined(decodeKind(event.currentTarget.value))
+                  if (!value || value === kind() || busy()) return
                   setKind(value)
-                  setName(value === "polza" ? "Polza AI" : "")
-                  setBaseUrl(value === "polza" ? polzaUrl : "")
+                  const preset = ProviderPresets[value]
+                  setName(preset.name ?? "")
+                  setBaseUrl(preset.baseUrl ?? "")
                   setModel("")
+                  setApprovedModels("")
+                  setAutoModels({})
+                  setAutoWorkerModels({})
                   setModels([])
                   setStatus(undefined)
                   setKey("")
                 }}
               >
-                <option value="polza">Polza AI</option>
-                <option value="custom">{language.t("settings.efpProvider.custom")}</option>
+                <For each={ProviderKind.literals}>
+                  {(id) => (
+                    <option value={id} selected={id === kind()}>
+                      {ProviderPresets[id].name ?? language.t("settings.efpProvider.custom")}
+                    </option>
+                  )}
+                </For>
               </select>
             </label>
           </div>
@@ -153,9 +226,13 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             label={language.t("settings.efpProvider.address")}
             type="url"
             value={baseUrl()}
-            readOnly={kind() === "polza"}
+            readOnly={ProviderPresets[kind()].baseUrl !== null}
             onChange={(value) => {
               setBaseUrl(value)
+              setModel("")
+              setApprovedModels("")
+              setAutoModels({})
+              setAutoWorkerModels({})
               setModels([])
               setStatus(undefined)
               setKey("")
@@ -184,6 +261,56 @@ export function EfpProviderSettings(props: { api: NonNullable<Platform["efpProvi
             list={models().length ? catalogList : undefined}
             autocomplete="off"
           />
+          <TextField
+            data-action="efp-provider-approved-models"
+            label={language.t("settings.efpProvider.approvedModels")}
+            description={language.t("settings.efpProvider.approvedModelsHint")}
+            multiline
+            value={approvedModels()}
+            onChange={setApprovedModels}
+            maxLength={3_855}
+            autocomplete="off"
+            spellcheck={false}
+          />
+          <For each={autoFields}>
+            {(field) => (
+              <div class="grid gap-2 sm:grid-cols-3">
+                <For each={efpDesktopEfforts}>
+                  {(effort) => {
+                    const disabled = () => field.worker && !eligible().includes(autoModels()[effort] ?? "")
+                    const selected = () => (disabled() ? undefined : field.assignments()[effort])
+                    return (
+                      <label class="flex min-w-0 flex-col gap-1 text-12-medium text-v2-text-text-base">
+                        {language.t(field.label)} · {effort}
+                        <select
+                          class="min-h-8 truncate rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
+                          data-action={`${field.action}-${effort}`}
+                          disabled={disabled()}
+                          onChange={(event) => {
+                            const id = event.currentTarget.value
+                            field.setAssignments((current) => ({ ...current, [effort]: id || undefined }))
+                            if (!field.worker && !id)
+                              setAutoWorkerModels((current) => ({ ...current, [effort]: undefined }))
+                          }}
+                        >
+                          <option value="" selected={!eligible().includes(selected() ?? "")}>
+                            {language.t(field.empty)}
+                          </option>
+                          <For each={eligible()}>
+                            {(id) => (
+                              <option value={id} selected={id === selected()}>
+                                {id}
+                              </option>
+                            )}
+                          </For>
+                        </select>
+                      </label>
+                    )
+                  }}
+                </For>
+              </div>
+            )}
+          </For>
           <datalist id={catalogList}>
             <For each={models()}>{(item) => <option value={item.id} />}</For>
           </datalist>

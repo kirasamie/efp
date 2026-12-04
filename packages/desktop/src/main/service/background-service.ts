@@ -1,8 +1,9 @@
 import { app } from "electron"
 import type { Endpoint } from "@opencode/client/service"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Context, Effect, Exit, FileSystem, Layer, Option, Path, Schema, Scope } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
 import { CHANNEL, IS_EFP_DESKTOP } from "../constants"
+import { DesktopProvider } from "../efp-provider/service"
 import { emitIpcEvent } from "../ipc-events"
 import { ApplicationLifecycle } from "../lifecycle"
 import { endsApp } from "../lifecycle/machine"
@@ -14,6 +15,7 @@ import { keptStages, serviceVersion, shouldRetryEnsure } from "./cli-version"
 import { DesktopCli } from "./desktop-cli"
 import { getKeepServiceRunning } from "./keep-running"
 import { SidecarCredentials } from "./sidecar-credentials"
+import { startEfpManagedSidecar } from "./efp-managed-sidecar"
 import { takeSidecarProbe } from "./sidecar-probe"
 
 export * as BackgroundService from "./background-service"
@@ -33,10 +35,52 @@ export const layer = Layer.effect(
     const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | DesktopCli.Service>()
     const lifecycle = yield* ApplicationLifecycle.Service
     const shutdown = yield* Shutdown.Service
+    const provider = yield* DesktopProvider.Service
+    const owner = yield* Scope.Scope
+    let lease: Scope.Closeable | undefined
+    const destructiveReconnect = IS_EFP_DESKTOP && process.platform === "win32"
+
+    /** Retires the EFP app-owned process before another contender can open the same profile. */
+    const closeLease = Effect.suspend(() => {
+      const current = lease
+      lease = undefined
+      return current ? Scope.close(current, Exit.void) : Effect.void
+    })
+    const connect = (mode: BackgroundServiceMachine.ConnectMode) =>
+      Effect.gen(function* () {
+        if (destructiveReconnect && mode === "reconnect") SidecarCredentials.clear()
+        yield* closeLease
+        if (!destructiveReconnect) return yield* ensure(mode)
+
+        const profile = yield* provider.read().pipe(Effect.orElseSucceed(() => null))
+        if (!profile) return yield* ensure(mode)
+        const modelIds = profile.modelIds ?? []
+        const modelId = profile.modelId ?? modelIds[0]
+        if (!modelId) return yield* ensure(mode)
+
+        // The previous EFP implementation retained a registered service. Stop it before the
+        // new app-owned process opens the same SQLite profile.
+        const setup = yield* prepare(mode)
+        yield* Effect.tryPromise(() => setup.client.Service.stop({ file: setup.file, pty: "clear" }))
+        const current = yield* Scope.fork(owner)
+        lease = current
+        return yield* startEfpManagedSidecar(setup.cli.command, {
+          revision: profile.revision,
+          modelId,
+          modelIds: profile.modelId === null ? modelIds.slice(1) : modelIds,
+          autoModels: profile.autoModels,
+          autoWorkerModels: profile.autoWorkerModels,
+        }).pipe(
+          Scope.provide(current),
+          Effect.onExit((exit) => (Exit.isFailure(exit) ? closeLease : Effect.void)),
+          Effect.provideService(DesktopProvider.Service, provider),
+        )
+      }).pipe(Effect.provide(context))
 
     const machine = yield* BackgroundServiceMachine.make({
       probe: probe().pipe(Effect.provide(context)),
-      ensure: (mode) => ensure(mode).pipe(Effect.provide(context)),
+      ensure: connect,
+      reconnectPolicy: destructiveReconnect ? "discard-previous" : "retain-previous",
       publish: (data) => {
         SidecarCredentials.set(data)
         // Every window moves its requests and event stream to the new origin, not only the one that reconnected.
@@ -49,8 +93,8 @@ export const layer = Layer.effect(
     // way: the next app adopts it, or replaces it when its version differs.
     const remove = yield* shutdown.add({
       stop: Effect.suspend(() =>
-        endsApp(lifecycle.state()) && !getKeepServiceRunning()
-          ? machine.dispose.pipe(Effect.andThen(stop()), Effect.provide(context))
+        endsApp(lifecycle.state()) && (lease !== undefined || !getKeepServiceRunning())
+          ? machine.dispose.pipe(Effect.andThen(closeLease), Effect.andThen(stop()), Effect.provide(context))
           : Effect.void,
       ),
       resume: Effect.void,

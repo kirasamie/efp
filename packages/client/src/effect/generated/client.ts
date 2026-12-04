@@ -109,6 +109,8 @@ import type {
   ExperimentalSessionInstructionsEntryRemoveOutput,
   ExperimentalSessionLogInput,
   ExperimentalSessionLogOutput,
+  ExperimentalSessionEfpTraceInput,
+  ExperimentalSessionEfpTraceOutput,
   MessageListInput,
   MessageListOutput,
   ModelListInput,
@@ -589,6 +591,8 @@ const EndpointSessionPrompt = (raw: RawClient["server.session"]) => (input: Sess
         files: input["files"],
         agents: input["agents"],
         skills: input["skills"],
+        efpModel: input["efpModel"],
+        preserveQueuedRouteFrom: input["preserveQueuedRouteFrom"],
         metadata: input["metadata"],
         delivery: input["delivery"],
         resume: input["resume"],
@@ -932,6 +936,15 @@ const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (in
     ),
   )
 
+const EndpointExperimentalSessionEfpTrace =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionEfpTraceInput) =>
+    preserveEffect<ExperimentalSessionEfpTraceOutput>()(
+      raw["session.efpTrace"]({
+        params: { sessionID: input["sessionID"] },
+        query: { after: input["after"], limit: input["limit"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
@@ -946,6 +959,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
     },
   },
   log: EndpointExperimentalSessionLog(raw),
+  efpTrace: EndpointExperimentalSessionEfpTrace(raw),
 })
 
 const EndpointMessageList = (raw: RawClient["server.message"]) => (input: MessageListInput) =>

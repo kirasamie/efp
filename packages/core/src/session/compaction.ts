@@ -1,5 +1,6 @@
 export * as SessionCompaction from "./compaction.js"
 
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import {
   ai,
   AIError,
@@ -286,7 +287,10 @@ export const layer = Layer.effect(
       buffer: Settings["buffer"],
       native: boolean,
     ) {
-      const agent = native ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      // An EFP summary must retain the session model even when a workspace sets a different compactor.
+      const agent = native || context.model.ref.providerID === efpDesktopProviderId
+        ? undefined
+        : yield* agents.get(Agent.ID.make("compaction"))
       const model =
         (agent?.model &&
           (yield* models

@@ -1,14 +1,17 @@
 export * as Session from "./session.js"
 
-import { DateTime, Effect, Fiber, Scope } from "effect"
+import { DateTime, Effect, Fiber, Option, Scope } from "effect"
 import type { Agent } from "@opencode/schema/agent"
-import type { Model } from "@opencode/schema/model"
+import { Model } from "@opencode/schema/model"
+import type { EfpModelPin } from "@opencode/schema/session-message"
+import { efpDesktopAutoEffort, efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
+import { ModelResolver } from "../model-resolver.js"
 import { ShellResult } from "../shell/result.js"
 import type { Skill } from "../skill.js"
 import {
@@ -34,6 +37,10 @@ import { SessionSynthetic } from "./synthetic.js"
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
   resume?: boolean
+  efpModel?: Model.Ref
+  /** Internal delegation inherits the exact approved worker route and the parent's connection revision. */
+  efpDelegation?: EfpModelPin
+  preserveQueuedRouteFrom?: SessionMessage.ID
 }
 
 /**
@@ -49,6 +56,7 @@ export const make = Effect.fn("Session.make")(function* () {
   const admission = yield* SessionInbox.Service
   const fs = yield* FSUtil.Service
   const scope = yield* Scope.Scope
+  const desktop = Option.getOrUndefined(yield* Effect.serviceOption(ModelResolver.DesktopConfig))?.model
 
   const get = Effect.fn("Session.get")(function* (sessionID: SessionSchema.ID) {
     const session = yield* store.get(sessionID)
@@ -104,7 +112,8 @@ export const make = Effect.fn("Session.make")(function* () {
     const session = yield* get(sessionID)
     // Without a stored agent the Session runs as its Location's default, which its last step records.
     const current =
-      session.agent ?? (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+      session.agent ??
+      (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
     if (current === input.agent) return
     yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
   })
@@ -175,12 +184,51 @@ export const make = Effect.fn("Session.make")(function* () {
             // services, so projections see its config whoever called prompt.
             return yield* Effect.gen(function* () {
               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
+              if (input.preserveQueuedRouteFrom) {
+                if (session.revert)
+                  return yield* new SessionInbox.LifecycleConflict({ id: input.preserveQueuedRouteFrom })
+                return yield* admission.admitPromptFromQueue({
+                  id: messageID,
+                  sessionID: session.id,
+                  sourceID: input.preserveQueuedRouteFrom,
+                  item,
+                })
+              }
               // Commit a staged revert only after preparation succeeds, before admitting new work.
               if (session.revert) yield* SessionRevert.commit(bus, session)
+
+              // Explicit Desktop choices start a new route; older mid-turn steers inherit the active one.
+              const requested = desktop ? input.efpModel : undefined
+              const startsTurn =
+                input.efpDelegation !== undefined ||
+                requested !== undefined ||
+                item.delivery === "queue" ||
+                !(yield* execution.isActive(sessionID))
+              const ref = requested ?? session.model
+              const effort = ref?.providerID === efpDesktopProviderId ? efpDesktopAutoEffort(ref.id) : undefined
+              const assigned = effort === undefined ? undefined : desktop?.autoModels?.[effort]
+              const workerModelId = effort === undefined ? undefined : desktop?.autoWorkerModels?.[effort]
+              const efpModelPin =
+                input.efpDelegation ??
+                (!startsTurn
+                  ? undefined
+                  : ref?.providerID === efpDesktopProviderId
+                    ? {
+                        ref:
+                          assigned === undefined
+                            ? ref
+                            : Model.Ref.make({ providerID: ref.providerID, id: Model.ID.make(assigned) }),
+                        revision: desktop?.revision ?? null,
+                        ...(effort === undefined ? {} : { autoEffort: effort }),
+                        ...(workerModelId === undefined ? {} : { workerModelId }),
+                      }
+                    : requested
+                      ? { ref: requested, revision: null }
+                      : null)
               return yield* admission.admit({
                 id: messageID,
                 sessionID: session.id,
-                item,
+                item: { ...item, payload: { ...item.payload, efpModelPin } },
               })
             }).pipe(
               instances.provide(session),
@@ -188,7 +236,10 @@ export const make = Effect.fn("Session.make")(function* () {
               Effect.provideService(FSUtil.Service, fs),
             )
           }).pipe(
-            Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
+            Effect.catchTag(
+              "SessionInbox.LifecycleConflict",
+              (error) => new PromptConflictError({ sessionID, messageID: error.id }),
+            ),
           )
           if (input.resume !== false) yield* execution.wake(sessionID)
           // Checkpoint an accepted handoff before observing cancellation. Prompt preparation above stays interruptible.

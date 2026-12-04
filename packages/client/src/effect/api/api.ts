@@ -217,6 +217,8 @@ export type SessionPromptInput = {
   readonly files?: ReadonlyArray<PromptInput.FileAttachment> | undefined
   readonly agents?: ReadonlyArray<AgentAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
+  readonly efpModel?: Model.Ref | undefined
+  readonly preserveQueuedRouteFrom?: SessionMessage.ID | undefined
   readonly metadata?: { readonly [x: string]: unknown } | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
   readonly resume?: boolean | undefined
@@ -794,7 +796,11 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly inboxID: SessionMessage.ID }
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly inboxID: SessionMessage.ID
+            readonly efpWorktree?: { readonly repoId: string; readonly revision: string } | undefined
+          }
         }
       | {
           readonly id: Event.ID
@@ -1436,11 +1442,101 @@ export type ExperimentalSessionLogOutput =
             readonly content: ReadonlyArray<SessionMessage.AssistantContentEncoded>
           }
         }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.efp.process"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly operationId: Shell.ID
+            readonly category: "test" | "command"
+            readonly status: "started" | "succeeded" | "failed"
+            readonly exitCode?: number | undefined
+          }
+        }
     )
   | EventLog.Synced
 export type ExperimentalSessionLogOperation<E = never> = (
   input: ExperimentalSessionLogInput,
 ) => Stream.Stream<ExperimentalSessionLogOutput, E>
+
+export type ExperimentalSessionEfpTraceInput = {
+  readonly sessionID: Session.ID
+  readonly after?: number | undefined
+  readonly limit?: number | undefined
+}
+export type ExperimentalSessionEfpTraceOutput = {
+  readonly events: ReadonlyArray<
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "input"
+        readonly messageId: string
+        readonly worktree?: { readonly repoId: string; readonly revision: string }
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "step.started"
+        readonly messageId: string
+        readonly agentId: string
+        readonly providerId: string
+        readonly modelId: string
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "step.succeeded" | "step.failed"
+        readonly messageId: string
+        readonly usage?: { readonly inputTokens: number; readonly outputTokens: number }
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "tool.started"
+        readonly messageId: string
+        readonly operationId: string
+        readonly toolName: string
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "tool.succeeded" | "tool.failed"
+        readonly messageId: string
+        readonly operationId: string
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "process.started"
+        readonly operationId: string
+        readonly category: "test" | "command"
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "process.succeeded" | "process.failed"
+        readonly operationId: string
+        readonly category: "test" | "command"
+        readonly exitCode?: number
+      }
+    | {
+        readonly sequence: number
+        readonly occurredAt: number
+        readonly kind: "execution.succeeded" | "execution.failed" | "execution.interrupted" | "scope.changed"
+      }
+  >
+  readonly through: number | null
+  readonly more: boolean
+}
+export type ExperimentalSessionEfpTraceOperation<E = never> = (
+  input: ExperimentalSessionEfpTraceInput,
+) => Effect.Effect<ExperimentalSessionEfpTraceOutput, E>
 
 export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
@@ -1456,6 +1552,7 @@ export interface ExperimentalSessionApi<E = never> {
     }
   }
   readonly log: ExperimentalSessionLogOperation<E>
+  readonly efpTrace: ExperimentalSessionEfpTraceOperation<E>
 }
 
 export type MessageListInput = {

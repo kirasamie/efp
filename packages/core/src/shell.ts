@@ -26,6 +26,9 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
+import { App } from "./app.js"
+import { processCategory } from "./session/efp-trace.js"
+import { SessionEvent } from "./session/event.js"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
 import { EnvironmentHost } from "./environment/host.js"
@@ -105,6 +108,7 @@ type CommandProcess = {
 type Run = {
   info: Info
   process: CommandProcess
+  traceProcess: boolean
   toolCall?: ToolCall
   timeoutDeadline?: number
   stopReason?: StopReason
@@ -261,11 +265,14 @@ export class Daemon extends Context.Service<Daemon, DaemonInterface>()("@opencod
 
 // Unified process lifecycle (timeout, stop escalation, exit, retention eviction, removal) shared by
 // persistent daemon runs and Location-scoped spawned runs.
+const isSessionId = Schema.is(SessionSchema.ID)
+
 const makeRunPool = <E, Extra = {}>(options: {
   readonly location: Location.Interface
   readonly bus: Bus.Interface
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<Fiber.Fiber<void>>
   readonly persistent: boolean
+  readonly traceProcess: (input?: Extra) => boolean
   readonly lost: string
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
@@ -279,6 +286,28 @@ const makeRunPool = <E, Extra = {}>(options: {
         }),
       }
     : undefined
+
+  /** Records only the process lifecycle of an EFP agent tool call. */
+  const trace = (run: Run, status: "started" | "succeeded" | "failed", exit?: number) => {
+    const sessionID = run.toolCall?.sessionID
+    if (!run.traceProcess || !isSessionId(sessionID)) return Effect.void
+    return options.bus
+      .publish(
+        SessionEvent.EfpProcess,
+        {
+          sessionID,
+          operationId: run.info.id,
+          category: processCategory(run.info.command),
+          status,
+          ...(exit !== undefined && Number.isSafeInteger(exit) ? { exitCode: exit } : {}),
+        },
+        publishOptions,
+      )
+      .pipe(
+        Effect.asVoid,
+        Effect.catchCause(() => Effect.void),
+      )
+  }
 
   const persisted = (run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason">): Stored => ({
     id: run.info.id,
@@ -343,6 +372,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     })
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
+    yield* trace(run, outcome.status === "exited" && outcome.exit === 0 ? "succeeded" : "failed", outcome.exit)
     // Resolve waiters before retention eviction so an evicted command still reports its terminal Info.
     yield* Deferred.succeed(run.done, run.info)
     yield* options.bus.publish(
@@ -455,8 +485,10 @@ const makeRunPool = <E, Extra = {}>(options: {
             draft.time.started = created.startedAt
           }),
           process: created,
+          traceProcess: options.traceProcess(input),
         }
         runs.set(run.info.id, run)
+        yield* trace(run, "started")
         yield* attach(run, input.timeout > 0 ? input.timeout : undefined)
         yield* options.bus.publish(Shell.Event.Created, { info: run.info }, publishOptions)
         return run.info
@@ -497,6 +529,7 @@ const makeRunPool = <E, Extra = {}>(options: {
           time: { started: pipe.startedAt, ...(running ? {} : { completed: pipe.exitedAt ?? pipe.startedAt }) },
         },
         process: item.process,
+        traceProcess: options.traceProcess(),
         toolCall: stored.toolCall,
         timeoutDeadline: stored.timeoutDeadline,
         stopReason: stored.stopReason,
@@ -549,6 +582,7 @@ export const daemonNode = makeGlobalNode({
     Daemon,
     Effect.gen(function* () {
       const pty = yield* PersistentPty.Service
+      const app = yield* App.Service
       const bus = yield* Bus.Service
       const scope = yield* Effect.scope
       const context = yield* Effect.context()
@@ -602,6 +636,7 @@ export const daemonNode = makeGlobalNode({
           bus,
           fork,
           persistent: true,
+          traceProcess: () => app.channel === "efp",
           lost: "Command was killed: the process daemon stopped",
           start: (input) =>
             pty
@@ -646,7 +681,7 @@ export const daemonNode = makeGlobalNode({
       })
     }),
   ),
-  deps: [Bus.node, Global.node, PersistentPty.node],
+  deps: [App.node, Bus.node, Global.node, PersistentPty.node],
 })
 
 const layer = () =>
@@ -654,6 +689,7 @@ const layer = () =>
     Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
+      const app = yield* App.Service
       const location = yield* Location.Service
       const global = yield* Global.Service
       const fs = yield* FSUtil.Service
@@ -689,6 +725,7 @@ const layer = () =>
         bus,
         fork: (effect) => Effect.sync(() => runFork(effect)),
         persistent: false,
+        traceProcess: (input) => app.channel === "efp" && input?.target.local === true,
         lost: "Command was killed",
         start: (input) => spawnProcess(runFork, input, scheduleRemoteSweep),
       })
@@ -1150,6 +1187,7 @@ export const node = makeLocationNode({
   service: Service,
   layer: layer(),
   deps: [
+    App.node,
     Bus.node,
     Location.node,
     Global.node,

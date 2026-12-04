@@ -14,6 +14,7 @@ const custom: ProviderSave = {
 }
 
 const polza: ProviderSave = { ...custom, kind: "polza", baseUrl: "https://polza.ai/api/v1/" }
+const openrouter: ProviderSave = { ...custom, kind: "openrouter", baseUrl: "https://openrouter.ai/api/v1/" }
 
 function fixture(
   fetch: (url: string, init: RequestInit) => Promise<Response> = async () => {
@@ -71,6 +72,10 @@ test("retains a saved key only for its canonical provider endpoint, and returns 
       "key-required",
     )
     expect(yield* Effect.flip(service.save({ ...polza, baseUrl: custom.baseUrl }))).toBe("invalid-input")
+    expect(yield* Effect.flip(service.save({ ...openrouter, baseUrl: polza.baseUrl }))).toBe("invalid-input")
+    expect(yield* Effect.flip(service.save({ ...openrouter, key: null, expectedRevision: updated.revision }))).toBe(
+      "key-required",
+    )
     expect(yield* Effect.flip(service.save({ ...custom, baseUrl: custom.baseUrl + "?" }))).toBe("invalid-input")
     expect(yield* Effect.flip(service.save({ ...custom, name: "x".repeat(121) }))).toBe("invalid-input")
     expect(yield* Effect.flip(service.save({ ...custom, baseUrl: custom.baseUrl + "/" + "x".repeat(2048) }))).toBe(
@@ -78,10 +83,16 @@ test("retains a saved key only for its canonical provider endpoint, and returns 
     )
     expect((yield* service.read())?.kind).toBe("polza")
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
-  expect(local.decryptions()).toBe(0)
+  expect(local.decryptions()).toBe(1)
 })
 
 test.each([
+  {
+    input: openrouter,
+    path: "https://openrouter.ai/api/v1/models",
+    authorization: "Bearer fixture-credential",
+    decryptions: 1,
+  },
   { input: polza, path: "https://polza.ai/api/v1/models?type=chat", authorization: null, decryptions: 0 },
   {
     input: custom,
@@ -221,7 +232,10 @@ test("an older window cannot replace the profile or send requests using a newer 
   expect(local.decryptions()).toBe(0)
 })
 
-test("changing persisted endpoint metadata does not forward the sealed credential", async () => {
+test.each([
+  { input: custom, error: "storage-unavailable" },
+  { input: openrouter, error: "invalid-input" },
+])("a changed saved endpoint for $input.kind never receives the sealed credential", async (row) => {
   let requests = 0
   const local = fixture(async () => {
     requests++
@@ -229,10 +243,10 @@ test("changing persisted endpoint metadata does not forward the sealed credentia
   })
   await Effect.gen(function* () {
     const service = yield* DesktopProvider.Service
-    const saved = yield* service.save(custom)
+    const saved = yield* service.save(row.input)
     local.retarget("https://second.example.test/v1")
-    expect(yield* Effect.flip(service.catalog(saved.revision))).toBe("storage-unavailable")
-    expect(yield* Effect.flip(service.probe(saved.revision, "vendor/chat"))).toBe("storage-unavailable")
+    expect(yield* Effect.flip(service.catalog(saved.revision))).toBe(row.error)
+    expect(yield* Effect.flip(service.probe(saved.revision, "vendor/chat"))).toBe(row.error)
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
   expect(requests).toBe(0)
 })

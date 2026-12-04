@@ -127,6 +127,48 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("cancels a managed Auto worker instead of replaying it without its Decision", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = Session.ID.make("ses_auto_restart_parent")
+      const child = Session.ID.make("ses_auto_restart_worker")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, time_suspended: Date.now() })
+      const inboxID = SessionMessage.ID.create()
+      yield* database.db
+        .insert(SessionInboxTable)
+        .values({
+          id: inboxID,
+          session_id: child,
+          type: "user",
+          payload: {
+            text: "Fixture worker",
+            efpModelPin: {
+              ref: { providerID: Provider.ID.make("efp-desktop"), id: ID.make("fixture/worker") },
+              revision: "fixture-revision",
+              autoEffort: "standard",
+              autoWorker: true,
+            },
+          },
+          delivery: "steer",
+          enqueued_seq: 1,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)),
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* restart.resumeSuspendedSessions
+      expect(drained).toEqual([])
+      expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
+      const sessions = yield* Session.Service
+      expect(yield* sessions.inbox(child)).toEqual([])
+    }),
+  )
+
   it.effect("claims at execution start, releases on completion, and preserves through teardown", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

@@ -98,6 +98,25 @@ export const layer = (options?: Options) =>
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
 
+      /** Prevents a restarted worker from making a new provider call without its waiting Decision. */
+      const abandonAutoWorker = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        const inbox = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))
+        const waiting = inbox.filter((item) => item.type === "user" && item.payload.efpModelPin?.autoWorker)
+        const pin = yield* sessions.efpModelPin(sessionID)
+        if (!pin?.autoWorker && waiting.length === 0) return false
+        yield* Effect.forEach(
+          waiting,
+          (item) => sessions.cancelInbox({ sessionID, inboxID: item.id }).pipe(Effect.ignore),
+          { discard: true },
+        )
+        yield* bus.publish(
+          SessionEvent.Execution.Failed,
+          { sessionID, error: { type: "aborted", message: "Auto worker was interrupted by a server restart." } },
+          { commit: () => store.release(sessionID) },
+        )
+        return true
+      })
+
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
@@ -520,6 +539,10 @@ export const layer = (options?: Options) =>
               if (session && CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined) {
                 suspended.delete(sessionID)
                 yield* store.release(sessionID)
+                return false
+              }
+              if (session?.parentID && (yield* abandonAutoWorker(sessionID))) {
+                suspended.delete(sessionID)
                 return false
               }
               return yield* prepareResume(sessionID)

@@ -19,9 +19,12 @@ import {
   User,
   UserPayload,
 } from "@opencode/schema/session-inbox"
+import type { EfpWorktree } from "@opencode/schema/session-event"
+import type { EfpModelPin } from "@opencode/schema/session-message"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { sameEfpModelPin } from "./efp-model-pin.js"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
@@ -126,6 +129,7 @@ const promotedFromMessage = Effect.fn("SessionInbox.promotedFromMessage")(functi
         files: message.files,
         agents: message.agents,
         skills: message.skills,
+        efpModelPin: message.efpModelPin,
         metadata: message.metadata,
       }),
     })
@@ -200,7 +204,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
         ),
         Effect.catchDefect((defect) =>
           defect instanceof LifecycleConflict
-            ? find(db, request.id).pipe(
+            ? reconcile({ ...request, type: request.item.type, delivery: request.item.delivery }).pipe(
                 Effect.flatMap((stored) => (stored === undefined ? Effect.fail(defect) : Effect.succeed(stored))),
               )
             : Effect.die(defect),
@@ -210,6 +214,35 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
       return yield* new LifecycleConflict({ id: request.id })
     return admitted
   })
+
+  /** Copies the routing pin only from a still-queued user prompt in the same session. */
+  const admitPromptFromQueue = Effect.fn("SessionInbox.admitPromptFromQueue")(
+    (request: {
+      readonly id: SessionMessage.ID
+      readonly sessionID: SessionSchema.ID
+      readonly item: Extract<Item, { readonly type: "user" }>
+      readonly sourceID: SessionMessage.ID
+    }) =>
+      serialized(
+        request.sessionID,
+        Effect.gen(function* () {
+          const existing = yield* reconcile({ ...request, type: "user", delivery: request.item.delivery })
+          if (existing !== undefined) return existing
+          const source = yield* find(db, request.sourceID)
+          if (
+            !source ||
+            source.sessionID !== request.sessionID ||
+            source.type !== "user" ||
+            source.delivery !== "queue"
+          )
+            return yield* new LifecycleConflict({ id: request.sourceID })
+          return yield* admit({
+            ...request,
+            item: { ...request.item, payload: { ...request.item.payload, efpModelPin: source.payload.efpModelPin } },
+          })
+        }),
+      ),
+  )
 
   const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input: {
     readonly id: SessionMessage.ID
@@ -286,8 +319,9 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
    * Steered compaction takes priority over pending prompts, without crossing a move.
    * Only the "input" scope may fall through to one queued input.
    */
-  const promote = Effect.fn("SessionInbox.promote")((sessionID: SessionSchema.ID, scope: Promotable) =>
-    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)),
+  const promote = Effect.fn("SessionInbox.promote")(
+    (sessionID: SessionSchema.ID, scope: Promotable, readWorktree?: Effect.Effect<EfpWorktree | undefined>) =>
+      serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, readWorktree)),
   )
 
   return {
@@ -296,6 +330,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     promote,
     reconcile,
     admit,
+    admitPromptFromQueue,
     admitCompaction,
     cancel,
     steer,
@@ -474,6 +509,7 @@ export type Prompt = {
   readonly id: SessionMessage.ID
   readonly type: "user" | "synthetic"
   readonly delivery: Delivery
+  readonly efpModelPin?: EfpModelPin | null
 }
 
 /** A pending control the runner handles itself; only a move's payload is read. */
@@ -501,8 +537,8 @@ export type Boundary =
 
 /**
  * Plans one boundary over the pending items in admission order. Steers go first: a steered
- * compaction ahead of every steered prompt before the first steered move, otherwise the steered
- * prompts up to the first steered control. With no steers, the queue head goes alone, if the
+ * compaction ahead of every steered prompt before the first steered move, otherwise compatible steered
+ * prompts up to the first steered control or route change. With no steers, the queue head goes alone, if the
  * reach allows its kind.
  */
 export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary {
@@ -513,7 +549,10 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   // compact before promoting even earlier steers so their text stays verbatim after the checkpoint,
   // not inside its summary.
   if (control && (prompts.length === 0 || control.type === "compaction")) return { _tag: "Control", item: control }
-  if (Array.isReadonlyArrayNonEmpty(prompts)) return { _tag: "Promote", items: prompts }
+  if (Array.isReadonlyArrayNonEmpty(prompts)) {
+    const [first, ...rest] = prompts
+    return { _tag: "Promote", items: [first, ...Array.takeWhile(rest, (item) => canJoin(first, item))] }
+  }
   const queued = pending.find((item) => item.delivery === "queue")
   if (!queued) return { _tag: "Empty" }
   if (isPrompt(queued)) return reach === "input" ? { _tag: "Promote", items: [queued] } : { _tag: "Parked" }
@@ -534,6 +573,13 @@ const kind = (type: Item["type"]): "prompt" | "control" => {
 }
 
 const isPrompt = (item: Promotion): item is Prompt => kind(item.type) === "prompt"
+
+/** A steer without its own pin inherits the first prompt’s route. */
+const canJoin = (first: Prompt, next: Prompt): boolean => {
+  if (next.efpModelPin === undefined) return true
+  if (first.efpModelPin == null || next.efpModelPin === null) return first.efpModelPin === next.efpModelPin
+  return sameEfpModelPin(first.efpModelPin, next.efpModelPin)
+}
 
 const isControl = (item: Promotion): item is Control => kind(item.type) === "control"
 
@@ -576,7 +622,9 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   items: ReadonlyArray<Prompt>,
+  readWorktree?: Effect.Effect<EfpWorktree | undefined>,
 ) {
+  const efpWorktree = readWorktree && items.some((item) => item.type === "user") ? yield* readWorktree : undefined
   yield* Effect.forEach(
     items,
     (item) =>
@@ -584,6 +632,7 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
         .publish(SessionEvent.InboxDelivered, {
           sessionID,
           inboxID: item.id,
+          ...(item.type === "user" && efpWorktree ? { efpWorktree } : {}),
         })
         .pipe(
           Effect.catchDefect((defect) =>
@@ -600,17 +649,26 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   return items.length
 })
 
-const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
+const promoteUnlocked = (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  scope: Promotable,
+  readWorktree?: Effect.Effect<EfpWorktree | undefined>,
+) =>
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
     if (next._tag !== "Promote") return 0
-    const promoted = yield* publish(db, bus, sessionID, next.items)
+    const worktree = readWorktree ? yield* Effect.cached(readWorktree) : undefined
+    const promoted = yield* publish(db, bus, sessionID, next.items, worktree)
     if (next.items[0].delivery === "steer") return promoted
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
     // published join it at this boundary.
     const joined = plan(yield* pending(db, sessionID), "steer")
-    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
+    const compatible =
+      joined._tag === "Promote" ? Array.takeWhile(joined.items, (item) => canJoin(next.items[0], item)) : []
+    return promoted + (yield* publish(db, bus, sessionID, compatible, worktree))
   })
 
 /** The service's `promote`, for callers holding the database and bus. */
@@ -643,5 +701,10 @@ const promotion = (
 ): Promotion => {
   if (row.type === "move") return { id: row.id, type: "move", delivery: row.delivery, payload: decodeMove(row.payload) }
   if (row.type === "compaction") return { id: row.id, type: "compaction", delivery: row.delivery }
-  return { id: row.id, type: row.type, delivery: row.delivery }
+  return {
+    id: row.id,
+    type: row.type,
+    delivery: row.delivery,
+    ...("efpModelPin" in row.payload ? { efpModelPin: row.payload.efpModelPin } : {}),
+  }
 }

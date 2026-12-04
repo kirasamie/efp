@@ -1,3 +1,5 @@
+import { ModelResolver } from "./model-resolver.js"
+
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
@@ -10,6 +12,8 @@ import { Model } from "@opencode/schema/model"
 import { Location } from "./location.js"
 import type { FileSystem } from "./filesystem.js"
 import { SessionMessage } from "./session/message.js"
+import { readEfpModelPin } from "./session/efp-model-pin.js"
+import type { EfpModelPin } from "@opencode/schema/session-message"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Bus } from "./bus.js"
 import { Instance } from "./instance/service.js"
@@ -227,6 +231,11 @@ export interface Interface {
     /** A bounded durability step after successful admission and wake, in the same interruption mask. */
     onAccepted?: Effect.Effect<void>,
   ) => ReturnType<Session.Handle["prompt"]>
+  /** Reads the durable active route, or the last completed route when checking a worker continuation. */
+  readonly efpModelPin: (
+    sessionID: SessionSchema.ID,
+    scope?: "active" | "latest",
+  ) => Effect.Effect<EfpModelPin | undefined>
   /** Generates text from current Session context without admitting input or mutating history. Its usage counts toward the Session's totals. */
   readonly generate: (
     input: Omit<SessionGenerate.Input, "session"> & { sessionID: SessionSchema.ID },
@@ -301,6 +310,7 @@ const layer = Layer.effect(
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
     const result = Service.of({
+      efpModelPin: (sessionID, scope) => readEfpModelPin(db, sessionID, scope),
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
         const recorded = yield* store.get(sessionID)
@@ -593,6 +603,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionModelTransport.node,
     llmClient,
     SessionStore.node,
+    ModelResolver.desktopConfigNode,
     Instance.node,
     SessionInbox.node,
     SessionMove.node,

@@ -3,6 +3,7 @@ import { app } from "electron"
 import { Effect, Layer } from "effect"
 import { Plugins } from "./plugin"
 import { Ipc } from "./ipc"
+import { DesktopProviderLive } from "./efp-provider/live"
 import { DesktopInitialization } from "./lifecycle/desktop-initialization"
 import { installContextMenu } from "./lifecycle/environment"
 import { ApplicationLifecycle } from "./lifecycle"
@@ -43,6 +44,7 @@ const runIpc = Effect.fn("Desktop.runIpc")(function* () {
 runIpc().pipe(
   Effect.provide(Ipc.layer),
   Effect.provide(BackgroundService.layer),
+  Effect.provide(DesktopProviderLive),
   Effect.provide(DesktopCli.layer),
   Effect.provide(DesktopInitialization.layer),
   Effect.provide(ApplicationLifecycle.layer),

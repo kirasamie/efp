@@ -36,6 +36,7 @@ import { Model } from "@opencode/schema/model"
 import { Permission } from "@opencode/schema/permission"
 import { Location } from "@opencode/schema/location"
 import { SessionEvent } from "@opencode/schema/session-event"
+import { EfpSessionTracePage } from "@opencode/schema/efp-session-trace"
 import { EventLog } from "@opencode/schema/event-log"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Form } from "@opencode/schema/form"
@@ -387,6 +388,12 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
               "Sending the same ID again returns the original item instead of adding a second one, so retries are safe. Reusing it in another session or for another kind of item fails with 409.",
           }),
           ...PromptInput.Prompt.fields,
+          efpModel: Model.Ref.pipe(Schema.optional).annotate({
+            description: "Exact selection for a managed Desktop prompt.",
+          }),
+          preserveQueuedRouteFrom: SessionMessage.ID.pipe(Schema.optional).annotate({
+            description: "Preserves the server-owned route of this queued message in the same session.",
+          }),
           metadata: Schema.Record(Schema.String, Schema.Unknown)
             .annotate({
               description: "Stored on the message. The model doesn't see it.",
@@ -745,6 +752,26 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "Read the session log",
           description:
             "Experimental durable session event log. Reads events after an exclusive aggregate sequence and continues with live events when follow=true.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.efpTrace", "/api/experimental/session/:sessionID/efp-trace", {
+        params: { sessionID: Session.ID },
+        query: {
+          after: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)).pipe(Schema.optional),
+          limit: Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 100 })).pipe(
+            Schema.optional,
+          ),
+        },
+        success: EfpSessionTracePage,
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.efpTrace",
+          summary: "Read a bounded page of sanitized session activity",
+          description:
+            "Reads safely projected lifecycle metadata from the durable log. The cursor advances over omitted records.",
         }),
       ),
     )

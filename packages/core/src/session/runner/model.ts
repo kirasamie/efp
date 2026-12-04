@@ -3,6 +3,7 @@ export * as SessionRunnerModel from "./model.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import { Provider } from "@opencode/schema/provider"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -47,7 +48,7 @@ export interface Interface {
   readonly resolve: (
     session: SessionSchema.Info,
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
-    request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
+    request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID; readonly exact?: boolean },
   ) => Effect.Effect<Resolved, Error>
 }
 
@@ -109,6 +110,9 @@ const layer = Layer.effect(
       select,
       resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, available, request) {
         const selected = yield* select(session, available)
+        // A pinned Desktop route keeps its exact model even when a plugin can resolve another.
+        if (request.exact || selected.info.providerID === efpDesktopProviderId)
+          return yield* resolver.resolveModel(selected.info, selected.variant)
         const ref = Model.Ref.make({
           providerID: selected.info.providerID,
           id: selected.info.id,
