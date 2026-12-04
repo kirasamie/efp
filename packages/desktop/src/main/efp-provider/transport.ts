@@ -6,8 +6,8 @@ import {
   ProviderModelReasoningEffort,
   ProviderModelType,
 } from "@opencode/schema/efp-desktop-provider"
-import { randomUUID } from "node:crypto"
 import { Effect, Option, Redacted, Schema } from "effect"
+import { calibrateEffort, type EffortProbeRequest } from "./effort-probe"
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -23,6 +23,7 @@ const CatalogReply = Schema.fromJsonString(
         type: Schema.optionalKey(Schema.Unknown),
         architecture: Schema.optionalKey(Schema.Unknown),
         top_provider: Schema.optionalKey(Schema.Unknown),
+        pricing: Schema.optionalKey(Schema.Unknown),
         supported_parameters: Schema.optionalKey(Schema.Unknown),
       }),
     ),
@@ -50,9 +51,6 @@ const CalibrationReply = Schema.fromJsonString(Schema.Struct({
     }),
   })),
 }))
-
-/** Requires the exact synthetic argument before returning a tool result. */
-const CalibrationArguments = Schema.fromJsonString(Schema.Struct({ slot: Schema.Literal("demo") }))
 
 /** Bounds the decompressed bytes consumed from the response stream. */
 async function readBody(body: ReadableStream<Uint8Array> | null, maxBytes: number) {
@@ -116,6 +114,29 @@ const decodeModality = Schema.decodeUnknownOption(ProviderModelModality)
 const decodeStatus = Schema.decodeUnknownOption(ProviderModelCapability)
 const decodeReasoningEffort = Schema.decodeUnknownOption(ProviderModelReasoningEffort)
 
+/** Normalizes catalog text pricing to a per-million-token representation. */
+function textPrice(item: (typeof CatalogReply.Type)["data"][number]): ProviderModel["textPrice"] {
+  const top = Option.getOrUndefined(decodeRecord(item.top_provider))
+  const perMillion = Option.getOrUndefined(decodeRecord(top?.pricing))
+  const perToken = Option.getOrUndefined(decodeRecord(item.pricing))
+  const source = perMillion ?? perToken
+  const input = perMillion ? source?.prompt_per_million : source?.prompt
+  const output = perMillion ? source?.completion_per_million : source?.completion
+  if ((typeof input !== "string" && typeof input !== "number") ||
+    (typeof output !== "string" && typeof output !== "number") ||
+    String(input).trim() === "" || String(output).trim() === "") return
+  const scale = perMillion ? 1 : 1_000_000
+  const inputPerMillion = Number(input) * scale
+  const outputPerMillion = Number(output) * scale
+  if (!Number.isFinite(inputPerMillion) || !Number.isFinite(outputPerMillion) || inputPerMillion < 0 || outputPerMillion < 0)
+    return
+  const currency = source?.currency
+  return {
+    inputPerMillion, outputPerMillion,
+    ...(typeof currency === "string" && /^[A-Z]{3}$/.test(currency) ? { currency } : {}),
+  }
+}
+
 /** Keeps only recognized catalog values without dropping a usable ID when metadata varies. */
 function catalogValues<A>(value: unknown, decode: (input: unknown) => Option.Option<A>) {
   if (!Array.isArray(value)) return undefined
@@ -149,11 +170,13 @@ function catalogFacts(item: (typeof CatalogReply.Type)["data"][number]): Provide
   const reasoningEffort = Option.getOrUndefined(decodeStatus(reasoning?.status))
   const reasoningEffortValues =
     reasoningEffort === "supported" ? catalogValues(reasoning?.values, decodeReasoningEffort) : undefined
+  const price = textPrice(item)
   return {
     id: item.id,
     ...(type ? { type } : {}),
     ...(inputModalities ? { inputModalities } : {}),
     ...(outputModalities ? { outputModalities } : {}),
+    ...(price ? { textPrice: price } : {}),
     ...(tools || jsonSchemaStrict || reasoningEffort
       ? {
           capabilities: {
@@ -216,54 +239,27 @@ export const probeModel = Effect.fnUntraced(function* (
   yield* Schema.decodeUnknownEffect(ProbeReply)(text).pipe(Effect.mapError((): ProviderFailure => "request-failed"))
 })
 
-/** Verifies tool selection, argument validation and consumption of a synthetic tool result. */
-export const calibrateToolModel = Effect.fnUntraced(function* (
+/** Executes the behavioral calibration ladder through the saved endpoint. */
+export const calibrateCatalogModel = Effect.fnUntraced(function* (
   fetch: Fetch,
   baseUrl: string,
   key: Redacted.Redacted<string>,
   modelId: string,
 ) {
-  const tool = {
-    type: "function",
-    function: {
-      name: "read_calibration_value",
-      description: "Read a synthetic calibration value.",
-      parameters: {
-        type: "object",
-        properties: { slot: { type: "string", enum: ["demo"] } },
-        required: ["slot"],
-        additionalProperties: false,
-      },
-    },
-  }
-  const user = { role: "user", content: "Use read_calibration_value with slot demo. After the tool replies, return its value verbatim." }
+  const secret = Redacted.value(key)
   /** Sends a probe through the same bounded transport used by the saved connection. */
-  const send = Effect.fnUntraced(function* (messages: readonly object[], toolChoice: "auto" | "none") {
+  const send = Effect.fnUntraced(function* (probe: EffortProbeRequest) {
     const text = yield* request(fetch, baseUrl + "/chat/completions", "request-failed", {
       method: "POST",
-      headers: { Authorization: "Bearer " + Redacted.value(key), "Content-Type": "application/json" },
-      body: JSON.stringify({ model: modelId, messages, tools: [tool], tool_choice: toolChoice, max_tokens: 256, stream: false }),
-    }, maxBodyBytes, true)
+      headers: { Authorization: "Bearer " + secret, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: modelId, ...probe, stream: false }),
+    }, maxBodyBytes, true).pipe(Effect.catchIf(
+      (failure) => failure === "calibration-no-match",
+      () => Effect.succeed(undefined),
+    ))
+    if (text === undefined) return undefined
     const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(CalibrationReply)(text))
     return decoded?.choices[0].message
   })
-  const first = yield* send([user], "auto")
-  const call = first?.tool_calls?.[0]
-  if (
-    first?.tool_calls?.length !== 1 || !call || !/^[a-zA-Z0-9_-]{1,128}$/.test(call.id) ||
-    call.id.includes(Redacted.value(key)) || call.function.name !== tool.function.name ||
-    Option.isNone(Schema.decodeUnknownOption(CalibrationArguments, { onExcessProperty: "error" })(call.function.arguments))
-  ) return false
-
-  const value = randomUUID()
-  const second = yield* send([
-    user,
-    {
-      role: "assistant", content: null, tool_calls: [{
-        id: call.id, type: "function", function: { name: tool.function.name, arguments: JSON.stringify({ slot: "demo" }) },
-      }],
-    },
-    { role: "tool", tool_call_id: call.id, content: value },
-  ], "none")
-  return second?.content?.trim() === value && !second.tool_calls?.length
+  return yield* calibrateEffort(send, "high", (id) => !id.includes(secret))
 })
