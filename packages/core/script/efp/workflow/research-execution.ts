@@ -189,7 +189,15 @@ export const runResearch = Effect.fn("EFP.runResearch")(function* (
       })
 
       const execute = Effect.gen(function* () {
-        let brief = claim.answer === undefined ? undefined : TextBoundary.head(claim.answer, 1000)
+        // Keep the subject and question available when the answer is only a word or a phrase.
+        let brief =
+          claim.answer === undefined
+            ? undefined
+            : JSON.stringify({
+                task: TextBoundary.head(run.task, 600),
+                question: receipt.question,
+                answer: TextBoundary.head(claim.answer, 1000),
+              })
         const decision = receipt.plan.decision
         const selected = receipt.plan.selection
         const parameters = selected?.mode === "manual" && selected.reasoning ? { reasoning: selected.reasoning } : {}

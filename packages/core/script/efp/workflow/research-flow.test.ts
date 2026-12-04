@@ -247,7 +247,7 @@ test("resumes a live confirmed answer only on its pinned connection and records 
               : "Analysis of the confirmed case."
           if (input.model === researcher.modelId)
             expect(input.messages.filter((part) => part.role === "user").map((part) => part.content)).toEqual([
-              "Cancellation",
+              JSON.stringify({ task, question: "Which case?", answer: "Cancellation" }),
             ])
           return Response.json({
             choices: [{ message: { content } }],
@@ -737,7 +737,9 @@ test("restarts and resumes only Researcher with the saved answer and model", asy
       expect(JSON.stringify(final)).not.toContain(answer)
       expect(decodeReceipt(await (await research(second, runId)).json()).receipt).toEqual(final)
       expect(decisions).toBe(1)
-      expect(inputs).toEqual([{ model: researcher, brief: answer }])
+      expect(inputs).toEqual([
+        { model: researcher, brief: JSON.stringify({ task, question: "Which test case?", answer }) },
+      ])
 
       const getPage = async (after: number) => {
         const response = await second.request("/api/efp/runs/" + runId + "/events?limit=4&after=" + after, {

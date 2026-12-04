@@ -66,8 +66,9 @@
     "id": "agent-routing",
     "title": "Auto, Manual и Effort",
     "detail": "Локальный предпросмотр Auto и Manual с ограничениями по ролям. Исполнение агентских шагов предстоит подключить.",
-    "status": "in-progress",
-    "scope": "mvp"
+    "status": "done",
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/pull/17"
   },
   {
     "id": "run-recovery",
