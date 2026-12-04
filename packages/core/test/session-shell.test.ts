@@ -2,6 +2,8 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Stream, Tracer } from "effect"
+import { App } from "@opencode/core/app"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -60,6 +62,7 @@ const executionLayer = Layer.effect(
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Bus.node, Session.node, SessionExecution.node, LocationServiceMap.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),
+    App.node.replace(App.configured({ channel: "efp" })),
     SessionExecution.node.replace(executionLayer.pipe(Layer.provide(controlLayer))),
     offlineModels,
   ]).pipe(Layer.provideMerge(controlLayer)),
@@ -124,6 +127,39 @@ const launch = Effect.fn(function* (fixture: Effect.Success<typeof setup>, name:
 })
 
 describe("Session.shell", () => {
+  it.live("records safe EFP process metadata for an agent tool that runs tests", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const secret = "efp-command-fixture-private-marker"
+      const file = secret + ".test.ts"
+      yield* Effect.promise(() =>
+        Bun.write(
+          path.join(fixture.tmp.path, file),
+          'import { test, expect } from "bun:test"; test("fixture", () => expect(true).toBe(false));',
+        ),
+      )
+      const info = yield* fixture.shell.create({
+        command: "bun test " + file,
+        toolCall: {
+          sessionID: fixture.created.id,
+          assistantMessageID: SessionMessage.ID.create(),
+          callID: "call_fixture",
+        },
+      })
+      const terminal = yield* fixture.shell.result(info)
+      expect(terminal.info.exit).toBe(1)
+      const events = yield* log(fixture.session, fixture.created.id).pipe(
+        Stream.filter((event) => event.type === "session.efp.process"),
+        Stream.runCollect,
+      )
+      expect(events.map((event) => event.data)).toEqual([
+        { sessionID: fixture.created.id, operationId: info.id, category: "test", status: "started" },
+        { sessionID: fixture.created.id, operationId: info.id, category: "test", status: "failed", exitCode: 1 },
+      ])
+      expect(JSON.stringify(events.map((event) => event.data))).not.toContain(secret)
+    }),
+  )
+
   it.live("runs shells concurrently with an active model and waits for each shell's own completion", () =>
     Effect.gen(function* () {
       const fixture = yield* setup

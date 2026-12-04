@@ -621,6 +621,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         ),
         service: Flag.Boolean("service").pipe(Flag.withDefault(false)),
         stdio: Flag.Boolean("stdio").pipe(Flag.withDefault(false)),
+        efpDesktopBroker: Flag.Boolean("efp-desktop-broker").pipe(Flag.withDefault(false)),
       },
     }),
   ],

@@ -1,5 +1,7 @@
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
+import { toEfpSessionTrace } from "@opencode/core/session/efp-trace"
+import { EfpSessionTracePage } from "@opencode/schema/efp-session-trace"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -298,6 +300,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 files: ctx.payload.files,
                 agents: ctx.payload.agents,
                 skills: ctx.payload.skills,
+                efpModel: ctx.payload.efpModel,
+                preserveQueuedRouteFrom: ctx.payload.preserveQueuedRouteFrom,
                 metadata: ctx.payload.metadata,
                 delivery: ctx.payload.delivery,
                 resume: ctx.payload.resume,
@@ -307,7 +311,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 Effect.catchTag("Session.PromptConflictError", (error) =>
                   Effect.fail(
                     new ConflictError({
-                      message: `Prompt message ID conflicts with an existing durable record: ${error.messageID}`,
+                      message: `Prompt conflicts with a durable inbox record: ${error.messageID}`,
                       resource: error.messageID,
                     }),
                   ),
@@ -609,6 +613,29 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           return session
             .log({ sessionID: ctx.params.sessionID, after: ctx.query.after, follow: ctx.query.follow })
             .pipe(Stream.orDie)
+        }),
+      )
+      .handle(
+        "session.efpTrace",
+        Effect.fn(function* (ctx) {
+          const limit = ctx.query.limit ?? 50
+          const scanned = yield* session
+            .log({ sessionID: ctx.params.sessionID, after: ctx.query.after })
+            .pipe(Stream.take(limit + 1), Stream.runCollect, Effect.catchTag("Session.NotFoundError", missingSession))
+          const marker = scanned.find((item) => item.type === "log.synced")
+          const page = scanned.slice(0, limit).filter((item) => item.type !== "log.synced")
+          const through = marker?.seq ?? page.at(-1)?.durable.seq ?? ctx.query.after ?? null
+          const tracePage = {
+            through: ctx.query.after === undefined ? through : Math.max(ctx.query.after, through ?? ctx.query.after),
+            more: !marker && scanned.length > limit,
+            events: page.flatMap((event) => {
+              const trace = toEfpSessionTrace(event)
+              return trace ? [trace] : []
+            }),
+          } satisfies EfpSessionTracePage
+          return yield* HttpServerResponse.schemaJson(EfpSessionTracePage)(tracePage, {
+            headers: { "cache-control": "no-store" },
+          }).pipe(Effect.orDie)
         }),
       )
       .handle(

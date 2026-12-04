@@ -178,6 +178,71 @@ export type SessionMessageToolStateRunning1 = {
   metadata: { [x: string]: JsonValue }
 }
 
+export type EfpSessionTracePage = {
+  events: Array<
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "input"
+        messageId: string
+        worktree?: { repoId: string; revision: string }
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "step.started"
+        messageId: string
+        agentId: string
+        providerId: string
+        modelId: string
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "step.succeeded" | "step.failed"
+        messageId: string
+        usage?: { inputTokens: number; outputTokens: number }
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "tool.started"
+        messageId: string
+        operationId: string
+        toolName: string
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "tool.succeeded" | "tool.failed"
+        messageId: string
+        operationId: string
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "process.started"
+        operationId: string
+        category: "test" | "command"
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "process.succeeded" | "process.failed"
+        operationId: string
+        category: "test" | "command"
+        exitCode?: number
+      }
+    | {
+        sequence: number
+        occurredAt: number
+        kind: "execution.succeeded" | "execution.failed" | "execution.interrupted" | "scope.changed"
+      }
+  >
+  through: number | null
+  more: boolean
+}
+
 export type ModelType =
   | "chat"
   | "decision"
@@ -1280,6 +1345,13 @@ export type SessionInboxUserPayload = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
+  efpModelPin?: {
+    ref: ModelRef
+    revision: string | null
+    autoEffort?: "low" | "standard" | "high"
+    workerModelId?: string
+    autoWorker?: true
+  } | null
   metadata?: { [x: string]: JsonValue }
 }
 
@@ -1291,6 +1363,13 @@ export type SessionMessageUser = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
+  efpModelPin?: {
+    ref: ModelRef
+    revision: string | null
+    autoEffort?: "low" | "standard" | "high"
+    workerModelId?: string
+    autoWorker?: true
+  } | null
   type: "user"
 }
 
@@ -1299,6 +1378,13 @@ export type SessionInboxUserPayload1 = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
+  efpModelPin?: {
+    ref: ModelRef
+    revision: string | null
+    autoEffort?: "low" | "standard" | "high"
+    workerModelId?: string
+    autoWorker?: true
+  } | null
   metadata?: { [x: string]: any }
 }
 
@@ -1443,7 +1529,7 @@ export type SessionInboxDelivered = {
   type: "session.inbox.delivered"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; inboxID: SessionMessageID }
+  data: { sessionID: SessionID; inboxID: SessionMessageID; efpWorktree?: { repoId: string; revision: string } }
 }
 
 export type SessionInboxMovePayload1 = { location: LocationRef; projectID: ProjectID; subpath?: RelativePath }
@@ -1828,6 +1914,22 @@ export type SessionUsageRecorded = {
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
   data: { sessionID: SessionID; source: "title" | "compaction" | "generate"; cost: MoneyUSD; tokens: TokenUsageInfo }
+}
+
+export type SessionEfpProcess = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.efp.process"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    operationId: ShellID
+    category: "test" | "command"
+    status: "started" | "succeeded" | "failed"
+    exitCode?: number
+  }
 }
 
 export type LocationShutdown = {
@@ -3160,6 +3262,7 @@ export type SessionEventDurable =
   | SessionRevertCommitted
   | SessionUsageRecorded
   | SessionMessageContentUpdated
+  | SessionEfpProcess
 
 export type V2Event =
   | LocationShutdown
@@ -3772,6 +3875,8 @@ export type SessionPromptInput = {
         readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
       }>
     | undefined
+  readonly efpModel?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly preserveQueuedRouteFrom?: string | null | undefined
   readonly metadata?: { readonly [x: string]: JsonValue } | undefined
   readonly delivery?: ("steer" | "queue") | null | undefined
   readonly resume?: boolean | null | undefined
@@ -4255,6 +4360,14 @@ export type ExperimentalSessionLogInput = {
 }
 
 export type ExperimentalSessionLogOutput = SessionLogItem
+
+export type ExperimentalSessionEfpTraceInput = {
+  readonly sessionID: string
+  readonly after?: number | undefined
+  readonly limit?: number | undefined
+}
+
+export type ExperimentalSessionEfpTraceOutput = EfpSessionTracePage
 
 export type MessageListInput = {
   readonly sessionID: string

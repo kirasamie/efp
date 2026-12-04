@@ -952,9 +952,8 @@ async function admitPrompt(
 
   // Switching agent or model reconfigures the session immediately, and with it
   // the remainder of a running turn. A steer targets that turn, so its
-  // selection applies now; a queued follow-up must not reconfigure the turn it
-  // waits behind, so it runs with the session selection at delivery time (the
-  // intended selection stays recorded in its metadata).
+  // selection applies now. A queued follow-up leaves the running turn alone. The Desktop
+  // server records its explicit model choice in the queued message.
   // Like the TUI, a staged revert settles after the agent switch and before the model switch and admission. The
   // server would otherwise commit it on admission and delete every row from its boundary on, the model switch too.
   const settle = async () => {
@@ -978,10 +977,12 @@ async function admitPrompt(
   // A retried admission reuses the first commit rather than switching again.
   let committed: Promise<unknown> | undefined
 
+  const selectedModel = selectionModel(value.selection)
   const admission = {
     id: value.id,
     sessionID: session.id,
     delivery: value.delivery,
+    efpModel: { providerID: selectedModel.providerID, id: selectedModel.modelID, variant: selectedModel.variant },
     text: request.text,
     files: request.files.map((file) => ({
       uri: file.uri,

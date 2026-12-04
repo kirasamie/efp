@@ -321,6 +321,7 @@ export const layer = Layer.effect(
       const base = ai.request({
         model: model.model,
         http: {
+          fetch: model.fetch,
           headers: {
             "x-opencode-session-id": session.id,
             ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),

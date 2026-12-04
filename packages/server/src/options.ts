@@ -1,6 +1,11 @@
 import { Database } from "@opencode/core/database/database"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import {
+  EfpDesktopAdditionalModels,
+  EfpDesktopAutoModels,
+  EfpDesktopModelId,
+} from "@opencode/schema/efp-desktop-runtime"
 import { Schema } from "effect"
 import type { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 
@@ -27,6 +32,15 @@ export const AppOptions = Schema.Struct({
    * example, a Cloudflare Worker can route requests through a Service Binding.
    */
   fetch: Schema.optional(Schema.declare((input): input is LayerNodePlatform.Fetch => typeof input === "function")),
+  efpDesktopModel: Schema.optional(
+    Schema.Struct({
+      revision: Schema.String,
+      modelId: EfpDesktopModelId,
+      modelIds: Schema.optional(EfpDesktopAdditionalModels),
+      autoModels: Schema.optional(EfpDesktopAutoModels),
+      fetch: Schema.declare((input): input is typeof globalThis.fetch => typeof input === "function"),
+    }),
+  ),
   config: Schema.optional(
     Schema.Struct({
       directory: Schema.optional(Schema.String),

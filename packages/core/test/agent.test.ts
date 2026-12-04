@@ -2,6 +2,7 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -26,7 +27,31 @@ const it = testEffect(
   ]) as unknown as Layer.Layer<unknown, never>,
 )
 
+const efp = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Agent.node, App.node, Bus.node, Location.node]), [
+    App.node.replace(App.configured({ channel: "efp" })),
+    Global.node.replace(globalLayer),
+    Location.node.replace(locationLayer),
+  ]) as unknown as Layer.Layer<unknown, never>,
+)
+
 describe("Agent", () => {
+  efp.effect("requests approval for EFP edits by default and honors an explicit agent deny", () =>
+    Effect.gen(function* () {
+      const agent = yield* Agent.Service
+      const locked = Agent.ID.make("locked")
+      yield* agent.transform((editor) => {
+        editor.update(Agent.defaultID, () => {})
+        editor.update(locked, (info) => info.permissions.push({ action: "edit", resource: "*", effect: "deny" }))
+      })
+
+      const evaluateEdit = (info?: Agent.Info) =>
+        Permission.Policy.evaluate(Permission.Policy.fromRules(info?.permissions ?? []), "edit", "/project/file.ts").effect
+      expect(evaluateEdit(yield* agent.get(Agent.defaultID))).toBe("ask")
+      expect(evaluateEdit(yield* agent.get(locked))).toBe("deny")
+    }),
+  )
+
   it.effect("publishes an updated event after agent changes", () =>
     Effect.gen(function* () {
       const agent = yield* Agent.Service

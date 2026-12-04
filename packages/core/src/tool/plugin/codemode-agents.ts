@@ -132,6 +132,8 @@ export const Plugin = {
       input: CodeModeAgents.AgentInput,
       execution: Parameters<CodeModeAgents.Implementation["agent"]>[1],
     ): Effect.fn.Return<unknown, unknown> {
+      if ((yield* sessions.efpModelPin(execution.sessionID))?.autoEffort)
+        return yield* fail("Use the subagent tool for managed Auto delegation.")
       const parent = yield* sessions.get(execution.sessionID)
       const depth = yield* SubagentDepth.reached(parent, sessions, config)
       if (depth !== undefined)
@@ -190,6 +192,8 @@ export const Plugin = {
       input: CodeModeAgents.LlmInput,
       execution: Parameters<CodeModeAgents.Implementation["llm"]>[1],
     ): Effect.fn.Return<unknown, unknown> {
+      if ((yield* sessions.efpModelPin(execution.sessionID))?.autoEffort)
+        return yield* fail("Direct Code Mode model calls are unavailable during managed Auto execution.")
       const parent = yield* sessions.get(execution.sessionID)
       const baseModel = input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model)
       // llm() defaults to lower reasoning effort unless the caller asked for a specific effort or #variant.

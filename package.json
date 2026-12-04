@@ -14,6 +14,7 @@
     "dev:workflow": "node script/efp/dev.mjs workflow",
     "build:workflow": "node script/efp/dev.mjs workflow-build",
     "test:efp": "node script/efp/dev.mjs test",
+    "test:efp:desktop-edit": "bun script/efp/desktop-edit-smoke.mjs",
     "dev": "bun run --cwd packages/cli src/index.ts",
     "dev:live": "sh -c 'OPENCODE_TUI_CHANNEL=dev OPENCODE_PASSWORD=\"$(opencode service get password)\" exec bun run dev \"$@\" --server \"$(opencode service status)\"' --",
     "dev:vite": "bun run --cwd packages/cli --conditions=browser dev/vite.ts",

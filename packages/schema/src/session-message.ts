@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { optional } from "./schema.js"
 import { Content } from "./tool.js"
 import { Location } from "./location.js"
+import { EfpDesktopEffort, EfpDesktopModelId } from "./efp-desktop-runtime.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
 import { Attachment, Prompt } from "./prompt.js"
@@ -73,6 +74,19 @@ export const LocationSwitched = Schema.Struct({
   }).pipe(optional),
 }).annotate({ identifier: "Session.Message.LocationSwitched" })
 
+/** Records the exact Desktop selection and the managed connection revision, when applicable. */
+export const EfpModelPin = Schema.Struct({
+  ref: Model.Ref,
+  revision: Schema.NullOr(Schema.String),
+  autoEffort: Schema.optionalKey(EfpDesktopEffort),
+  /** Approved worker selection captured with the decision turn. */
+  workerModelId: Schema.optionalKey(EfpDesktopModelId),
+  /** Tells restart recovery that this route has a synchronous Decision waiting for it. */
+  autoWorker: Schema.optionalKey(Schema.Literal(true)),
+})
+
+export type EfpModelPin = typeof EfpModelPin.Type
+
 export interface User extends Schema.Schema.Type<typeof User> {}
 export const User = Schema.Struct({
   ...Base,
@@ -81,6 +95,8 @@ export const User = Schema.Struct({
   files: Prompt.fields.files,
   agents: Prompt.fields.agents,
   skills: Prompt.fields.skills,
+  /** Pins a new EFP turn model, clears a previous pin with null, or inherits on an active steer. */
+  efpModelPin: Schema.NullOr(EfpModelPin).pipe(optional),
   type: Schema.tag("user"),
 }).annotate({ identifier: "Session.Message.User" })
 

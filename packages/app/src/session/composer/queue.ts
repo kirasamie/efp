@@ -305,7 +305,7 @@ export function createSessionQueue(input: {
     // A steered replacement can be delivered before a withdrawal reaches it, so the bound waits for the admission and
     // the edit returns to the composer only if it really did not go out.
     progress.stage = "committed"
-    await data.session.prompt(admission)
+    await data.session.prompt({ ...admission, preserveQueuedRouteFrom: operation.original })
     void background?.move()
     dispatch({ type: "mutation.admitted", attempt: operation.attempt })
     // Cancelling is a no-op once the original is gone, so one retry is safe.
@@ -396,7 +396,7 @@ export function createSessionQueue(input: {
 
       await stopped()
       replacements.push(id)
-      await data.session.prompt({ ...admission, id }).catch(async (error) => {
+      await data.session.prompt({ ...admission, id, preserveQueuedRouteFrom: item.id }).catch(async (error) => {
         await withdraw()
         throw error
       })

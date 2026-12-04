@@ -11,16 +11,21 @@ let current: Data | undefined
 
 const listeners = new Set<() => void>()
 
-export function set(data: Data) {
+export function set(data: Data | undefined) {
   current = data
   listeners.forEach((listener) => listener())
+}
+
+/** Revokes the origin-scoped credential before its owning process is retired. */
+export function clear() {
+  if (current !== undefined) set(undefined)
 }
 
 export function get() {
   return current
 }
 
-/** Runs `listener` after each `set`: the first connection and every reconnect. Returns a function that stops it. */
+/** Reports connection changes, including when a retired endpoint loses its credential. */
 export function onChange(listener: () => void) {
   listeners.add(listener)
 

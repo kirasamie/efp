@@ -1,9 +1,13 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
+import { FSUtil } from "@opencode/util/fs-util"
+import { AppProcess } from "@opencode/util/process"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
+import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Environment } from "../../environment/index.js"
@@ -14,6 +18,8 @@ import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
+import { readEfpModelPin, sameEfpModelPin } from "../efp-model-pin.js"
+import { readEfpWorktree } from "../efp-worktree.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -49,6 +55,10 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const app = yield* App.Service
+    const fs = yield* FSUtil.Service
+    const processRunner = yield* AppProcess.Service
+    const environment = yield* Environment.Service
     const flags = yield* Flag.Service
     const lifecycle = yield* LocationLifecycle.Service
     const store = yield* SessionStore.Service
@@ -134,11 +144,15 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
-                    const selected = yield* context.select(sessionID)
-                    const model = yield* context.resolveModel(selected.session, {
-                      kind: "compaction",
-                      agent: selected.agent.id,
-                    })
+                    const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID))
+                    const model = yield* context.resolveModel(
+                      selected.session,
+                      {
+                        kind: "compaction",
+                        agent: selected.agent.id,
+                      },
+                      selected.efpModelPin,
+                    )
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model.ref)
                     return yield* compaction.compact({
@@ -199,15 +213,28 @@ const layer = Layer.effect(
                   const promoted = yield* inbox.promote(
                     sessionID,
                     entering && at._tag !== "Continue" ? promotable : "steer",
+                    app.channel === "efp" && environment.id === Environment.localID
+                      ? readEfpWorktree(fs, processRunner, selected.session.location.directory)
+                      : undefined,
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
-                    yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
+                  const pin = promoted > 0 ? yield* readEfpModelPin(db, sessionID) : selected.efpModelPin
+                  const readySelection = sameEfpModelPin(pin, selected.efpModelPin)
+                    ? selected
+                    : yield* context.select(sessionID, pin)
+                  const readyContext = yield* context.load(readySelection)
+                  if (
+                    promoted > 0 &&
+                    pin?.ref.providerID !== efpDesktopProviderId &&
+                    !readySelection.session.parentID &&
+                    SessionTitle.isUntitled(readySelection.session)
+                  )
+                    yield* FiberMap.run(titles, sessionID, title.generate(sessionID, pin?.ref), {
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  return { _tag: "Ready" as const, context: readyContext }
                 }),
               )
               if (ready) return ready
@@ -229,7 +256,7 @@ const layer = Layer.effect(
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
       // Plugins can reload mid-turn; each step and retry must read the settled agents, models and skills.
       yield* plugins.awaitActivation
-      const selected = yield* context.select(sessionID)
+      const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID))
       // A blocked initial instruction baseline must leave admitted input pending.
       yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
       return selected
@@ -462,7 +489,10 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    App.node,
+    AppProcess.node,
     Bus.node,
+    FSUtil.node,
     Environment.node,
     Flag.node,
     LocationLifecycle.node,

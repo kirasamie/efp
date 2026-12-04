@@ -14,13 +14,14 @@ const reply = (): BackgroundServiceMachine.Reply => ({ resolve: () => undefined,
 function replay(
   events: readonly BackgroundServiceMachine.Event[],
   from: BackgroundServiceMachine.State = BackgroundServiceMachine.initialTransition().state,
+  policy?: BackgroundServiceMachine.ReconnectPolicy,
 ) {
   return events.reduce<{
     state: BackgroundServiceMachine.State
     commands: (readonly BackgroundServiceMachine.Command[])[]
   }>(
     (result, event) => {
-      const next = BackgroundServiceMachine.transition(result.state, event)
+      const next = BackgroundServiceMachine.transition(result.state, event, policy)
 
       return { state: next.state, commands: [...result.commands, next.commands] }
     },
@@ -180,6 +181,44 @@ describe("background service connection", () => {
       [{ type: "resolve", replies: [retry], data: A }],
     ])
     expect(result.state).toEqual({ status: "failed", attempt: 3, error, last: A })
+  })
+
+  test("a failed reconnect that retired its endpoint rejects all callers and retries fresh", () => {
+    const [reconnect, opened, retry] = [reply(), reply(), reply()]
+    const error = new Error("replacement unavailable")
+
+    const failed = replay(
+      [
+        { type: "reconnect.requested", reply: reconnect },
+        { type: "connection.requested", reply: opened },
+        { type: "connect.failed", attempt: 2, error },
+      ],
+      readyA,
+      "discard-previous",
+    )
+
+    expect(failed.state).toEqual({ status: "failed", attempt: 2, error, last: undefined })
+    expect(failed.commands[2]).toEqual([{ type: "reject", replies: [reconnect, opened], error }])
+    const retried = replay([{ type: "connection.requested", reply: retry }], failed.state, "discard-previous")
+    expect(retried.commands).toEqual([[{ type: "connect", attempt: 3, mode: "initial" }]])
+    expect(retried.state).toEqual({ status: "connecting", attempt: 3, waiters: [retry] })
+  })
+
+  test("republishes credentials when a replacement reuses the same endpoint", () => {
+    const reconnect = reply()
+    const result = replay(
+      [
+        { type: "reconnect.requested", reply: reconnect },
+        { type: "connect.succeeded", attempt: 2, data: A },
+      ],
+      readyA,
+      "discard-previous",
+    )
+
+    expect(result.commands[1]).toEqual([
+      { type: "publish", data: A },
+      { type: "resolve", replies: [reconnect], data: A },
+    ])
   })
 
   test("without a previous service, every caller of a failed attempt gets the error", () => {

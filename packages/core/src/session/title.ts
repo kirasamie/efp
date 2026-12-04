@@ -3,6 +3,7 @@ export * as SessionTitle from "./title.js"
 import { isDeepStrictEqual } from "node:util"
 import { LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
+import type { Model } from "@opencode/schema/model"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -25,8 +26,8 @@ const MAX_FIRST_MESSAGE_LENGTH = 2_000
 class TitleChanged extends Data.TaggedError("SessionTitle.TitleChanged") {}
 
 export interface Interface {
-  /** Generates an initial title or regenerates one from bounded conversation history. */
-  readonly generate: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Titles bounded conversation history using the delivered turn model when supplied. */
+  readonly generate: (sessionID: SessionSchema.ID, model?: Model.Ref) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionTitle") {}
@@ -118,9 +119,10 @@ export const layer = Layer.effect(
         .find((line) => line.length > 0)
     })
 
-    const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
-      const session = yield* store.get(sessionID)
-      if (!session) return
+    const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID, model?: Model.Ref) {
+      const storedSession = yield* store.get(sessionID)
+      if (!storedSession) return
+      const session = model ? { ...storedSession, model } : storedSession
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
       if (!firstUser) return
       const currentTitle = session.title && !isUntitled(session) ? session.title : undefined

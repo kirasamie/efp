@@ -971,6 +971,38 @@ describe("Session.prompt", () => {
     }),
   )
 
+  it.effect("copies a queued route only from a pending prompt and reuses it on retry", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const sessions = yield* Session.Service
+      const providerID = Provider.ID.make("efp-desktop")
+      const model = Model.Ref.make({ providerID, id: Model.ID.make("vendor/standard") })
+      yield* sessions.switchModel({ sessionID, model })
+      const original = yield* sessions.prompt({ sessionID, text: "original", delivery: "queue", resume: false })
+      expect(original.payload.efpModelPin?.ref).toMatchObject(model)
+
+      yield* sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ providerID, id: Model.ID.make("vendor/high") }),
+      })
+      const rewrite = {
+        sessionID,
+        text: "reordered",
+        delivery: "queue",
+        resume: false,
+        preserveQueuedRouteFrom: original.id,
+      } as const
+      const replacement = yield* sessions.prompt(rewrite)
+      expect(replacement.payload.efpModelPin).toEqual(original.payload.efpModelPin)
+
+      yield* sessions.cancelInbox({ sessionID, inboxID: original.id })
+      const retry = yield* sessions.prompt({ ...rewrite, id: replacement.id })
+      expect(retry).toEqual(replacement)
+      const rejected = yield* sessions.prompt(rewrite).pipe(Effect.flip)
+      expect(rejected).toBeInstanceOf(Session.PromptConflictError)
+    }),
+  )
+
   it.effect("reconciles an exact retry from the promoted message without admission history", () =>
     Effect.gen(function* () {
       yield* setup

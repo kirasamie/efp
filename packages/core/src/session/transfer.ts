@@ -82,7 +82,8 @@ const layer = Layer.effect(
           path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
         )
         const messages = input.data.messages.filter(isSettled).map((message, index) => {
-          const encoded = encodeMessage(message)
+          // Imported history is display data and cannot authorize a provider route in the receiving profile.
+          const encoded = encodeMessage(message.type === "user" ? { ...message, efpModelPin: undefined } : message)
           const { id: _, type, ...data } = encoded
           return {
             id: message.id,

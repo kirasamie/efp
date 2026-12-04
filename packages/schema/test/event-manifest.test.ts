@@ -141,6 +141,7 @@ describe("public event manifest", () => {
         "session.skill.activated.1",
         "session.shell.started.1",
         "session.shell.ended.1",
+        "session.efp.process.1",
         "session.step.started.1",
         "session.step.first-token.1",
         "session.step.streamed.1",
@@ -169,6 +170,7 @@ describe("public event manifest", () => {
       ...SessionEvent.Definitions.filter((definition) => definition.durability === "durable"),
       SessionEvent.UsageRecorded,
       SessionEvent.MessageContentUpdated,
+      SessionEvent.EfpProcess,
     ])
     expect(SessionEvent.UsageRecorded.durability).toBe("durable")
     expect(EventManifest.Durable.get("session.usage.recorded.1")).toBe(SessionEvent.UsageRecorded)

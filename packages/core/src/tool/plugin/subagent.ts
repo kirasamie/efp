@@ -11,6 +11,7 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
+import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 
@@ -45,12 +46,12 @@ export const Input = Schema.Struct({
 
 export const Output = Schema.Struct({
   sessionID: SessionSchema.ID,
-  status: Schema.Literal("running"),
+  status: Schema.Literals(["running", "completed"]),
   output: Schema.String,
 })
 export const description = [
   "Spawns an agent in a child session to work on the specified task.",
-  'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
+  'Outside managed Auto, subagents run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
   "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
   "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
   "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
@@ -123,7 +124,32 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
-              const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+              const parentPin = yield* sessions.efpModelPin(parent.id)
+              if (parentPin?.autoEffort && !parentPin.workerModelId)
+                return yield* new ToolFailure({ message: "No worker is assigned for the current Auto effort." })
+              if (parentPin?.autoEffort && input.model !== undefined)
+                return yield* new ToolFailure({ message: "Omit the model argument to use the assigned Auto worker." })
+              const workerPin =
+                parentPin?.autoEffort && parentPin.workerModelId
+                  ? {
+                      ref: Model.Ref.make({
+                        providerID: parentPin.ref.providerID,
+                        id: Model.ID.make(parentPin.workerModelId),
+                      }),
+                      revision: parentPin.revision,
+                      autoEffort: parentPin.autoEffort,
+                      autoWorker: true as const,
+                    }
+                  : undefined
+              if (existing) {
+                const childPin = yield* sessions.efpModelPin(existing.id, "latest")
+                if (workerPin || childPin?.autoWorker)
+                  return yield* new ToolFailure({
+                    message: "Start a new worker with a focused brief for this Auto call.",
+                  })
+              }
+              const override =
+                workerPin?.ref ?? (input.model === undefined ? undefined : yield* resolveModel(input.model))
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               if (existing !== undefined) {
@@ -162,20 +188,48 @@ export const Plugin = {
                 ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
               yield* context.progress({ sessionID: child.id, status: "running" })
 
-              yield* sessions
+              const accepted = yield* sessions
                 .prompt({
                   sessionID: child.id,
                   text:
                     existing === undefined
                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
                       : input.prompt,
-                  ...(running ? {} : { resume: false }),
+                  efpDelegation: workerPin,
+                  ...(running && !workerPin ? {} : { resume: false }),
                 })
                 .pipe(
                   Effect.mapError(
                     (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
                   ),
                 )
+
+              if (workerPin) {
+                yield* sessions.resume(child.id).pipe(
+                  Effect.onInterrupt(() => sessions.interrupt(child.id)),
+                  Effect.mapError(() => new ToolFailure({ message: `Auto worker did not complete: ${child.id}` })),
+                )
+                const messages = yield* sessions
+                  .messages({
+                    sessionID: child.id,
+                    order: "asc",
+                    type: "assistant",
+                    cursor: { id: accepted.id, direction: "next" },
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      () => new ToolFailure({ message: `Could not read Auto worker result: ${child.id}` }),
+                    ),
+                  )
+                const last = messages.at(-1)
+                if (last?.type !== "assistant" || last.error)
+                  return yield* new ToolFailure({ message: `Auto worker failed: ${child.id}` })
+                return {
+                  sessionID: child.id,
+                  status: "completed" as const,
+                  output: SubagentCompletion.truncate(SubagentCompletion.text(last), 8000),
+                }
+              }
 
               const recovery = {
                 kind: "subagent" as const,
@@ -223,8 +277,16 @@ export const Plugin = {
           )
           .toSorted((a, b) => a.id.localeCompare(b.id))
         if (available.length === 0) return
+        const pin = yield* sessions.efpModelPin(event.sessionID)
         tool.description = [
           tool.description,
+          ...(pin?.autoEffort
+            ? pin.workerModelId
+              ? [
+                  "Auto waits for its assigned worker and returns its result before you continue. Delegate substantive implementation or verification in a fresh child session with a focused brief; omit model and sessionID. After an interrupted worker, review any existing changes before retrying. Handle simple replies yourself.",
+                ]
+              : ["This Auto turn has no worker assignment. Do not start a subagent."]
+            : []),
           "",
           "Available subagents:",
           ...available.map(

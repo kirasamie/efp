@@ -8,6 +8,9 @@ type Data = SidecarCredentials.Data
 /** `initial` may adopt a service the entry module found; `reconnect` always runs `Service.ensure`. */
 export type ConnectMode = "initial" | "reconnect"
 
+/** Declares whether a failed reconnect can still use the previous endpoint. */
+export type ReconnectPolicy = "retain-previous" | "discard-previous"
+
 /** Settles one caller of `connection` or `reconnect`. */
 export type Reply = {
   readonly resolve: (data: Data) => void
@@ -26,7 +29,7 @@ export type State =
   /**
    * Requests keep using `data` until the reconnect replaces it. `waiters` asked to reconnect and share its outcome.
    * `joiners` opened or reloaded a window meanwhile: a failed reconnect answers them with `data`, the service they
-   * would have received before it started.
+   * would have received before it started, provided the previous endpoint survives reconnect.
    */
   | {
       readonly status: "reconnecting"
@@ -74,7 +77,11 @@ export function initialTransition(): Transition {
   }
 }
 
-export function transition(state: State, event: Event): Transition {
+export function transition(
+  state: State,
+  event: Event,
+  reconnectPolicy: ReconnectPolicy = "retain-previous",
+): Transition {
   if (state.status === "disposed") {
     if (event.type === "connection.requested" || event.type === "reconnect.requested")
       return { state, commands: [{ type: "reject", replies: [event.reply], error: DISPOSED_ERROR }] }
@@ -90,7 +97,7 @@ export function transition(state: State, event: Event): Transition {
 
   if (state.status === "connecting") return connecting(state, event)
 
-  if (state.status === "reconnecting") return reconnecting(state, event)
+  if (state.status === "reconnecting") return reconnecting(state, event, reconnectPolicy)
 
   if (state.status === "ready") return ready(state, event)
 
@@ -157,7 +164,11 @@ function connecting(state: Extract<State, { status: "connecting" }>, event: Even
   return unchanged(state)
 }
 
-function reconnecting(state: Extract<State, { status: "reconnecting" }>, event: Event): Transition {
+function reconnecting(
+  state: Extract<State, { status: "reconnecting" }>,
+  event: Event,
+  policy: ReconnectPolicy,
+): Transition {
   // Windows that reconnect together run one `Service.ensure`; a window that opens meanwhile waits for it too.
   if (event.type === "reconnect.requested")
     return { state: { ...state, waiters: [...state.waiters, event.reply] }, commands: [] }
@@ -182,9 +193,17 @@ function reconnecting(state: Extract<State, { status: "reconnecting" }>, event: 
     return {
       state: { status: "ready", attempt: state.attempt, data: event.data },
       commands: [
-        ...(same(state.data, event.data) ? [] : [{ type: "publish" as const, data: event.data }]),
+        ...(policy === "retain-previous" && same(state.data, event.data)
+          ? []
+          : [{ type: "publish" as const, data: event.data }]),
         ...resolve([...state.waiters, ...state.joiners], event.data),
       ],
+    }
+
+  if (policy === "discard-previous")
+    return {
+      state: { status: "failed", attempt: state.attempt, error: event.error, last: undefined },
+      commands: reject([...state.waiters, ...state.joiners], event.error),
     }
 
   // A window that only asked for the connection still gets the last service, as it would have before the reconnect
@@ -257,6 +276,7 @@ export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input:
   /** The compatible service the entry module found, if any. */
   readonly probe: Effect.Effect<Data | undefined, unknown>
   readonly ensure: (mode: ConnectMode) => Effect.Effect<Data, unknown>
+  readonly reconnectPolicy?: ReconnectPolicy
   /** Called when the active service changes. */
   readonly publish: (data: Data) => void
 }) {
@@ -266,7 +286,7 @@ export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input:
   const current = { state: initial.state }
 
   const dispatch = (event: Event) => {
-    const next = transition(current.state, event)
+    const next = transition(current.state, event, input.reconnectPolicy)
     current.state = next.state
     next.commands.forEach(perform)
   }

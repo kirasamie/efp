@@ -1,8 +1,11 @@
 export * as SessionContext from "./context.js"
 
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import type { EfpModelPin } from "@opencode/schema/session-message"
+import { ModelResolver } from "../model-resolver.js"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Option } from "effect"
 import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
@@ -42,6 +45,7 @@ import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 
 export interface Selection {
+  readonly efpModelPin?: EfpModelPin
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
@@ -65,12 +69,13 @@ export interface Loaded {
  */
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
-  readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
+  readonly select: (sessionID: SessionSchema.ID, pin?: EfpModelPin) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
+    pin?: EfpModelPin,
   ) => Effect.Effect<SessionRunnerModel.Resolved, SessionRunnerModel.Error>
   /** Selects auxiliary title capabilities without instruction or tool preflight. */
   readonly selectTitle: (session: SessionSchema.Info) => Effect.Effect<
@@ -90,6 +95,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const desktop = Option.getOrUndefined(yield* Effect.serviceOption(ModelResolver.DesktopConfig))?.model
     const agents = yield* Agent.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
@@ -118,9 +124,23 @@ const layer = Layer.effect(
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    ) => models.resolve(session, model.available, request)
+      pin?: EfpModelPin,
+    ) => {
+      if (pin?.ref.providerID === efpDesktopProviderId && (!desktop || desktop.revision !== pin.revision))
+        return Effect.fail(
+          new ModelResolver.ModelConfigurationError({
+            providerID: pin.ref.providerID,
+            modelID: pin.ref.id,
+            package: "@opencode/ai/providers/openai-compatible",
+            detail: "The EFP Desktop connection changed after this message was queued.",
+          }),
+        )
+      return models.resolve(session, model.available, pin ? { ...request, exact: true } : request)
+    }
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
+      // A pinned EFP turn does not start a separate paid request to name the session.
+      if (session.model?.providerID === efpDesktopProviderId) return
       const agent = yield* agents.get(Agent.ID.make("title"))
       if (!agent) return
       const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
@@ -157,9 +177,10 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
-      const session = yield* store.get(sessionID)
-      if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID, pin?: EfpModelPin) {
+      const current = yield* store.get(sessionID)
+      if (!current) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+      const session = pin ? { ...current, model: pin.ref } : current
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
 
@@ -168,7 +189,7 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgents] = yield* Effect.all(
+      const [selected, hasWebSearch, fullCodeMode, opencodeApi, codeModeAgentsEnabled] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
@@ -178,6 +199,8 @@ const layer = Layer.effect(
         ],
         { concurrency: "unbounded" },
       )
+      const managedAuto = pin?.autoEffort !== undefined
+      const codeModeAgents = codeModeAgentsEnabled && !managedAuto
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
       const tools = yield* registry.snapshot(policy, {
@@ -185,7 +208,11 @@ const layer = Layer.effect(
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
         api: Context.make(
           CodeModeApi.Service,
-          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+          environment.id === Environment.localID
+            ? opencodeApi && !managedAuto
+              ? api
+              : CodeModeApi.disabled
+            : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
         ...(codeModeAgents ? { agents: Context.make(CodeModeAgents.Service, agentRunner) } : {}),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
@@ -210,6 +237,7 @@ const layer = Layer.effect(
         { concurrency: "unbounded" },
       )
       return {
+        efpModelPin: pin,
         session,
         agent: { ...agent, info: agent.info },
         // Ordered from most to least shared across sessions so the baseline stays a reusable
@@ -234,7 +262,11 @@ const layer = Layer.effect(
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
-      const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
+      const model = yield* resolveModel(
+        selection.session,
+        { kind: "primary", agent: selection.agent.id },
+        selection.efpModelPin,
+      )
       const history = yield* SessionHistory.entriesForRunner(
         db,
         selection.session.id,
@@ -278,6 +310,7 @@ export const node = makeLocationNode({
     CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,
+    ModelResolver.desktopConfigNode,
     Database.node,
     Environment.node,
     FileAccess.node,

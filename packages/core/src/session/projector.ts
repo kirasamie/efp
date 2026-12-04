@@ -1051,6 +1051,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
             files: input.payload.files,
             agents: input.payload.agents,
             skills: input.payload.skills,
+            efpModelPin: input.payload.efpModelPin,
             time,
           })
         if (input.type === "synthetic")
@@ -1162,6 +1163,8 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
+    case SessionEvent.EfpProcess.type:
+      return Effect.void
     case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Synthetic.type:
     case SessionEvent.Skill.Activated.type:

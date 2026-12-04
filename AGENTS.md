@@ -21,6 +21,8 @@ Use the target repository's PR template. Before integration, read PR conversatio
 - Declare package commands in the owning workspace and invoke tools by their CLI names through the package runner. Keep EFP root scripts as entry points.
 - Keep reference code and corporate data local. Translate architecture patterns to the current EFP stack and verify changes independently when the approved project profile calls for it.
 
+- Keep AI integrations provider-neutral. Read the stable connection ID, display name, API origin, and capabilities from typed configuration or a validated catalog. A preset may supply defaults but must not be required for a compatible custom connection. Never use a display label or an unfamiliar model ID to infer an endpoint, credential, modality, or price tier. Bind credentials to the approved endpoint. Treat unsupported capabilities and malformed responses explicitly, keeping manual model IDs available when catalog discovery fails.
+
 ## Live TUI Testing
 
 - Run `bun run dev:live` from a development worktree to test its TUI against the currently elected `opencode` background server and live sessions.
