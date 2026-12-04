@@ -22,7 +22,7 @@ import {
   type ProviderConnectionState,
 } from "@/runtime/platform/efp-provider-connection"
 import { transitionProviderSettings, type ProviderSettingsState } from "./efp-provider-machine"
-import { selectProviderCatalogModels, type LiveProviderCatalog } from "./efp-catalog-view"
+import { acceptProviderCatalogSnapshot, selectProviderCatalogModels, type LiveProviderCatalog } from "./efp-catalog-view"
 
 const errorKeys = {
   "invalid-input": "settings.efpProvider.error.invalid",
@@ -155,7 +155,7 @@ export function EfpProviderSettings(props: {
         if (controller.signal.aborted) return
         setSnapshotCheckedAt(Date.now())
         if (value?.revision === revision) {
-          setSnapshot((previous) => previous?.revision === revision && previous.attemptedAt > value.attemptedAt ? previous : value)
+          setSnapshot((previous) => acceptProviderCatalogSnapshot(previous, value))
         }
       }, (error) => {
         if (!controller.signal.aborted && providerFailure(error) === "stale-profile") setInvalidRevision(revision)
@@ -201,22 +201,24 @@ export function EfpProviderSettings(props: {
 
   /** Loads catalog entries for the saved revision without probing generation. */
   async function loadCatalog(revision: string, attempt: symbol) {
-    const startedAt = Date.now()
     const result = await props.api.catalog(revision, lifetime.signal)
     if (lifetime.signal.aborted || profile()?.revision !== revision) return
 
-    setLiveCatalog({ revision, startedAt, models: result })
-    dispatch({ type: "report", attempt, status: result.length ? "catalogLoaded" : "catalogEmpty" })
+    setLiveCatalog({ revision, successfulSequence: result.catalogSequence, models: result.models })
+    dispatch({ type: "report", attempt, status: result.models.length ? "catalogLoaded" : "catalogEmpty" })
   }
 
   /** Applies a fresh server-calculated profile only to the same settings action. */
   async function configureAutomatic(revision: string, attempt: symbol) {
-    const startedAt = Date.now()
     const result = await props.api.configureAuto(revision, lifetime.signal)
     if (lifetime.signal.aborted || profile()?.revision !== revision) return result.profile
 
     setProfile(result.profile)
-    setLiveCatalog({ revision: result.profile.revision, startedAt, models: result.models })
+    setLiveCatalog({
+      revision: result.profile.revision,
+      successfulSequence: result.catalogSequence,
+      models: result.models,
+    })
     dispatch({ type: "report", attempt, status: "saved" })
     return result.profile
   }

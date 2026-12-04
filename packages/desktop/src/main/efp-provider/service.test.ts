@@ -51,7 +51,12 @@ function fixture(
     catalogStore: {
       read: (revision) => Effect.sync(() => catalog?.revision === revision ? catalog : null),
       replace: (value) => Effect.sync(() => {
-        if (stored?.profile.revision === value.revision) catalog = value
+        if (stored?.profile.revision !== value.revision) return
+        const sequence = (catalog?.sequence ?? 0) + 1
+        const successfulSequence = value.lastFailure === null
+          ? sequence
+          : catalog?.revision === value.revision ? catalog.successfulSequence : null
+        catalog = { ...value, sequence, successfulSequence }
       }),
     },
   })
@@ -214,7 +219,7 @@ test.each([
   await Effect.gen(function* () {
     const service = yield* DesktopProvider.Service
     const saved = yield* service.save(row.input)
-    expect(yield* service.catalog(saved.revision)).toEqual([{ id: "vendor/chat" }])
+    expect((yield* service.catalog(saved.revision)).models).toEqual([{ id: "vendor/chat" }])
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
   expect(local.decryptions()).toBe(row.decryptions)
 })
@@ -253,7 +258,7 @@ test("catalog retains declared capabilities and tolerates missing or unfamiliar 
   await Effect.gen(function* () {
     const service = yield* DesktopProvider.Service
     const saved = yield* service.save(polza)
-    expect(yield* service.catalog(saved.revision)).toEqual([
+    expect((yield* service.catalog(saved.revision)).models).toEqual([
       {
         id: "vendor/known",
         type: "chat",
@@ -336,7 +341,9 @@ test("configureAuto leaves the stored profile intact without a policy", async ()
   await Effect.gen(function* () {
     const service = yield* DesktopProvider.Service
     const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
-    expect(yield* service.configureAuto(saved.revision)).toEqual({ profile: saved, models: [{ id: "vendor/manual" }] })
+    expect(yield* service.configureAuto(saved.revision)).toEqual({
+      profile: saved, models: [{ id: "vendor/manual" }], catalogSequence: 1,
+    })
     expect(yield* service.read()).toEqual(saved)
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
@@ -509,7 +516,7 @@ test("an authenticated catalog cannot return an echoed bearer credential as a mo
   await Effect.gen(function* () {
     const service = yield* DesktopProvider.Service
     const saved = yield* service.save(custom)
-    expect(yield* service.catalog(saved.revision)).toEqual([{ id: "vendor/chat" }])
+    expect((yield* service.catalog(saved.revision)).models).toEqual([{ id: "vendor/chat" }])
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 

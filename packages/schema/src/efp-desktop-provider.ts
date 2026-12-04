@@ -84,8 +84,15 @@ export const ProviderModel = Schema.Struct({
 
 export type ProviderModel = typeof ProviderModel.Type
 
+/** Returns the live catalog and its last known successful storage sequence. */
+export const ProviderCatalogResult = Schema.Struct({
+  models: Schema.Array(ProviderModel),
+  catalogSequence: Schema.NullOr(Schema.Natural),
+})
+export type ProviderCatalogResult = typeof ProviderCatalogResult.Type
+
 /** Returns the saved automatic assignment and the same catalog used to compute it. */
-export const ProviderAutoConfiguration = Schema.Struct({ profile: ProviderProfile, models: Schema.Array(ProviderModel) })
+export const ProviderAutoConfiguration = Schema.Struct({ profile: ProviderProfile, ...ProviderCatalogResult.fields })
 
 export type ProviderAutoConfiguration = typeof ProviderAutoConfiguration.Type
 
@@ -106,8 +113,8 @@ export const ProviderFailure = Schema.Literals([
 
 export type ProviderFailure = typeof ProviderFailure.Type
 
-/** Sanitized catalog state for one saved revision, including the last successful refresh time. */
-export const ProviderCatalogSnapshot = Schema.Struct({
+/** Sanitized catalog data before storage assigns its sequence. */
+export const ProviderCatalogSnapshotData = Schema.Struct({
   revision: Schema.String,
   models: Schema.Array(ProviderModel).check(Schema.isMaxLength(2000)),
   refreshedAt: Schema.NullOr(Schema.Natural),
@@ -116,6 +123,15 @@ export const ProviderCatalogSnapshot = Schema.Struct({
   lastFailure: Schema.NullOr(ProviderFailure),
   addedIds: Schema.Array(Schema.String).check(Schema.isMaxLength(2000)),
   unavailableIds: Schema.Array(Schema.String).check(Schema.isMaxLength(2000)),
+})
+
+export type ProviderCatalogSnapshotData = typeof ProviderCatalogSnapshotData.Type
+
+/** Storage-sequenced catalog snapshot for one saved revision. */
+export const ProviderCatalogSnapshot = Schema.Struct({
+  ...ProviderCatalogSnapshotData.fields,
+  sequence: Schema.Natural,
+  successfulSequence: Schema.NullOr(Schema.Natural),
 })
 
 export type ProviderCatalogSnapshot = typeof ProviderCatalogSnapshot.Type

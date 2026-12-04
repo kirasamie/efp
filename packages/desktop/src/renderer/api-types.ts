@@ -1,5 +1,5 @@
 import type {
-  ProviderAutoConfiguration, ProviderCatalogSnapshot, ProviderModel, ProviderProfile, ProviderSave,
+  ProviderAutoConfiguration, ProviderCatalogResult, ProviderCatalogSnapshot, ProviderProfile, ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@opencode/app/desktop-menu"
 import type { DesktopNativeBundle } from "@opencode/app/i18n/desktop-native"
@@ -23,7 +23,7 @@ export type ElectronAPI = {
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     activate(revision: string): Promise<void>
-    catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
+    catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>
     catalogSnapshot(revision: string, signal?: AbortSignal): Promise<ProviderCatalogSnapshot | null>
     configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
