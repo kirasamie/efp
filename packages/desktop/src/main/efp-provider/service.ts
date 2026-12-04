@@ -305,6 +305,39 @@ export const layer = Layer.effect(
       (!model.outputModalities || model.outputModalities.includes("text")) &&
       model.capabilities?.tools !== "rejected" && model.capabilities?.tools !== "ignored"
 
+    /** Rebuilds the verified selection without probing or assigning an unverified model. */
+    const retainedCalibration = (profile: ProviderProfile, available?: ReadonlySet<string>) => {
+      const retained: VerifiedEffortCandidate[] = []
+      for (const effort of efforts) {
+        const id = profile.autoModels?.[effort]
+        if (id && (!available || available.has(id))) retained.push({ id, deepest: effort })
+      }
+      return selectVerifiedEfforts(retained)
+    }
+
+    /** Persists a server-selected profile using the current connection and saved credential. */
+    const saveAutomatic = (profile: ProviderProfile, resolved: ReturnType<typeof resolveDesktopAutoProfile>) => save({
+      kind: profile.kind,
+      name: profile.name,
+      baseUrl: profile.baseUrl,
+      modelId: null,
+      assignmentMode: "automatic",
+      key: null,
+      expectedRevision: profile.revision,
+    }, resolved)
+
+    /** Repairs duplicate assignments written by older Auto versions before exposing their routes. */
+    const readProfile = Effect.gen(function* () {
+      const profile = (yield* deps.read())?.profile ?? null
+      if (profile?.assignmentMode !== "automatic") return profile
+      const assigned = Object.values(profile.autoModels ?? {})
+      const policyVersion = profile.policyVersion
+      if ((policyVersion !== calibrationVersion && policyVersion !== legacyCalibrationVersion) ||
+        new Set(assigned).size === assigned.length) return profile
+
+      return yield* saveAutomatic(profile, { ...retainedCalibration(profile), policyVersion })
+    })
+
     /** Tries a bounded number of catalog candidates against the saved endpoint. */
     const calibrateAuto = Effect.fnUntraced(function* (revision: string, models: readonly ProviderModel[]) {
       const current = yield* configured(revision)
@@ -346,7 +379,7 @@ export const layer = Layer.effect(
     })
 
     return Service.of({
-      read: () => deps.read().pipe(Effect.map((record) => record?.profile ?? null)),
+      read: () => writes.withPermit(readProfile),
       save: (input) => writes.withPermit(save(input)),
       catalog: (revision) => catalogReads.withPermit(Effect.gen(function* () {
         const models = yield* loadCatalog(revision)
@@ -370,19 +403,10 @@ export const layer = Layer.effect(
           )
         } else if (current.profile.policyVersion === calibrationVersion || current.profile.policyVersion === legacyCalibrationVersion) {
           const available = new Set(models.filter(eligibleForCalibration).map((model) => model.id))
-          const autoModels: Partial<Record<(typeof efforts)[number], string>> = {}
-          const autoWorkerModels: typeof autoModels = {}
-          for (const effort of efforts) {
-            const assigned = current.profile.autoModels?.[effort]
-            const worker = current.profile.autoWorkerModels?.[effort]
-            if (assigned && available.has(assigned)) {
-              autoModels[effort] = assigned
-              if (worker && available.has(worker)) autoWorkerModels[effort] = worker
-            }
-          }
-          const modelIds = [...new Set([...Object.values(autoModels), ...Object.values(autoWorkerModels)])]
-          if (modelIds.length < (current.profile.modelIds?.length ?? 0))
-            resolved = { autoModels, autoWorkerModels, modelIds, policyVersion: current.profile.policyVersion }
+          const selection = retainedCalibration(current.profile, available)
+          if (efforts.some((effort) => selection.autoModels[effort] !== current.profile.autoModels?.[effort] ||
+            selection.autoWorkerModels[effort] !== current.profile.autoWorkerModels?.[effort]))
+            resolved = { ...selection, policyVersion: current.profile.policyVersion }
         } else if (policy) {
           resolved = resolveDesktopAutoProfile(policy, models)
         }
@@ -390,15 +414,7 @@ export const layer = Layer.effect(
           const catalogSequence = yield* rememberCatalog(revision, models)
           return { profile: current.profile, models, catalogSequence }
         }
-        const profile = yield* writes.withPermit(save({
-          kind: current.profile.kind,
-          name: current.profile.name,
-          baseUrl: current.profile.baseUrl,
-          modelId: null,
-          assignmentMode: "automatic",
-          key: null,
-          expectedRevision: revision,
-        }, resolved))
+        const profile = yield* writes.withPermit(saveAutomatic(current.profile, resolved))
         if (calibrate && calibrationCursor?.revision === revision) {
           calibrationCursor = { ...calibrationCursor, revision: profile.revision }
         }

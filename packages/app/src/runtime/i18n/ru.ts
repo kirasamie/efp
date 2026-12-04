@@ -527,7 +527,7 @@ export const dict = {
   "settings.efpProvider.catalogMoreChanges": "Других ID моделей: {{count}}",
   "settings.efpProvider.catalogRevisionChanged": "Подключение изменилось в другом окне. Скопируйте нужные несохранённые правки и заново откройте настройки AI API, чтобы загрузить текущее подключение.",
   "settings.efpProvider.configureManually": "Настроить вручную",
-  "settings.efpProvider.automaticHint": "Сохраните подключение и нажмите «Настроить Auto», чтобы проверить модели из каталога. Загрузка каталога обновляет список моделей.",
+  "settings.efpProvider.automaticHint": "Сохраните подключение и нажмите «Настроить Auto». Для каждого уровня нужна отдельная проверенная модель. Если уровни остались пустыми, повторите настройку для следующей группы.",
   "settings.efpProvider.autoEffort.low": "Low",
   "settings.efpProvider.autoEffort.standard": "Standard",
   "settings.efpProvider.autoEffort.high": "High",

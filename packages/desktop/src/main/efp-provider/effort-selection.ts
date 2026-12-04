@@ -7,7 +7,7 @@ export interface VerifiedEffortCandidate {
   readonly estimatedPrice?: number
 }
 
-/** Prefers the least expensive verified model, using a stable ID tie-breaker within each band. */
+/** Assigns distinct verified models, reserving eligible candidates for stricter bands first. */
 export function selectVerifiedEfforts(candidates: readonly VerifiedEffortCandidate[]) {
   const ranked = [...candidates].sort((a, b) => {
     if (a.estimatedPrice !== undefined && b.estimatedPrice !== undefined) {
@@ -21,15 +21,32 @@ export function selectVerifiedEfforts(candidates: readonly VerifiedEffortCandida
 
   const autoModels: Partial<Record<EfpDesktopEffort, string>> = {}
   const autoWorkerModels: Partial<Record<EfpDesktopEffort, string>> = {}
-  const modelIds = new Set<string>()
-  for (const [position, effort] of efpDesktopEfforts.entries()) {
-    const model = ranked.find((candidate) => efpDesktopEfforts.indexOf(candidate.deepest) >= position)
+  const assigned = new Map<string, VerifiedEffortCandidate>()
+  const filled = new Set<EfpDesktopEffort>()
+  for (const effort of [...efpDesktopEfforts].reverse()) {
+    const position = efpDesktopEfforts.indexOf(effort)
+    const model = ranked.find((candidate) =>
+      !assigned.has(candidate.id) && efpDesktopEfforts.indexOf(candidate.deepest) >= position,
+    )
     if (!model) continue
+
+    filled.add(effort)
+    assigned.set(model.id, model)
+  }
+  const byStrength = ranked.filter((candidate) => assigned.get(candidate.id) === candidate).sort((a, b) =>
+    efpDesktopEfforts.indexOf(a.deepest) - efpDesktopEfforts.indexOf(b.deepest),
+  )
+  const modelIds: string[] = []
+  for (const [position, effort] of efpDesktopEfforts.entries()) {
+    if (!filled.has(effort)) continue
+    const model = byStrength.shift()
+    if (!model) continue
+
     autoModels[effort] = model.id
-    modelIds.add(model.id)
+    modelIds.push(model.id)
     const preceding = efpDesktopEfforts[position - 1]
     const worker = preceding && autoModels[preceding]
-    if (worker && worker !== model.id) autoWorkerModels[effort] = worker
+    if (worker) autoWorkerModels[effort] = worker
   }
-  return { autoModels, autoWorkerModels, modelIds: [...modelIds] }
+  return { autoModels, autoWorkerModels, modelIds }
 }

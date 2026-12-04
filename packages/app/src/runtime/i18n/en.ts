@@ -1439,7 +1439,7 @@ export const dict = {
   "settings.efpProvider.catalogMoreChanges": "Additional model IDs: {{count}}",
   "settings.efpProvider.catalogRevisionChanged": "The connection changed in another window. Copy any unsaved edits you want to keep, then reopen AI API settings to load the current connection.",
   "settings.efpProvider.configureManually": "Configure manually",
-  "settings.efpProvider.automaticHint": "Save your connection, then select Set up Auto to test models from the catalog. Loading the catalog alone refreshes the list.",
+  "settings.efpProvider.automaticHint": "Save your connection, then select Set up Auto. Each effort needs a different verified model. If an effort is still empty, run setup again to test the next batch.",
   "settings.efpProvider.autoEffort.low": "Low",
   "settings.efpProvider.autoEffort.standard": "Standard",
   "settings.efpProvider.autoEffort.high": "High",

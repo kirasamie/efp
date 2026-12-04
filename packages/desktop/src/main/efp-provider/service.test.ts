@@ -72,6 +72,14 @@ function fixture(
       if (!stored) throw new Error("Missing fixture profile")
       stored = { ...stored, profile: { ...stored.profile, baseUrl } }
     },
+    replaceAssignments: (assignments: Pick<ProviderRecord["profile"], "autoModels" | "modelIds" | "policyVersion">) => {
+      if (!stored) throw new Error("Missing fixture profile")
+      const credential = JSON.parse(new TextDecoder().decode(stored.encrypted))
+      stored = {
+        profile: { ...stored.profile, ...assignments },
+        encrypted: new TextEncoder().encode(JSON.stringify({ ...credential, ...assignments })),
+      }
+    },
   }
 }
 
@@ -398,7 +406,7 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
         return
       }
       const { profile } = yield* calibration
-      expect(profile.autoModels).toEqual({ low: "team-coder", standard: "team-coder", high: "team-coder" })
+      expect(profile.autoModels).toEqual({ high: "team-coder" })
       expect(profile.modelIds).toEqual(["team-coder"])
       expect((yield* service.configureAuto(profile.revision)).profile).toEqual(profile)
       supportsTools = false
@@ -426,6 +434,23 @@ test("repeating setup tries the next batch without exceeding the per-attempt lim
     expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
     expect(queried).toEqual(["first", "fourth", "second", "third"])
   }).pipe(Effect.provide(layer)))
+})
+
+test("repairs duplicate sealed Auto routes on read without calling the provider", async () => {
+  const local = fixture()
+  await Effect.runPromise(Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    local.replaceAssignments({
+      autoModels: { low: "same", standard: "same", high: "same" },
+      modelIds: ["same"],
+      policyVersion: "calibration:efforts-v2",
+    })
+    const repaired = yield* service.read()
+    expect(repaired?.revision).not.toBe(saved.revision)
+    expect(repaired?.autoModels).toEqual({ high: "same" })
+    expect(yield* service.read()).toEqual(repaired)
+  }).pipe(Effect.provide(local.layer)))
 })
 
 test("retries a transiently unavailable candidate without repeating the completed paid probe", async () => {

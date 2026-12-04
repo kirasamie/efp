@@ -13,12 +13,24 @@ test("keeps price and verified capabilities independent for each Effort", () => 
   })
 })
 
-test("does not inflate a result or require different models for verified Efforts", () => {
+test("reserves a lone model for its strongest verified Effort", () => {
   expect(selectVerifiedEfforts([
     { id: "same", deepest: "standard" },
   ])).toEqual({
-    autoModels: { low: "same", standard: "same" },
+    autoModels: { standard: "same" },
     autoWorkerModels: {},
     modelIds: ["same"],
+  })
+})
+
+test("uses a cheaper eligible model once and leaves unverified levels empty", () => {
+  expect(selectVerifiedEfforts([
+    { id: "lower-cost", deepest: "high", estimatedPrice: 1 },
+    { id: "higher-cost", deepest: "high", estimatedPrice: 2 },
+    { id: "lower-cost", deepest: "low", estimatedPrice: 1 },
+  ])).toEqual({
+    autoModels: { standard: "lower-cost", high: "higher-cost" },
+    autoWorkerModels: { high: "lower-cost" },
+    modelIds: ["lower-cost", "higher-cost"],
   })
 })
