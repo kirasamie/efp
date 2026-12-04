@@ -64,6 +64,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const command = useCommand()
   const language = useLanguage()
   const platform = usePlatform()
+  const providerAvailable = () => !platform.efpProviderConnection || platform.efpProviderConnection.state() === "available"
+  const sendAvailable = () => available() && providerAvailable()
   const serverSDK = useServerSDK()
   const tabs = useTabs()
   const prompt = adapter.state
@@ -353,7 +355,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const submitView = createMemo(() => composerSubmitView(submission.state()))
 
   const commentSendable = () =>
-    available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
+    sendAvailable() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
 
   const controller = createComposerEditor({
     store: prompt.store,
@@ -548,7 +550,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         keybind: () => command.keybindParts("model.speed.cycle"),
       },
       submit: {
-        available,
+        available: sendAvailable,
         stopping,
         held: () => submitView().held,
         busy: () => submitView().busy,
@@ -573,7 +575,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
               }
             : undefined,
         onSubmit: (submitOptions) => {
-          if (!available()) return
+          if (!sendAvailable()) return
           const queue = options?.queue
 
           if (queue?.undoing()) return

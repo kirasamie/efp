@@ -15,6 +15,7 @@ const failureMessage: Record<NonNullable<WorkflowProviderAttempt["failure"]>, st
   "provider-auth": "Провайдер отклонил ключ.",
   "provider-rate-limit": "Провайдер ограничил частоту запросов.",
   "provider-timeout": "Истекло время ожидания.",
+  "provider-reasoning-unsupported": "Для подключения не задан формат передачи уровня reasoning.",
   "provider-unavailable": "Провайдер недоступен.",
   "provider-invalid-response": "Провайдер вернул неожиданный ответ.",
 }

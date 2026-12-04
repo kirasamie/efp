@@ -31,6 +31,7 @@ const stepLabels = {
 const failures = {
   "provider-timeout": "Истекло время ожидания ответа роли.",
   "provider-rate-limit": "Роль достигла лимита запросов.",
+  "provider-reasoning-unsupported": "Для подключения не задан формат передачи уровня reasoning.",
   "provider-unavailable": "Исполнитель роли недоступен.",
   "invalid-role-response": "Ответ роли не соответствует контракту.",
   "clarification-unavailable": "Не удалось сохранить уточнение для этого запуска.",

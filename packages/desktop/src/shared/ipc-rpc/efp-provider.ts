@@ -6,6 +6,7 @@ import { Rpc, RpcGroup } from "effect/rpc"
 export const EfpProviderRpcs = RpcGroup.make(
   Rpc.make("EfpProviderRead", { success: Schema.NullOr(ProviderProfile), error: ProviderFailure }),
   Rpc.make("EfpProviderSave", { payload: ProviderSave, success: ProviderProfile, error: ProviderFailure }),
+  Rpc.make("EfpProviderActivate", { payload: { revision: Schema.String }, error: ProviderFailure }),
   Rpc.make("EfpProviderCatalog", {
     payload: { revision: Schema.String },
     success: Schema.Array(ProviderModel),

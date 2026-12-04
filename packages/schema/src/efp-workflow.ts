@@ -175,6 +175,7 @@ export const WorkflowProviderAttempt = Schema.Struct({
     Schema.Literals([
       "provider-auth",
       "provider-rate-limit",
+      "provider-reasoning-unsupported",
       "provider-timeout",
       "provider-unavailable",
       "provider-invalid-response",

@@ -5,6 +5,7 @@ import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
 import type { DraftStore } from "@/runtime/persistence/drafts"
 import type { Bridge } from "@opencode/plugin/gui/host"
+import { createProviderConnection } from "./efp-provider-connection"
 
 type PickerPaths = string | string[] | null
 
@@ -43,6 +44,8 @@ type PlatformBase = {
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
     configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
+    /** Reloads the service catalog after a persisted settings change. */
+    activate?(revision: string): Promise<void>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
   }
 
@@ -202,6 +205,9 @@ export type Platform = PlatformBase &
 export const { use: usePlatform, provider: PlatformProvider } = createSimpleContext({
   name: "Platform",
   init: (props: { value: Platform }) => {
-    return props.value
+    return {
+      ...props.value,
+      efpProviderConnection: props.value.efpProvider ? createProviderConnection(props.value.efpProvider) : undefined,
+    }
   },
 })

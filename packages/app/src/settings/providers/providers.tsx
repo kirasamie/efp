@@ -493,7 +493,13 @@ export const SettingsProviders: Component<{
 
       <div class="settings-tab-body settings-tab-body--sectioned settings-providers">
         <Show when={platform.efpProvider} keyed>
-          {(api) => <EfpProviderSettings api={api} />}
+          {(api) => (
+            <EfpProviderSettings
+              api={api}
+              onConnectionChange={platform.efpProviderConnection?.dispatch}
+              connectionState={platform.efpProviderConnection?.state}
+            />
+          )}
         </Show>
         <div class="settings-section" data-component="connected-providers-section">
           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>

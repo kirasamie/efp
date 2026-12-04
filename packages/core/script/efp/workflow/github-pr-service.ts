@@ -43,16 +43,17 @@ const Checks = Schema.Struct({
   ),
 })
 
-const required = new Map([
-  [".github/workflows/efp-workflow.yml", "EFP workflow checks"],
-  [".github/workflows/efp-pr-template.yml", "EFP PR template"],
-  [".github/workflows/check-test.yml", "check-test"],
-  [".github/workflows/check-bot-scope.yml", "check-bot-scope"],
-])
-
 type Finding = WorkflowGithubPrSnapshot["findings"][number]
 type Pull = typeof Pull.Type
 type Run = typeof Run.Type
+
+/** Defines the consuming project's review rules independently of GitHub transport. */
+export interface GithubPrPolicy {
+  readonly targetBranch: string
+  readonly requiredWorkflows: ReadonlyMap<string, string>
+  readonly blockingLabel: (name: string) => boolean
+  readonly complianceComment: (login: string, body: string) => boolean
+}
 
 /** GitHub adapter configuration belongs to the backend and accepts an offline transport for tests. */
 export interface GithubPrConfig {
@@ -134,18 +135,24 @@ const decodeFiles = Schema.decodeUnknownSync(Schema.Array(File))
 const decodeChecks = Schema.decodeUnknownSync(Checks)
 
 /** Checks immutable identity and the applicable release target. */
-function matchesPull(pull: Pull, repository: string, number: number, branch: string) {
+function matchesPull(pull: Pull, repository: string, number: number, branch: string, targetBranch: string) {
   return (
     pull.number === number &&
     pull.head.repo?.full_name.toLowerCase() === repository &&
     pull.base.repo.full_name.toLowerCase() === repository &&
-    pull.base.ref === "develop" &&
+    pull.base.ref === targetBranch &&
     pull.head.ref === branch
   )
 }
 
 /** Computes one result per trusted workflow from its latest run on this branch and revision. */
-function workflowFindings(runs: readonly Run[], input: WorkflowGithubPrRequest, branch: string, repo: string) {
+function workflowFindings(
+  runs: readonly Run[],
+  input: WorkflowGithubPrRequest,
+  branch: string,
+  repo: string,
+  required: GithubPrPolicy["requiredWorkflows"],
+) {
   const latest = new Map<string, Run>()
   for (const run of runs) {
     if (run.head_sha !== input.headSha || run.event !== "pull_request" || run.head_branch !== branch) continue
@@ -173,20 +180,18 @@ function discussionFindings(
   inline: readonly (typeof Inline.Type)[],
   reviews: readonly (typeof Review.Type)[],
   url: string,
+  policy: GithubPrPolicy,
 ) {
   const findings: Finding[] = []
   for (const { name } of pull.labels) {
-    if (/^(?:needs:(?:compliance|title|issue)|do.?not.?merge|blocked)$/i.test(name)) {
+    if (policy.blockingLabel(name)) {
       findings.push({ label: "Активная блокирующая метка PR", state: "blocked", url })
       break
     }
   }
   const bots = comments.filter(({ user }) => user?.type === "Bot")
   const compliance = bots
-    .filter(
-      ({ user, body }) =>
-        user?.login.toLowerCase() === "github-actions[bot]" && body.includes("<!-- issue-compliance -->"),
-    )
+    .filter(({ user, body }) => user && policy.complianceComment(user.login, body))
     .at(-1)
   if (compliance) {
     findings.push({ label: "Замечание бота по шаблону", state: "blocked", url: url + "#issuecomment-" + compliance.id })
@@ -228,6 +233,7 @@ function additionalFindings(
   files: readonly (typeof File.Type)[],
   checks: (typeof Checks.Type)["check_runs"],
   url: string,
+  required: GithubPrPolicy["requiredWorkflows"],
 ) {
   const findings: Finding[] = []
   const isWorkflowSource = (path: string) => required.has(path) || path.startsWith(".github/actions/")
@@ -249,6 +255,7 @@ async function inspectPull(
   input: WorkflowGithubPrRequest,
   branch: string,
   reader: ReturnType<typeof githubReader>,
+  policy: GithubPrPolicy,
 ): Promise<WorkflowGithubPrSnapshot> {
   const path = "/pulls/" + input.pullNumber
   const url = "https://github.com/" + repository + "/pull/" + input.pullNumber
@@ -258,7 +265,7 @@ async function inspectPull(
     findings: readonly Finding[],
   ) => ({ state, headSha, pullUrl: url, checkedAt: Date.now(), findings })
   const { data: before } = await reader.get(path, decodePull)
-  if (!matchesPull(before, repository, input.pullNumber, branch)) {
+  if (!matchesPull(before, repository, input.pullNumber, branch, policy.targetBranch)) {
     return snapshot("blocked", null, [{ label: "PR относится к другой ветке или репозиторию", state: "blocked", url }])
   }
   if (before.head.sha !== input.headSha) {
@@ -288,7 +295,7 @@ async function inspectPull(
   ])
   const { data: after } = await reader.get(path, decodePull)
   if (
-    !matchesPull(after, repository, input.pullNumber, branch) ||
+    !matchesPull(after, repository, input.pullNumber, branch, policy.targetBranch) ||
     after.head.sha !== input.headSha ||
     after.draft ||
     after.state !== "open" ||
@@ -310,9 +317,9 @@ async function inspectPull(
   }
 
   const findings = [
-    ...additionalFindings(files, checks, url),
-    ...workflowFindings(runs, input, branch, repository),
-    ...discussionFindings(after, comments, inline, reviews, url),
+    ...additionalFindings(files, checks, url, policy.requiredWorkflows),
+    ...workflowFindings(runs, input, branch, repository, policy.requiredWorkflows),
+    ...discussionFindings(after, comments, inline, reviews, url, policy),
   ]
   if (findings.some(({ state }) => state === "blocked")) return snapshot("blocked", input.headSha, findings)
   if (findings.some(({ state }) => state === "pending")) return snapshot("pending", input.headSha, findings)
@@ -320,7 +327,7 @@ async function inspectPull(
 }
 
 /** Provides a public-repository inspector with a bounded deadline and sanitized failures. */
-export function githubPrLayer(config?: GithubPrConfig) {
+export function githubPrLayer(policy: GithubPrPolicy, config?: GithubPrConfig) {
   const repository = config?.repository.trim().toLowerCase()
   const request = config?.fetch ?? fetch
   const unavailable = (label: string): WorkflowGithubPrSnapshot => ({
@@ -339,7 +346,7 @@ export function githubPrLayer(config?: GithubPrConfig) {
         const group = new AbortController()
         try {
           const combined = AbortSignal.any([signal, group.signal])
-          return await inspectPull(repository, input, branch, githubReader(repository, request, combined))
+          return await inspectPull(repository, input, branch, githubReader(repository, request, combined), policy)
         } finally {
           group.abort()
         }

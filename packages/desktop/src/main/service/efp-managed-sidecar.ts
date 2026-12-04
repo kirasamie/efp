@@ -62,7 +62,7 @@ export const startEfpManagedSidecar = Effect.fnUntraced(function* (
       orElse: () => Effect.fail(new Error("EFP sidecar readiness timed out")),
     }),
   )
-  return { url, password }
+  return { url, password, managedRevision: approved.revision }
 })
 
 /** Reads only the first bounded readiness frame and keeps draining stdout afterward. */

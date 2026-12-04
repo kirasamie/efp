@@ -5,7 +5,7 @@ import { desktopTraceHttp } from "./desktop-trace-http"
 import { desktopTraceSourceLayer, type DesktopTraceConfig } from "./desktop-trace-source"
 import { gitWorkspaceLayer } from "./git-workspace"
 import { githubPrHttp } from "./github-pr-http"
-import { githubPrLayer, type GithubPrConfig } from "./github-pr-service"
+import { githubPrLayer, type GithubPrConfig, type GithubPrPolicy } from "./github-pr-service"
 import { failureResponse, isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import { providerAttemptHttp } from "./provider-attempt-http"
 import { providerObservationLayer, type ProviderObservationConfig } from "./provider-observation"
@@ -32,6 +32,20 @@ const decodeHistory = Schema.decodeUnknownEffect(
 )
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const allowedHistoryParams = new Set(["limit", "cursor"])
+
+/** Applies the EFP integration branch and CI rules to its GitHub inspector. */
+const githubReviewPolicy: GithubPrPolicy = {
+  targetBranch: "develop",
+  requiredWorkflows: new Map([
+    [".github/workflows/efp-workflow.yml", "EFP workflow checks"],
+    [".github/workflows/efp-pr-template.yml", "EFP PR template"],
+    [".github/workflows/check-test.yml", "check-test"],
+    [".github/workflows/check-bot-scope.yml", "check-bot-scope"],
+  ]),
+  blockingLabel: (name) => /^(?:needs:(?:compliance|title|issue)|do.?not.?merge|blocked)$/i.test(name),
+  complianceComment: (login, body) =>
+    login.toLowerCase() === "github-actions[bot]" && body.includes("<!-- issue-compliance -->"),
+}
 
 /** Builds the local workflow HTTP routes over a single shared run service. */
 export function startWorkflowRoutes(options: {
@@ -65,7 +79,7 @@ export function startWorkflowRoutes(options: {
       runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), store))),
       providerTextLayer(options.providerConfig, options.providerOptions),
       providerObservationLayer(options.observationConfig),
-      githubPrLayer(options.githubPr),
+      githubPrLayer(githubReviewPolicy, options.githubPr),
       desktopTraceSourceLayer(options.desktopTrace, options.repoRoot),
       store,
       options.researchRoles ?? (live ? researchProviderLayer(live, options.providerOptions) : researchFixtureLayer),

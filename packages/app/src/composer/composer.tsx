@@ -14,6 +14,9 @@ import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useUsageFormat } from "@/usage/format"
+import { usePlatform } from "@/runtime/platform/platform"
+import type { ProviderConnectionState } from "@/runtime/platform/efp-provider-connection"
+import { useSettingsDialog } from "@/settings/command"
 import type { ModelBadge } from "@/usage/limits"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
@@ -34,6 +37,11 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const platform = usePlatform()
+  const setupNotice = () => {
+    const state = platform.efpProviderConnection?.state()
+    if (state === "required" || state === "model-required" || state === "failed") return state
+  }
 
   const modelName = () => {
     const preview = props.model.model.preview
@@ -62,6 +70,9 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
+      <Show when={!props.readOnly && setupNotice()}>
+        {(state) => <ProviderSetupNotice state={state()} />}
+      </Show>
       <ComposerEditor
         controller={props.model}
         borderUnderlay={props.borderUnderlay}
@@ -90,6 +101,25 @@ export function Composer(props: {
           />
         }
       />
+    </div>
+  )
+}
+
+/** Guides the user to the provider settings while their draft remains open. */
+function ProviderSetupNotice(props: { state: Extract<ProviderConnectionState, "required" | "model-required" | "failed"> }) {
+  const language = useLanguage()
+  const openSettings = useSettingsDialog("providers")
+  const messages = {
+    required: "settings.efpProvider.connectBeforeSending",
+    "model-required": "settings.efpProvider.selectBeforeSending",
+    failed: "settings.efpProvider.retryBeforeSending",
+  } as const
+  return (
+    <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-v2-border-border-base p-2 text-12-medium">
+      <span>{language.t(messages[props.state])}</span>
+      <Button type="button" size="small" onClick={openSettings}>
+        {language.t("settings.efpProvider.openSettings")}
+      </Button>
     </div>
   )
 }

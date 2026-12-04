@@ -1,17 +1,16 @@
 export * as Session from "./session.js"
 
-import { DateTime, Effect, Fiber, Option, Scope } from "effect"
+import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import type { EfpModelPin } from "@opencode/schema/session-message"
-import { efpDesktopAutoEffort, efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
-import { ModelResolver } from "../model-resolver.js"
+import { ManagedModel } from "../managed-model.js"
 import { ShellResult } from "../shell/result.js"
 import type { Skill } from "../skill.js"
 import {
@@ -56,7 +55,7 @@ export const make = Effect.fn("Session.make")(function* () {
   const admission = yield* SessionInbox.Service
   const fs = yield* FSUtil.Service
   const scope = yield* Scope.Scope
-  const desktop = Option.getOrUndefined(yield* Effect.serviceOption(ModelResolver.DesktopConfig))?.model
+  const managedModels = yield* ManagedModel.policy
 
   const get = Effect.fn("Session.get")(function* (sessionID: SessionSchema.ID) {
     const session = yield* store.get(sessionID)
@@ -198,29 +197,29 @@ export const make = Effect.fn("Session.make")(function* () {
               if (session.revert) yield* SessionRevert.commit(bus, session)
 
               // Explicit Desktop choices start a new route; older mid-turn steers inherit the active one.
-              const requested = desktop ? input.efpModel : undefined
+              const requested = managedModels.active ? input.efpModel : undefined
               const ref = requested ?? session.model
-              const desktopTurn = desktop !== undefined || ref?.providerID === efpDesktopProviderId
+              const managed = managedModels.forProvider(ref?.providerID)
               const startsTurn =
                 input.efpDelegation !== undefined ||
                 requested !== undefined ||
-                (desktopTurn && (item.delivery === "queue" || !(yield* execution.isActive(sessionID))))
-              const effort = ref?.providerID === efpDesktopProviderId ? efpDesktopAutoEffort(ref.id) : undefined
-              const assigned = effort === undefined ? undefined : desktop?.autoModels?.[effort]
-              const workerModelId = effort === undefined ? undefined : desktop?.autoWorkerModels?.[effort]
+                ((managedModels.active || managed !== undefined) &&
+                  (item.delivery === "queue" || !(yield* execution.isActive(sessionID))))
+              const effort = ref && managed?.autoEffort(ref.id)
+              const route = effort === undefined ? undefined : managed?.connection?.route(effort)
               const efpModelPin =
                 input.efpDelegation ??
                 (!startsTurn
                   ? undefined
-                  : ref?.providerID === efpDesktopProviderId
+                  : ref && managed
                     ? {
                         ref:
-                          assigned === undefined
+                          route?.decision === undefined
                             ? ref
-                            : Model.Ref.make({ providerID: ref.providerID, id: Model.ID.make(assigned) }),
-                        revision: desktop?.revision ?? null,
+                            : Model.Ref.make({ providerID: ref.providerID, id: Model.ID.make(route.decision) }),
+                        revision: managed.connection?.revision ?? null,
                         ...(effort === undefined ? {} : { autoEffort: effort }),
-                        ...(workerModelId === undefined ? {} : { workerModelId }),
+                        ...(route?.worker === undefined ? {} : { workerModelId: route.worker }),
                       }
                     : requested
                       ? { ref: requested, revision: null }

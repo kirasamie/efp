@@ -1,6 +1,6 @@
 export * as ModelResolver from "./model-resolver.js"
 
-import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   DecisionModel,
   DecisionModelCompatibility,
@@ -14,11 +14,12 @@ import {
   VideoModelSchema,
 } from "@opencode/ai/effect"
 import { Auth, mergeTransport } from "@opencode/ai/route"
-import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
+import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
-import { efpDesktopModelUrl, efpDesktopProviderId, type EfpDesktopModel } from "@opencode/schema/efp-desktop-runtime"
+import type { EfpDesktopModel } from "@opencode/schema/efp-desktop-runtime"
 import { Integration } from "./integration.js"
+import { ManagedModel } from "./managed-model.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
@@ -513,21 +514,17 @@ export const resolveModel = (
 
 export const hasPackage = (model: Info) => Boolean(model.package)
 
-/** Supplies the private Desktop model capability from the trusted process composition root. */
-export class DesktopConfig extends Context.Service<DesktopConfig, { readonly model?: EfpDesktopModel }>()(
-  "opencode/ModelResolver/DesktopConfig",
-) {}
-
 /** Creates the closed Desktop model configuration layer. */
-export const desktopConfigured = (model?: EfpDesktopModel) => Layer.succeed(DesktopConfig, DesktopConfig.of({ model }))
+export const desktopConfigured = (model?: EfpDesktopModel) =>
+  Layer.succeed(ManagedModel.Service, ManagedModel.desktopPolicy(model))
 
-export const desktopConfigNode = makeGlobalNode({ service: DesktopConfig, layer: desktopConfigured(), deps: [] })
+export const desktopConfigNode = ManagedModel.node
 
 /** Resolves catalog selections into runtime models for the current Location. */
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const desktop = Option.getOrUndefined(yield* Effect.serviceOption(DesktopConfig))?.model
+    const managedModels = yield* ManagedModel.policy
     const providers = yield* Provider.Service
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
@@ -551,18 +548,16 @@ export const layer = Layer.effect(
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      if (selected.providerID === efpDesktopProviderId) {
-        const packageName = "@opencode/ai/providers/openai-compatible"
-        if (
-          !desktop ||
-          !(selected.id === desktop.modelId || desktop.modelIds?.includes(selected.id)) ||
-          (variant !== undefined && variant !== "default")
-        )
+      const managed = managedModels.forProvider(selected.providerID)
+      if (managed) {
+        const connection = managed.connection
+        const packageName = managed.transportPackage
+        if (!connection?.permits(selected.id, variant))
           return yield* new ModelConfigurationError({
             providerID: selected.providerID,
             modelID: selected.id,
             package: packageName,
-            detail: "Select the saved EFP Desktop model and restart the local connection if it changed.",
+            detail: "Select a model approved by the managed connection and reconnect if it changed.",
           })
         const model = yield* fromCatalogModel(
           {
@@ -570,7 +565,7 @@ export const layer = Layer.effect(
             package: packageName,
             canonical: undefined,
             modelID: selected.id,
-            settings: { baseURL: efpDesktopModelUrl, apiKey: false },
+            settings: { baseURL: connection.baseURL, apiKey: false },
             headers: undefined,
             body: undefined,
           },
@@ -583,7 +578,7 @@ export const layer = Layer.effect(
           capabilities: selected.capabilities,
           cost: selected.cost,
           limit: selected.limit,
-          fetch: desktop.fetch,
+          fetch: connection.fetch,
           transport: "http" as const,
         }
       }
@@ -621,7 +616,7 @@ export const layer = Layer.effect(
       const info = (yield* models.available([type])).find(
         (model) => model.providerID === ref.providerID && model.id === ref.id,
       )
-      if (!info || info.providerID === efpDesktopProviderId) return undefined
+      if (!info || managedModels.forProvider(info.providerID)) return undefined
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
       // Same no-key rule as chat in `load`. A built image or decision model can't have its auth swapped like chat,
       // so the package gets `apiKey: false` up front and builds the model without auth.

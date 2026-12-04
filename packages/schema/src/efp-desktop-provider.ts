@@ -1,40 +1,22 @@
 import { Schema } from "effect"
 import { EfpDesktopAutoModels } from "./efp-desktop-runtime.js"
 
-/** The supported presets share the OpenAI-compatible provider contract. */
+/** Older installation records retain their original kind until saved as a custom connection. */
 export const ProviderKind = Schema.Literals(["custom", "polza", "openrouter"])
 
 /** Selects the source of model assignments in settings, independently of the chat mode. */
 export const ProviderAssignmentMode = Schema.Literals(["automatic", "manual"])
 
-/** Provides display and catalog defaults keyed by stable provider preset ID. */
-export const ProviderPresets = {
-  custom: {
-    name: null,
-    baseUrl: null,
-    catalog: { path: "/models", authorization: "bearer" },
-  },
-  polza: {
-    name: "Polza AI",
-    baseUrl: "https://polza.ai/api/v1",
-    catalog: { path: "/models?type=chat&include_providers=true&include_capabilities=true", authorization: "none" },
-  },
-  openrouter: {
-    name: "OpenRouter",
-    baseUrl: "https://openrouter.ai/api/v1",
-    catalog: { path: "/models", authorization: "bearer" },
-  },
-} as const satisfies Record<
-  typeof ProviderKind.Type,
-  {
-    readonly name: string | null
-    readonly baseUrl: string | null
-    readonly catalog: { readonly path: string; readonly authorization: "none" | "bearer" }
-  }
->
-
 /** Additional models expressly approved for use with this provider. */
 export const ProviderAdditionalModels = Schema.Array(Schema.String).check(Schema.isMaxLength(15))
+
+/** Read-only assignments for restoring manual settings on the same connection. */
+const ProviderManualDraft = Schema.Struct({
+  modelId: Schema.NullOr(Schema.String),
+  modelIds: Schema.optionalKey(ProviderAdditionalModels),
+  autoModels: Schema.optionalKey(EfpDesktopAutoModels),
+  autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
+})
 
 /** The connection metadata exposed to the Desktop renderer. */
 export const ProviderProfile = Schema.Struct({
@@ -47,6 +29,7 @@ export const ProviderProfile = Schema.Struct({
   autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
   assignmentMode: Schema.optionalKey(ProviderAssignmentMode),
   policyVersion: Schema.optionalKey(Schema.String),
+  manualDraft: Schema.optionalKey(ProviderManualDraft),
   hasKey: Schema.Boolean,
   revision: Schema.String,
 })

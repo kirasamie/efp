@@ -2,14 +2,18 @@ import { Schema } from "effect"
 import roadmap from "./mvp-tasks.json"
 
 /** A tracked delivery task and its last verified status in the EFP roadmap. */
-const MvpTask = Schema.Struct({
+export const MvpTask = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*$/)),
   title: Schema.String.check(Schema.isMinLength(1)),
   detail: Schema.String.check(Schema.isMinLength(1)),
   status: Schema.Literals(["done", "in-progress", "blocked", "planned"]),
   scope: Schema.Literals(["mvp", "later"]),
   evidence: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^https:\/\/github\.com\/kirasamie\/efp\/(?:pull|actions\/runs)\/\d+$/)),
+    Schema.String.check(
+      Schema.isPattern(
+        /^https:\/\/github\.com\/[a-z\d][a-z\d-]{0,38}\/(?!\.{1,2}\/)[a-z\d_.-]{1,100}\/(?:pull|actions\/runs)\/[1-9]\d*$/i,
+      ),
+    ),
   ),
 })
 

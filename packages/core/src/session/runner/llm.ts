@@ -3,7 +3,7 @@ export * as SessionRunnerLLM from "./llm.js"
 import { Message } from "@opencode/ai/effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
-import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import { ManagedModel } from "../../managed-model.js"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -54,6 +54,7 @@ type DrainInput = Parameters<Interface["drain"]>[0]
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const managedModels = yield* ManagedModel.policy
     const bus = yield* Bus.Service
     const app = yield* App.Service
     const fs = yield* FSUtil.Service
@@ -144,7 +145,7 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
-                    const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID))
+                    const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID, managedModels))
                     const model = yield* context.resolveModel(
                       selected.session,
                       {
@@ -219,14 +220,14 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  const pin = promoted > 0 ? yield* readEfpModelPin(db, sessionID) : selected.efpModelPin
+                  const pin = promoted > 0 ? yield* readEfpModelPin(db, sessionID, managedModels) : selected.efpModelPin
                   const readySelection = sameEfpModelPin(pin, selected.efpModelPin)
                     ? selected
                     : yield* context.select(sessionID, pin)
                   const readyContext = yield* context.load(readySelection)
                   if (
                     promoted > 0 &&
-                    pin?.ref.providerID !== efpDesktopProviderId &&
+                    managedModels.forProvider(pin?.ref.providerID)?.auxiliaryTitle !== false &&
                     !readySelection.session.parentID &&
                     SessionTitle.isUntitled(readySelection.session)
                   )
@@ -256,7 +257,7 @@ const layer = Layer.effect(
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
       // Plugins can reload mid-turn; each step and retry must read the settled agents, models and skills.
       yield* plugins.awaitActivation
-      const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID))
+      const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID, managedModels))
       // A blocked initial instruction baseline must leave admitted input pending.
       yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
       return selected
@@ -489,6 +490,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    ManagedModel.node,
     App.node,
     AppProcess.node,
     Bus.node,

@@ -27,10 +27,10 @@ export class ResearchProviderOutput {
   ) {}
 }
 
-/** Pins reuse to the same configured provider and endpoint without including the API key. */
+/** Pins reuse to the configured connection and request encoding without including the API key. */
 export function researchProviderId(connection: ProviderTextConnection) {
   return createHash("sha256")
-    .update(JSON.stringify([connection.provider, connection.endpoint]))
+    .update(JSON.stringify([connection.provider, connection.endpoint, connection.reasoningFormat ?? "none"]))
     .digest("hex")
 }
 
@@ -48,7 +48,10 @@ export function researchProviderLayer(connection: ProviderTextConnection, option
         Effect.mapError(
           ({ code }) =>
             new ResearchRoleError({
-              code: code === "provider-timeout" || code === "provider-rate-limit" ? code : "provider-unavailable",
+              code:
+                code === "provider-timeout" || code === "provider-rate-limit" || code === "provider-reasoning-unsupported"
+                  ? code
+                  : "provider-unavailable",
             }),
         ),
       )

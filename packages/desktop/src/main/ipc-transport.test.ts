@@ -74,6 +74,8 @@ describe("desktop RPC transport", () => {
           return { ...profile, key: input.key }
         }),
       EfpProviderCatalog: () => Effect.succeed([]),
+      EfpProviderActivate: ({ revision }) =>
+        revision === profile.revision ? Effect.void : Effect.fail("stale-profile"),
       EfpProviderConfigureAuto: () => Effect.succeed({ profile: { ...profile, key }, models: [{ id: "synthetic-model" }] }),
       EfpProviderProbe: ({ revision }) => Effect.fail(revision === profile.revision ? "unauthorized" : "stale-profile"),
     })

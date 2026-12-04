@@ -5,7 +5,6 @@ import {
   ProviderAdditionalModels,
   ProviderAssignmentMode,
   ProviderKind,
-  ProviderPresets,
   type ProviderFailure,
   type ProviderModel,
   type ProviderProfile,
@@ -16,7 +15,7 @@ import { Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "eff
 
 import { catalogModels, probeModel } from "./transport"
 import { protectCompletionResponse } from "./broker-response"
-import { resolveDesktopAutoProfile } from "./model-policy"
+import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
 
 const StoredCredential = Schema.fromJsonString(
   Schema.Struct({
@@ -52,6 +51,7 @@ export class Dependencies extends Context.Service<
     readonly encrypt: (key: Redacted.Redacted<string>) => Effect.Effect<Uint8Array, ProviderFailure>
     readonly decrypt: (encrypted: Uint8Array) => Effect.Effect<Redacted.Redacted<string>, ProviderFailure>
     readonly fetch: (url: string, init: RequestInit) => Promise<Response>
+    readonly autoPolicy?: (baseUrl: string) => DesktopAutoPolicy | undefined
   }
 >()("EFP/DesktopProviderDependencies") {}
 
@@ -82,19 +82,6 @@ export class Service extends Context.Service<
   }
 >()("EFP/DesktopProvider") {}
 
-/** Accepts only an explicit HTTPS endpoint and canonicalizes its trailing slash. */
-function normalizeBaseUrl(kind: ProviderProfile["kind"], input: string) {
-  const knownKind = Option.getOrUndefined(decodeKind(kind))
-  if (!knownKind) return
-  if (input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[?#\\]/.test(input)) return
-  const url = URL.parse(input.trim())
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return
-  const baseUrl = url.href.replace(/\/+$/, "")
-  if (baseUrl.length > 2048) return
-  const presetUrl = ProviderPresets[knownKind].baseUrl
-  return presetUrl !== null && baseUrl !== presetUrl ? undefined : baseUrl
-}
-
 /** Composes persistence and bounded transport behind the Desktop provider contract. */
 export const layer = Layer.effect(
   Service,
@@ -107,22 +94,43 @@ export const layer = Layer.effect(
       input: ProviderSave,
       resolved?: ReturnType<typeof resolveDesktopAutoProfile>,
     ) {
-      const baseUrl = normalizeBaseUrl(input.kind, input.baseUrl)
-      const name = input.name.trim()
+      const baseUrl = normalizeBaseUrl(input.baseUrl)
+      const name = input.name.trim() || (baseUrl ? URL.parse(baseUrl)?.hostname : undefined)
       const modelId = input.modelId?.trim() || null
+      const automatic = input.assignmentMode === "automatic"
       if (
-        input.assignmentMode === "automatic" &&
-        (modelId !== null || input.modelIds?.length || Object.keys(input.autoModels ?? {}).length ||
+        automatic &&
+        (modelId !== null ||
+          input.modelIds?.length ||
+          Object.keys(input.autoModels ?? {}).length ||
           Object.keys(input.autoWorkerModels ?? {}).length)
-      ) return yield* Effect.fail<ProviderFailure>("invalid-input")
-      const additional = resolved?.modelIds ?? input.modelIds?.map((id) => id.trim()) ?? []
+      )
+        return yield* Effect.fail<ProviderFailure>("invalid-input")
+      if (!baseUrl || !name || name.length > 120 || Option.isNone(decodeKind(input.kind)) || (modelId !== null && !validModelId(modelId)))
+        return yield* Effect.fail<ProviderFailure>("invalid-input")
+
+      const key = input.key?.trim()
+      if (input.key !== null && (!key || !/^[!-~]{1,2048}$/.test(key)))
+        return yield* Effect.fail<ProviderFailure>("invalid-input")
+      const previous = yield* deps.read()
+      if ((previous?.profile.revision ?? null) !== input.expectedRevision)
+        return yield* Effect.fail<ProviderFailure>("stale-profile")
+      const sameConnection = previous?.profile.baseUrl === baseUrl &&
+        (previous.profile.kind === input.kind || input.kind === "custom")
+      if (key === undefined && !sameConnection) return yield* Effect.fail<ProviderFailure>("key-required")
+      const retained = key === undefined && previous ? yield* credential(previous) : undefined
+      const nextKey = key ?? (retained ? Redacted.value(retained.key) : undefined)
+      if (nextKey === undefined) return yield* Effect.fail<ProviderFailure>("key-required")
+
+      const previousProfile = sameConnection ? previous?.profile : undefined
+      const preserved = automatic && retained?.assignmentMode === "automatic" ? retained : undefined
+      const catalogPolicy = resolved ?? preserved
+      const additional = catalogPolicy?.modelIds ?? input.modelIds?.map((id) => id.trim()) ?? []
       if (additional.length > 15 || additional.some((id) => !validModelId(id)))
         return yield* Effect.fail<ProviderFailure>("invalid-input")
       const modelIds = Array.from(new Set(additional.filter((id) => id !== modelId)))
-      if (!baseUrl || !name || name.length > 120 || (modelId !== null && !validModelId(modelId)))
-        return yield* Effect.fail<ProviderFailure>("invalid-input")
-      const assignments = decodeAutoModels(resolved?.autoModels ?? input.autoModels ?? {})
-      const workers = decodeAutoModels(resolved?.autoWorkerModels ?? input.autoWorkerModels ?? {})
+      const assignments = decodeAutoModels(catalogPolicy?.autoModels ?? input.autoModels ?? {})
+      const workers = decodeAutoModels(catalogPolicy?.autoWorkerModels ?? input.autoWorkerModels ?? {})
       if (Option.isNone(assignments) || Option.isNone(workers))
         return yield* Effect.fail<ProviderFailure>("invalid-input")
       const autoModels = assignments.value
@@ -140,16 +148,29 @@ export const layer = Layer.effect(
       )
         return yield* Effect.fail<ProviderFailure>("invalid-input")
 
-      const key = input.key?.trim()
-      if (input.key !== null && (!key || !/^[!-~]{1,2048}$/.test(key)))
-        return yield* Effect.fail<ProviderFailure>("invalid-input")
-      const previous = yield* deps.read()
-      if ((previous?.profile.revision ?? null) !== input.expectedRevision)
-        return yield* Effect.fail<ProviderFailure>("stale-profile")
-      if (key === undefined && (previous?.profile.kind !== input.kind || previous.profile.baseUrl !== baseUrl))
-        return yield* Effect.fail<ProviderFailure>("key-required")
-      const nextKey = key ?? (previous ? Redacted.value((yield* credential(previous)).key) : undefined)
-      if (nextKey === undefined) return yield* Effect.fail<ProviderFailure>("key-required")
+      const policyVersion = catalogPolicy?.policyVersion
+      if (
+        resolved && previousProfile && preserved &&
+        preserved.policyVersion === policyVersion &&
+        preserved.modelIds.length === modelIds.length &&
+        modelIds.every((id) => preserved.modelIds.includes(id)) &&
+        efforts.every((effort) =>
+          preserved.autoModels?.[effort] === autoModels[effort] &&
+          preserved.autoWorkerModels?.[effort] === autoWorkerModels[effort],
+        )
+      ) return previousProfile
+
+      let manualDraft: ProviderProfile["manualDraft"]
+      if (automatic && previousProfile) {
+        manualDraft = previousProfile.assignmentMode === "automatic"
+          ? previousProfile.manualDraft
+          : {
+              modelId: previousProfile.modelId,
+              ...(previousProfile.modelIds ? { modelIds: previousProfile.modelIds } : {}),
+              ...(previousProfile.autoModels ? { autoModels: previousProfile.autoModels } : {}),
+              ...(previousProfile.autoWorkerModels ? { autoWorkerModels: previousProfile.autoWorkerModels } : {}),
+            }
+      }
       const revision = randomUUID()
       const envelope = JSON.stringify({
         key: nextKey,
@@ -160,7 +181,7 @@ export const layer = Layer.effect(
         autoModels,
         autoWorkerModels,
         assignmentMode: input.assignmentMode,
-        policyVersion: resolved?.policyVersion,
+        policyVersion,
         revision,
       })
       if (envelope.length > 8_192) return yield* Effect.fail<ProviderFailure>("invalid-input")
@@ -175,7 +196,8 @@ export const layer = Layer.effect(
         ...(efforts.some((effort) => autoModels[effort] !== undefined) ? { autoModels } : {}),
         ...(efforts.some((effort) => autoWorkerModels[effort] !== undefined) ? { autoWorkerModels } : {}),
         ...(input.assignmentMode ? { assignmentMode: input.assignmentMode } : {}),
-        ...(resolved ? { policyVersion: resolved.policyVersion } : {}),
+        ...(policyVersion ? { policyVersion } : {}),
+        ...(manualDraft ? { manualDraft } : {}),
         hasKey: true,
         revision,
       }
@@ -187,7 +209,7 @@ export const layer = Layer.effect(
       const record = yield* deps.read()
       if (!record) return yield* Effect.fail<ProviderFailure>("not-configured")
       if (record.profile.revision !== revision) return yield* Effect.fail<ProviderFailure>("stale-profile")
-      if (normalizeBaseUrl(record.profile.kind, record.profile.baseUrl) !== record.profile.baseUrl)
+      if (normalizeBaseUrl(record.profile.baseUrl) !== record.profile.baseUrl)
         return yield* Effect.fail<ProviderFailure>("invalid-input")
       return record
     })
@@ -221,9 +243,8 @@ export const layer = Layer.effect(
     /** Reads one catalog using the connection that owns the requested revision. */
     const catalog = Effect.fnUntraced(function* (revision: string) {
       const current = yield* configured(revision)
-      const options = ProviderPresets[current.profile.kind].catalog
-      const key = options.authorization === "bearer" ? (yield* credential(current)).key : undefined
-      const models = yield* catalogModels(deps.fetch, current.profile.baseUrl + options.path, key)
+      const { key } = yield* credential(current)
+      const models = yield* catalogModels(deps.fetch, current.profile.baseUrl + "/models", key)
       yield* configured(revision)
       return models
     })
@@ -235,9 +256,10 @@ export const layer = Layer.effect(
       configureAuto: Effect.fnUntraced(function* (revision: string) {
         const current = yield* configured(revision)
         if (current.profile.assignmentMode !== "automatic") return yield* Effect.fail<ProviderFailure>("invalid-input")
-        yield* credential(current)
+        const policy = deps.autoPolicy?.(current.profile.baseUrl)
         const models = yield* catalog(revision)
-        const resolved = resolveDesktopAutoProfile(current.profile.kind, current.profile.baseUrl, models)
+        if (!policy) return { profile: current.profile, models }
+        const resolved = resolveDesktopAutoProfile(policy, models)
         const profile = yield* writes.withPermit(save({
           kind: current.profile.kind,
           name: current.profile.name,
