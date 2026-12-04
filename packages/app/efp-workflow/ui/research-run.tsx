@@ -144,7 +144,7 @@ export function ResearchRun(props: {
   return (
     <section class="report-panel" aria-labelledby="research-run-heading">
       <div class="section-heading">
-        <h2 id="research-run-heading">Анализ через AI API</h2>
+        <h2 id="research-run-heading">Исследование темы</h2>
         <Show when={receipt()}>
           {(receipt) => (
             <span class={`badge ${statusLabels[receipt().status].badge}`}>{statusLabels[receipt().status].label}</span>

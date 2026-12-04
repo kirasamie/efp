@@ -1,0 +1,6 @@
+.live-pipeline { margin-block: 24px; }
+.live-pipeline .overview h1 { overflow-wrap: anywhere; }
+.live-pipeline .inspector .clarification-panel { width: 100%; }
+.live-pipeline .badge.proposed { background: var(--v2-state-bg-info); color: var(--v2-state-fg-info); }
+.live-pipeline-links,
+.pipeline-inspector-empty { margin-top: 12px; }

@@ -14,7 +14,7 @@ import {
   type WorkflowRunReport,
 } from "@opencode/schema/efp-workflow"
 import { Clock, Context, Data, Effect, Layer, Schema } from "effect"
-import { CodeReceipt, observeCodeReceipt } from "./code-receipt"
+import { CodeReceipt, observeCodeReceipt, type CodeModelPhase, type CodeProgress } from "./code-receipt"
 import { SqlClient } from "effect/sql"
 import { randomUUID } from "node:crypto"
 import { mkdir, stat } from "node:fs/promises"
@@ -71,6 +71,10 @@ type StoredRun = typeof StoredRun.Type
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(StoredRun))
 const decodeCodeReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(CodeReceipt))
 
+const codeRoles = {
+  analysing: "decision", editing: "developer", reviewing: "reviewer",
+} as const satisfies Record<CodeModelPhase, WorkflowAgentStepEvent["role"]>
+
 /** Drops the internal position for transport to the browser. */
 export function toWorkflowRun({ sequence: _, ...run }: StoredRun): WorkflowRun {
   return run
@@ -85,6 +89,9 @@ export class RunStore extends Context.Service<
       readonly get: (runId: string) => Effect.Effect<CodeReceipt | undefined, RunStoreError>
       readonly begin: (run: WorkflowRun, model: { providerId: string; modelId: string }) =>
         Effect.Effect<{ fresh: boolean; receipt: CodeReceipt }, RunStoreError | RunCommandError>
+      /** Persists the active step while the same execution is still running. */
+      readonly progress: (run: WorkflowRun, providerId: string, update: CodeProgress) =>
+        Effect.Effect<void, RunStoreError>
       readonly finish: (run: WorkflowRun, providerId: string, receipt: CodeReceipt) =>
         Effect.Effect<CodeReceipt, RunStoreError>
     }
@@ -220,13 +227,14 @@ const storeLayer = Layer.effect(
 
     /** Writes a role event at the next position in the same transaction as its receipt. */
     const appendCodeEvent = Effect.fnUntraced(function* (
-      run: WorkflowRun, providerId: string, modelId: string, status: WorkflowAgentStepEvent["status"],
+      run: WorkflowRun, providerId: string, modelId: string, role: WorkflowAgentStepEvent["role"],
+      status: WorkflowAgentStepEvent["status"],
     ) {
       const sequence = (yield* journal.latest(run.runId)) + 1
       const occurredAt = yield* Clock.currentTimeMillis
       yield* journal.appendAgent(
         { runId: run.runId, sequence, revision: run.baseRevision, occurredAt },
-        { role: "developer", providerId, modelId, status },
+        { role, providerId, modelId, status },
       )
     })
 
@@ -455,14 +463,21 @@ const storeLayer = Layer.effect(
             if (code) {
               const status = observeCodeReceipt(code, now)
               const usage = status.usage ?? base.usage
+              const roles = status.phaseUsage
+                ? (["analysing", "editing", "reviewing"] as const).flatMap((phase) => {
+                    const measured = status.phaseUsage?.[phase]
+                    return measured ? [{ role: codeRoles[phase], attempts: measured.totalAttempts, knownTokens: measured.knownTokens }] : []
+                  })
+                : [{ role: "developer", attempts: usage.totalAttempts, knownTokens: usage.knownTokens }]
               return {
                 ...base,
                 providerAttempts,
-                roles: [{ role: "developer", attempts: usage.totalAttempts, knownTokens: usage.knownTokens }],
-                criteria: [{
-                  label: "Git diff --check",
-                  status: status.check === "passed" ? "passed" : "unknown",
-                }] satisfies WorkflowRunReport["criteria"],
+                roles,
+                criteria: [
+                  { label: "Git diff --check", status: status.check === "passed" ? "passed" : "unknown" },
+                  { label: "Соответствие правки заданию · AI-ревью", status: status.review === "accepted" ? "passed" :
+                    status.failure === "review-rejected" ? "failed" : "unknown" },
+                ] satisfies WorkflowRunReport["criteria"],
                 usage,
               }
             }
@@ -627,19 +642,33 @@ const storeLayer = Layer.effect(
           if (current.status !== "accepted" || current.baseRevision !== run.baseRevision)
             return yield* new RunCommandError({ code: "invalid-transition" })
           const receipt: CodeReceipt = {
-            status: "running", changedPaths: [], modelId: model.modelId, revision: run.baseRevision, startedAt: now,
+            status: "running", phase: "analysing", changedPaths: [], modelId: model.modelId,
+            revision: run.baseRevision, startedAt: now,
           }
           yield* sql`INSERT INTO efp_code_execution_v1 (run_id, receipt) VALUES (${run.runId}, ${JSON.stringify(receipt)})`
-          yield* appendCodeEvent(run, model.providerId, model.modelId, "started")
+          yield* appendCodeEvent(run, model.providerId, model.modelId, "decision", "started")
           return { fresh: true, receipt }
         })).pipe(Effect.mapError((error) => error instanceof RunCommandError ? error : storeError())),
+        progress: (run, providerId, update) => sql.withTransaction(Effect.gen(function* () {
+          const previous = yield* readCode(run.runId)
+          if (previous?.status !== "running" || !previous.modelId) return
+          yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify({ ...previous, ...update })} WHERE run_id = ${run.runId}`
+          if (previous.phase === update.phase) return
+          if (previous.phase && previous.phase !== "verifying")
+            yield* appendCodeEvent(run, providerId, previous.modelId, codeRoles[previous.phase], "succeeded")
+          if (update.phase && update.phase !== "verifying")
+            yield* appendCodeEvent(run, providerId, previous.modelId, codeRoles[update.phase], "started")
+        })).pipe(Effect.mapError(storeError)),
         finish: (run, providerId, receipt) => sql.withTransaction(Effect.gen(function* () {
           const previous = yield* readCode(run.runId)
           if (!previous || previous.status !== "running" || !previous.modelId) return yield* storeError()
-          yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify(receipt)} WHERE run_id = ${run.runId}`
-          yield* appendCodeEvent(run, providerId, previous.modelId,
-            receipt.status === "succeeded" ? "succeeded" : receipt.failure === "interrupted" ? "interrupted" : "failed")
-          return receipt
+          const terminal = { ...receipt, usage: receipt.usage ?? previous.usage,
+            phaseUsage: receipt.phaseUsage ?? previous.phaseUsage, review: receipt.review ?? previous.review }
+          yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify(terminal)} WHERE run_id = ${run.runId}`
+          if (previous.phase !== "verifying")
+            yield* appendCodeEvent(run, providerId, previous.modelId, previous.phase ? codeRoles[previous.phase] : "developer",
+              receipt.status === "succeeded" ? "succeeded" : receipt.failure === "interrupted" ? "interrupted" : "failed")
+          return terminal
         })).pipe(Effect.mapError(storeError)),
       },
       research: {

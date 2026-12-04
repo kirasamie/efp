@@ -21,7 +21,7 @@ function price(row: unknown, name: "prompt" | "completion") {
   return Number.isFinite(amount) && amount >= 0 ? amount / (perMillion === undefined ? 1 : 1_000_000) : undefined
 }
 
-/** Prefers an explicit Workflow model and otherwise selects a priced text model from this API. */
+/** Selects a priced text model, prioritizing catalog evidence for structured replies. */
 export const resolveCodeModel = Effect.fnUntraced(function* (
   configured: ProviderTextConfig | undefined,
   connection: ProviderTextConnection | undefined,
@@ -71,8 +71,13 @@ export const resolveCodeModel = Effect.fnUntraced(function* (
       (row.type !== "chat" && !(Array.isArray(outputs) && outputs.includes("text"))) ||
       inputPrice === undefined || outputPrice === undefined
     ) return []
-    return [{ id: row.id, predicted: inputPrice * 8_000 + outputPrice * 6_000 }]
-  }).sort((a, b) => a.predicted - b.predicted || a.id.localeCompare(b.id))
+    const strict = field(field(field(field(row, "top_provider"), "capabilities"), "json_schema_strict"), "status")
+    const parameters = row.supported_parameters
+    const structured = strict === "supported" || Array.isArray(parameters) && parameters.includes("structured_outputs")
+    const jsonObject = Array.isArray(parameters) && parameters.includes("response_format")
+    const format = strict === "rejected" || strict === "ignored" ? -1 : structured ? 2 : jsonObject ? 1 : 0
+    return [{ id: row.id, format, predicted: inputPrice * 8_000 + outputPrice * 6_000 }]
+  }).sort((a, b) => b.format - a.format || a.predicted - b.predicted || a.id.localeCompare(b.id))
   const model = candidates[0]?.id
   return model ? { ...connection, model } : undefined
 })

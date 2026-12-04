@@ -1,0 +1,49 @@
+import { expect, test } from "bun:test"
+import { liveStageStates } from "./live-stages"
+
+test("keeps historical diff-only receipts separate from AI review and application tests", () => {
+  const states = liveStageStates({ status: "accepted" }, {
+    status: "succeeded", changedPaths: ["src/view.tsx"], check: "passed",
+  })
+  expect(states).toMatchObject({
+    intake: "passed", code: "passed", review: "pending", tests: "pending", pr: "pending", release: "pending",
+  })
+})
+
+test("shows recorded AI review independently of CI and test evidence", () => {
+  const base = { status: "accepted" } as const
+  expect(liveStageStates(base, {
+    status: "succeeded", changedPaths: ["src/view.tsx"], check: "passed", review: "accepted",
+  })).toMatchObject({ review: "passed", tests: "pending", regression: "pending", release: "pending" })
+  expect(liveStageStates(base, {
+    status: "failed", changedPaths: [], failure: "review-rejected",
+  })).toMatchObject({ analysis: "passed", code: "proposed", review: "failed", tests: "pending" })
+})
+
+test("highlights only the current server phase and marks code as proposed during review", () => {
+  const run = { status: "accepted" } as const
+  const running = { status: "running", changedPaths: [] } as const
+  expect(liveStageStates(run, { ...running, phase: "analysing" })).toMatchObject({
+    analysis: "active", code: "pending", review: "pending",
+  })
+  expect(liveStageStates(run, { ...running, phase: "editing" })).toMatchObject({
+    analysis: "passed", code: "active", review: "pending",
+  })
+  expect(liveStageStates(run, { ...running, phase: "reviewing" })).toMatchObject({
+    analysis: "passed", code: "proposed", review: "active", tests: "pending",
+  })
+  expect(liveStageStates(run, { ...running, status: "failed", failure: "analysis-unavailable" })).toMatchObject({
+    analysis: "failed", code: "pending", review: "pending",
+  })
+})
+
+test("uses the last analyst event and gives pending clarification precedence", () => {
+  const analyst = { role: "researcher", providerId: "provider", modelId: "model" } as const
+  const events = [
+    { agent: { ...analyst, status: "started" } },
+    { agent: { ...analyst, status: "succeeded" } },
+  ] as const
+  expect(liveStageStates({ status: "accepted" }, undefined, events).analysis).toBe("passed")
+  expect(liveStageStates({ status: "awaiting-input" }, undefined, events).analysis).toBe("waiting")
+  expect(Object.values(liveStageStates())).toEqual(Array(11).fill("pending"))
+})

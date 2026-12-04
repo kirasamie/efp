@@ -1,6 +1,7 @@
 import { Effect, ManagedRuntime, Result } from "effect"
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js"
 import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution } from "../model/code-execution-client"
+import { codePhaseLabel } from "./live-stages"
 import "./run-clarification.css"
 
 const statuses = {
@@ -29,6 +30,18 @@ function executionFailure(code: string | undefined) {
       return "Подготовка правки превысила лимит времени."
     case "interrupted":
       return "Работа прервалась до завершения правки."
+    case "review-rejected":
+      return "Правка не соответствует заданию."
+    case "documentation-not-requested":
+      return "Модель на этапе анализа предложила менять только документацию. Для этого задания нужна правка приложения."
+    case "diff-check-failed":
+      return "AI-ревью приняло правку, но Git обнаружил ошибку в diff."
+    case "patch-rejected":
+      return "AI-ревью приняло правку, но применить её в Git не удалось."
+    case "analysis-unavailable":
+      return "Не удалось получить подтверждённый результат анализа задачи."
+    case "review-unavailable":
+      return "Не удалось получить подтверждённый результат AI-ревью."
     case "workspace-failed":
       return "Не удалось подготовить изолированное рабочее дерево Git."
     default:
@@ -37,7 +50,12 @@ function executionFailure(code: string | undefined) {
 }
 
 /** Shows coding progress and requests execution only after an explicit user action. */
-export function CodeExecutionPanel(props: { runId: string; canStart: boolean }) {
+export function CodeExecutionPanel(props: {
+  runId: string
+  canStart: boolean
+  refresh?: number
+  onReceipt?: (receipt: CodeExecution) => void
+}) {
   const runtime = ManagedRuntime.make(codeExecutionHttpLayer)
   const controller = new AbortController()
   const [receipt, setReceipt] = createSignal<CodeExecution>()
@@ -69,6 +87,7 @@ export function CodeExecutionPanel(props: { runId: string; canStart: boolean }) 
         return
       }
       setReceipt(result.success)
+      props.onReceipt?.(result.success)
       if (result.success.status === "running") poll = setTimeout(() => void load("read"), 2_000)
     } catch {
       if (!controller.signal.aborted) setRequestError("Не удалось получить состояние. Обнови его перед повторным запуском.")
@@ -77,7 +96,7 @@ export function CodeExecutionPanel(props: { runId: string; canStart: boolean }) 
     }
   }
 
-  onMount(() => void load("read"))
+  createEffect(on(() => props.refresh, () => void load("read")))
 
   return (
     <Show when={receipt()?.failure !== "unsupported-task" && (props.canStart || receipt()?.status !== "pending")}>
@@ -85,7 +104,11 @@ export function CodeExecutionPanel(props: { runId: string; canStart: boolean }) 
         <h3>Исполнение задачи</h3>
         <p role="status">
           <Show when={receipt()?.status} fallback={requestError() ? "Состояние неизвестно" : "Загрузка состояния…"}>
-            {(status) => statuses[status()]}
+            {(status) => status() === "succeeded"
+              ? receipt()?.review === "accepted"
+                ? "Правка принята AI-ревью"
+                : "Diff подготовлен · соответствие задаче не проверено"
+              : status() === "running" ? codePhaseLabel(receipt()?.phase) : statuses[status()]}
           </Show>
         </p>
         <Show when={requestError()}>
@@ -107,6 +130,7 @@ export function CodeExecutionPanel(props: { runId: string; canStart: boolean }) 
               <Show when={execution.revision}><p>Коммит <code>{execution.revision}</code></p></Show>
               <Show when={execution.modelId}><p>Модель <code>{execution.modelId}</code></p></Show>
               <Show when={execution.check === "passed"}><p>Проверка формата Git diff пройдена.</p></Show>
+              <Show when={execution.review === "accepted"}><p>AI-ревью подтвердило соответствие задаче. Тесты приложения учитываются отдельно.</p></Show>
               <Show when={execution.changedPaths.length > 0}>
                 <h4>Изменённые файлы</h4>
                 <ul><For each={execution.changedPaths}>{(path) => <li><code>{path}</code></li>}</For></ul>

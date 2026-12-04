@@ -142,7 +142,8 @@
     "title": "Автоматический профиль Effort",
     "detail": "Назначаем Decision и при наличии подходящей модели Worker для Low, Standard и High по общей политике EFP и каталогу подключённого API. Фиксируем назначения на время запроса. При отсутствии подтверждённого назначения доступен ручной выбор. Standard сохраняет заданный класс.",
     "status": "done",
-    "scope": "mvp"
+    "scope": "mvp",
+    "evidence": "https://github.com/kirasamie/efp/pull/27"
   },
   {
     "id": "desktop-auto-profile-settings",
@@ -169,7 +170,7 @@
     "id": "local-regression",
     "title": "Итоговая проверка локального MVP",
     "detail": "Сквозные задачи на коде и независимая регрессия точной ревизии develop.",
-    "status": "done",
+    "status": "in-progress",
     "scope": "mvp"
   },
   {
