@@ -3,6 +3,7 @@ export * as DesktopProvider from "./service"
 import { randomUUID } from "node:crypto"
 import {
   ProviderAdditionalModels,
+  ProviderAssignmentMode,
   ProviderKind,
   ProviderPresets,
   type ProviderFailure,
@@ -15,6 +16,7 @@ import { Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "eff
 
 import { catalogModels, probeModel } from "./transport"
 import { protectCompletionResponse } from "./broker-response"
+import { resolveDesktopAutoProfile } from "./model-policy"
 
 const StoredCredential = Schema.fromJsonString(
   Schema.Struct({
@@ -25,6 +27,8 @@ const StoredCredential = Schema.fromJsonString(
     modelIds: Schema.optionalKey(ProviderAdditionalModels),
     autoModels: Schema.optionalKey(EfpDesktopAutoModels),
     autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
+    assignmentMode: Schema.optionalKey(ProviderAssignmentMode),
+    policyVersion: Schema.optionalKey(Schema.String),
     revision: Schema.optionalKey(Schema.String),
   }),
 )
@@ -61,6 +65,11 @@ export class Service extends Context.Service<
     readonly save: (input: ProviderSave) => Effect.Effect<ProviderProfile, ProviderFailure>
     /** Loads selectable model IDs from the saved API. */
     readonly catalog: (revision: string) => Effect.Effect<readonly ProviderModel[], ProviderFailure>
+    /** Refreshes a saved automatic profile from the catalog without running generation. */
+    readonly configureAuto: (revision: string) => Effect.Effect<{
+      readonly profile: ProviderProfile
+      readonly models: readonly ProviderModel[]
+    }, ProviderFailure>
     /** Runs one fixed, bounded completion against the saved API. */
     readonly probe: (revision: string, modelId: string) => Effect.Effect<void, ProviderFailure>
     /** Runs an admitted chat request using a model bound to the saved endpoint. */
@@ -93,18 +102,27 @@ export const layer = Layer.effect(
     const deps = yield* Dependencies
     const writes = yield* Semaphore.make(1)
 
-    const save = Effect.fnUntraced(function* (input: ProviderSave) {
+    /** Seals assignments from either the user's manual profile or the verified server-side policy. */
+    const save = Effect.fnUntraced(function* (
+      input: ProviderSave,
+      resolved?: ReturnType<typeof resolveDesktopAutoProfile>,
+    ) {
       const baseUrl = normalizeBaseUrl(input.kind, input.baseUrl)
       const name = input.name.trim()
       const modelId = input.modelId?.trim() || null
-      const additional = input.modelIds?.map((id) => id.trim()) ?? []
+      if (
+        input.assignmentMode === "automatic" &&
+        (modelId !== null || input.modelIds?.length || Object.keys(input.autoModels ?? {}).length ||
+          Object.keys(input.autoWorkerModels ?? {}).length)
+      ) return yield* Effect.fail<ProviderFailure>("invalid-input")
+      const additional = resolved?.modelIds ?? input.modelIds?.map((id) => id.trim()) ?? []
       if (additional.length > 15 || additional.some((id) => !validModelId(id)))
         return yield* Effect.fail<ProviderFailure>("invalid-input")
       const modelIds = Array.from(new Set(additional.filter((id) => id !== modelId)))
       if (!baseUrl || !name || name.length > 120 || (modelId !== null && !validModelId(modelId)))
         return yield* Effect.fail<ProviderFailure>("invalid-input")
-      const assignments = decodeAutoModels(input.autoModels ?? {})
-      const workers = decodeAutoModels(input.autoWorkerModels ?? {})
+      const assignments = decodeAutoModels(resolved?.autoModels ?? input.autoModels ?? {})
+      const workers = decodeAutoModels(resolved?.autoWorkerModels ?? input.autoWorkerModels ?? {})
       if (Option.isNone(assignments) || Option.isNone(workers))
         return yield* Effect.fail<ProviderFailure>("invalid-input")
       const autoModels = assignments.value
@@ -141,6 +159,8 @@ export const layer = Layer.effect(
         modelIds,
         autoModels,
         autoWorkerModels,
+        assignmentMode: input.assignmentMode,
+        policyVersion: resolved?.policyVersion,
         revision,
       })
       if (envelope.length > 8_192) return yield* Effect.fail<ProviderFailure>("invalid-input")
@@ -154,6 +174,8 @@ export const layer = Layer.effect(
         ...(modelIds.length ? { modelIds } : {}),
         ...(efforts.some((effort) => autoModels[effort] !== undefined) ? { autoModels } : {}),
         ...(efforts.some((effort) => autoWorkerModels[effort] !== undefined) ? { autoWorkerModels } : {}),
+        ...(input.assignmentMode ? { assignmentMode: input.assignmentMode } : {}),
+        ...(resolved ? { policyVersion: resolved.policyVersion } : {}),
         hasKey: true,
         revision,
       }
@@ -178,6 +200,9 @@ export const layer = Layer.effect(
       if (
         value.kind !== record.profile.kind ||
         value.baseUrl !== record.profile.baseUrl ||
+        value.assignmentMode !== record.profile.assignmentMode ||
+        value.policyVersion !== record.profile.policyVersion ||
+        (value.revision !== undefined && value.revision !== record.profile.revision) ||
         !/^[!-~]{1,2048}$/.test(value.key)
       )
         return yield* Effect.fail<ProviderFailure>("storage-unavailable")
@@ -187,20 +212,42 @@ export const layer = Layer.effect(
         modelIds: value.modelIds ?? [],
         autoModels: value.autoModels,
         autoWorkerModels: value.autoWorkerModels,
+        assignmentMode: value.assignmentMode,
+        policyVersion: value.policyVersion,
         revision: value.revision,
       }
+    })
+
+    /** Reads one catalog using the connection that owns the requested revision. */
+    const catalog = Effect.fnUntraced(function* (revision: string) {
+      const current = yield* configured(revision)
+      const options = ProviderPresets[current.profile.kind].catalog
+      const key = options.authorization === "bearer" ? (yield* credential(current)).key : undefined
+      const models = yield* catalogModels(deps.fetch, current.profile.baseUrl + options.path, key)
+      yield* configured(revision)
+      return models
     })
 
     return Service.of({
       read: () => deps.read().pipe(Effect.map((record) => record?.profile ?? null)),
       save: (input) => writes.withPermit(save(input)),
-      catalog: Effect.fnUntraced(function* (revision: string) {
+      catalog,
+      configureAuto: Effect.fnUntraced(function* (revision: string) {
         const current = yield* configured(revision)
-        const catalog = ProviderPresets[current.profile.kind].catalog
-        const key = catalog.authorization === "bearer" ? (yield* credential(current)).key : undefined
-        const models = yield* catalogModels(deps.fetch, current.profile.baseUrl + catalog.path, key)
-        yield* configured(revision)
-        return models
+        if (current.profile.assignmentMode !== "automatic") return yield* Effect.fail<ProviderFailure>("invalid-input")
+        yield* credential(current)
+        const models = yield* catalog(revision)
+        const resolved = resolveDesktopAutoProfile(current.profile.kind, current.profile.baseUrl, models)
+        const profile = yield* writes.withPermit(save({
+          kind: current.profile.kind,
+          name: current.profile.name,
+          baseUrl: current.profile.baseUrl,
+          modelId: null,
+          assignmentMode: "automatic",
+          key: null,
+          expectedRevision: revision,
+        }, resolved))
+        return { profile, models }
       }),
       probe: Effect.fnUntraced(function* (revision: string, modelId: string) {
         const id = modelId.trim()

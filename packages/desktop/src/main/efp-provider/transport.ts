@@ -156,9 +156,12 @@ export const catalogModels = Effect.fnUntraced(function* (
   )
   const models = new Map<string, ProviderModel>()
   for (const item of reply.data) {
-    if (!/^[!-~]{1,256}$/.test(item.id) || (secret !== undefined && item.id.includes(secret)) || models.has(item.id))
+    if (!/^[!-~]{1,256}$/.test(item.id) || (secret !== undefined && item.id.includes(secret)))
       continue
-    models.set(item.id, catalogFacts(item))
+    const facts = catalogFacts(item)
+    const previous = models.get(item.id)
+    // Keep a conflicted ID usable in Manual while withholding facts that could admit it to Auto.
+    models.set(item.id, previous && JSON.stringify(previous) !== JSON.stringify(facts) ? { id: item.id } : facts)
   }
   return Array.from(models.values())
 })

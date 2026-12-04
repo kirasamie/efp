@@ -33,6 +33,8 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
       EfpProviderSave: (input, context) => authorize(context).pipe(Effect.flatMap(() => provider.save(input))),
       EfpProviderCatalog: ({ revision }, context) =>
         authorize(context).pipe(Effect.flatMap(() => provider.catalog(revision))),
+      EfpProviderConfigureAuto: ({ revision }, context) =>
+        authorize(context).pipe(Effect.flatMap(() => provider.configureAuto(revision))),
       EfpProviderProbe: ({ revision, modelId }, context) =>
         authorize(context).pipe(Effect.flatMap(() => provider.probe(revision, modelId))),
     })

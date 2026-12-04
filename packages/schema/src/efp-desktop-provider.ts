@@ -4,6 +4,9 @@ import { EfpDesktopAutoModels } from "./efp-desktop-runtime.js"
 /** The supported presets share the OpenAI-compatible provider contract. */
 export const ProviderKind = Schema.Literals(["custom", "polza", "openrouter"])
 
+/** Selects the source of model assignments in settings, independently of the chat mode. */
+export const ProviderAssignmentMode = Schema.Literals(["automatic", "manual"])
+
 /** Provides display and catalog defaults keyed by stable provider preset ID. */
 export const ProviderPresets = {
   custom: {
@@ -42,6 +45,8 @@ export const ProviderProfile = Schema.Struct({
   modelIds: Schema.optionalKey(ProviderAdditionalModels),
   autoModels: Schema.optionalKey(EfpDesktopAutoModels),
   autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
+  assignmentMode: Schema.optionalKey(ProviderAssignmentMode),
+  policyVersion: Schema.optionalKey(Schema.String),
   hasKey: Schema.Boolean,
   revision: Schema.String,
 })
@@ -57,6 +62,7 @@ export const ProviderSave = Schema.Struct({
   modelIds: Schema.optionalKey(ProviderAdditionalModels),
   autoModels: Schema.optionalKey(EfpDesktopAutoModels),
   autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
+  assignmentMode: Schema.optionalKey(ProviderAssignmentMode),
   key: Schema.NullOr(Schema.String),
   expectedRevision: Schema.NullOr(Schema.String),
 })
@@ -94,6 +100,11 @@ export const ProviderModel = Schema.Struct({
 })
 
 export type ProviderModel = typeof ProviderModel.Type
+
+/** Returns the saved automatic assignment and the same catalog used to compute it. */
+export const ProviderAutoConfiguration = Schema.Struct({ profile: ProviderProfile, models: Schema.Array(ProviderModel) })
+
+export type ProviderAutoConfiguration = typeof ProviderAutoConfiguration.Type
 
 /** A public failure code excludes exception details, provider bodies and credentials. */
 export const ProviderFailure = Schema.Literals([

@@ -1,4 +1,4 @@
-import { ProviderFailure, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
+import { ProviderAutoConfiguration, ProviderFailure, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 
@@ -9,6 +9,11 @@ export const EfpProviderRpcs = RpcGroup.make(
   Rpc.make("EfpProviderCatalog", {
     payload: { revision: Schema.String },
     success: Schema.Array(ProviderModel),
+    error: ProviderFailure,
+  }),
+  Rpc.make("EfpProviderConfigureAuto", {
+    payload: { revision: Schema.String },
+    success: ProviderAutoConfiguration,
     error: ProviderFailure,
   }),
   Rpc.make("EfpProviderProbe", {

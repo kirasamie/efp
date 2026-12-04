@@ -134,7 +134,7 @@
     "id": "desktop-auto-profile",
     "title": "Автоматический профиль Effort",
     "detail": "Назначаем Decision и при наличии подходящей модели Worker для Low, Standard и High. Фиксируем назначения на время запроса. При отсутствии модели показываем причину. Standard сохраняет заданный класс.",
-    "status": "planned",
+    "status": "done",
     "scope": "mvp"
   },
   {

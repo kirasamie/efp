@@ -40,6 +40,11 @@ function fixture(
   return {
     layer: DesktopProvider.layer.pipe(Layer.provide(dependencies)),
     decryptions: () => decryptions,
+    encrypted: () => stored?.encrypted,
+    replaceEncrypted: (encrypted: Uint8Array) => {
+      if (!stored) throw new Error("Missing fixture profile")
+      stored = { ...stored, encrypted }
+    },
     retarget: (baseUrl: string) => {
       if (!stored) throw new Error("Missing fixture profile")
       stored = { ...stored, profile: { ...stored.profile, baseUrl } }
@@ -188,6 +193,87 @@ test("catalog discards the response if its saved revision changes during the req
     yield* service.save({ ...polza, name: "Renamed", key: null, expectedRevision: first.revision })
     pending.resolve(Response.json({ data: [{ id: "vendor/obsolete" }] }))
     expect(yield* Fiber.join(loading)).toBe("stale-profile")
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("automatic settings accept only server-selected models and load the catalog without generation", async () => {
+  const calls: string[] = []
+  const usable = {
+    id: "openai/gpt-4.1-mini",
+    type: "chat",
+    architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+    top_provider: { capabilities: { tools: { status: "supported" } } },
+  }
+  const conflicted = { ...usable, id: "openai/gpt-4.1" }
+  const local = fixture(async (_url, init) => {
+    calls.push(init.method ?? "")
+    expect(new Headers(init.headers).get("authorization")).toBeNull()
+    return Response.json({ data: [usable, conflicted, { id: conflicted.id }] })
+  })
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    expect(yield* Effect.flip(service.save({ ...polza, assignmentMode: "automatic", modelId: "direct" }))).toBe(
+      "invalid-input",
+    )
+    const saved = yield* service.save({ ...polza, assignmentMode: "automatic" })
+    expect(calls).toEqual([])
+    const result = yield* service.configureAuto(saved.revision)
+    expect(calls).toEqual(["GET"])
+    expect(result.profile.revision).not.toBe(saved.revision)
+    expect(result.profile).toMatchObject({
+      assignmentMode: "automatic",
+      policyVersion: "desktop-auto-profile-v1",
+      modelIds: [usable.id],
+      autoModels: { standard: usable.id },
+    })
+    expect(result.models.find((model) => model.id === conflicted.id)).toEqual({ id: conflicted.id })
+    expect(yield* service.read()).toEqual(result.profile)
+    expect(yield* Effect.flip(service.configureAuto(saved.revision))).toBe("stale-profile")
+    expect(calls).toEqual(["GET"])
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("a delayed automatic catalog cannot overwrite a subsequent manual save", async () => {
+  const pending = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  const local = fixture(() => {
+    started.resolve()
+    return pending.promise
+  })
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...polza, assignmentMode: "automatic" })
+    const loading = yield* Effect.forkChild(Effect.flip(service.configureAuto(saved.revision)))
+    yield* Effect.promise(() => started.promise)
+    const manual = yield* service.save({
+      ...polza,
+      modelId: "manual/choice",
+      key: null,
+      assignmentMode: "manual",
+      expectedRevision: saved.revision,
+    })
+    pending.resolve(Response.json({ data: [] }))
+    expect(yield* Fiber.join(loading)).toBe("stale-profile")
+    expect(yield* service.read()).toEqual(manual)
+    expect(yield* Effect.flip(service.configureAuto(manual.revision))).toBe("invalid-input")
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("automatic configuration rejects a previously sealed key replayed after rotation", async () => {
+  const local = fixture()
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const first = yield* service.save({ ...polza, assignmentMode: "automatic" })
+    const old = local.encrypted()
+    if (!old) throw new Error("Missing encrypted fixture")
+    const rotated = yield* service.save({
+      ...polza,
+      assignmentMode: "automatic",
+      key: "rotated-fixture-key",
+      expectedRevision: first.revision,
+    })
+    local.replaceEncrypted(old)
+    expect(yield* Effect.flip(service.configureAuto(rotated.revision))).toBe("storage-unavailable")
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 
