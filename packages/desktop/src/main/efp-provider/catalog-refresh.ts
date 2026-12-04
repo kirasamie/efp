@@ -1,10 +1,15 @@
-import { ProviderCatalogSnapshot, type ProviderFailure, type ProviderModel } from "@opencode/schema/efp-desktop-provider"
+import {
+  ProviderCatalogSnapshotData,
+  type ProviderCatalogSnapshot,
+  type ProviderFailure,
+  type ProviderModel,
+} from "@opencode/schema/efp-desktop-provider"
 import { Clock, Effect, Result, Schedule, Schema } from "effect"
 
 const day = 24 * 60 * 60 * 1000
 const initialRetry = 5 * 60 * 1000
 const maximumRetry = 60 * 60 * 1000
-const fitsSnapshot = Schema.is(ProviderCatalogSnapshot.mapFields((fields) => ({ models: fields.models })))
+const fitsSnapshot = Schema.is(ProviderCatalogSnapshotData.mapFields((fields) => ({ models: fields.models })))
 
 /** Records a successful catalog and reports change counts only after an initial baseline. */
 export function catalogSuccess(
@@ -12,7 +17,7 @@ export function catalogSuccess(
   models: readonly ProviderModel[],
   attemptedAt: number,
   previous: ProviderCatalogSnapshot | null,
-): ProviderCatalogSnapshot | undefined {
+): ProviderCatalogSnapshotData | undefined {
   if (!fitsSnapshot({ models })) return
   const before = new Set(previous?.models.map((model) => model.id))
   const after = new Set(models.map((model) => model.id))
@@ -31,7 +36,7 @@ export const refreshCatalogSnapshot = Effect.fnUntraced(function* (
   catalog: (revision: string) => Effect.Effect<readonly ProviderModel[], ProviderFailure>,
   store: {
     readonly read: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
-    readonly replace: (snapshot: ProviderCatalogSnapshot) => Effect.Effect<void, ProviderFailure>
+    readonly replace: (snapshot: ProviderCatalogSnapshotData) => Effect.Effect<void, ProviderFailure>
   },
 ) {
   const previous = yield* store.read(revision)

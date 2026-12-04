@@ -5,7 +5,10 @@ import {
   ProviderAdditionalModels,
   ProviderAssignmentMode,
   ProviderKind,
+  type ProviderAutoConfiguration,
+  type ProviderCatalogResult,
   type ProviderCatalogSnapshot,
+  type ProviderCatalogSnapshotData,
   type ProviderFailure,
   type ProviderModel,
   type ProviderProfile,
@@ -56,7 +59,7 @@ export class Dependencies extends Context.Service<
     readonly autoPolicy?: (baseUrl: string) => DesktopAutoPolicy | undefined
     readonly catalogStore?: {
       readonly read: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
-      readonly replace: (snapshot: ProviderCatalogSnapshot) => Effect.Effect<void, ProviderFailure>
+      readonly replace: (snapshot: ProviderCatalogSnapshotData) => Effect.Effect<void, ProviderFailure>
     }
   }
 >()("EFP/DesktopProviderDependencies") {}
@@ -70,16 +73,13 @@ export class Service extends Context.Service<
     /** Replaces a profile and checks that a retained key stays at its saved destination. */
     readonly save: (input: ProviderSave) => Effect.Effect<ProviderProfile, ProviderFailure>
     /** Loads selectable model IDs from the saved API. */
-    readonly catalog: (revision: string) => Effect.Effect<readonly ProviderModel[], ProviderFailure>
+    readonly catalog: (revision: string) => Effect.Effect<ProviderCatalogResult, ProviderFailure>
     /** Reads the last attempt and successful catalog for the current profile revision. */
     readonly snapshot: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
     /** Refreshes a due snapshot without changing the saved connection or assignments. */
     readonly refreshCatalogIfDue: Effect.Effect<void, ProviderFailure>
     /** Refreshes a saved automatic profile from the catalog without running generation. */
-    readonly configureAuto: (revision: string) => Effect.Effect<{
-      readonly profile: ProviderProfile
-      readonly models: readonly ProviderModel[]
-    }, ProviderFailure>
+    readonly configureAuto: (revision: string) => Effect.Effect<ProviderAutoConfiguration, ProviderFailure>
     /** Runs one fixed, bounded completion against the saved API. */
     readonly probe: (revision: string, modelId: string) => Effect.Effect<void, ProviderFailure>
     /** Runs an admitted chat request using a model bound to the saved endpoint. */
@@ -262,11 +262,17 @@ export const layer = Layer.effect(
 
     /** Saves explicitly loaded metadata after Apply without making cache failures block setup. */
     const rememberCatalog = Effect.fnUntraced(function* (revision: string, models: readonly ProviderModel[]) {
-      if (!deps.catalogStore) return
-      const current = yield* deps.catalogStore.read(revision)
+      const store = deps.catalogStore
+      if (!store) return null
+      const current = yield* store.read(revision).pipe(Effect.orElseSucceed(() => null))
       const now = yield* Clock.currentTimeMillis
       const next = catalogSuccess(revision, models, now, current)
-      if (next) yield* deps.catalogStore.replace(next)
+      if (!next) return current?.successfulSequence ?? null
+      return yield* store.replace(next).pipe(
+        Effect.andThen(store.read(revision)),
+        Effect.map((cached) => cached?.successfulSequence ?? null),
+        Effect.orElseSucceed(() => current?.successfulSequence ?? null),
+      )
     })
 
     const snapshot = Effect.fnUntraced(function* (revision: string) {
@@ -287,8 +293,8 @@ export const layer = Layer.effect(
       save: (input) => writes.withPermit(save(input)),
       catalog: (revision) => catalogReads.withPermit(Effect.gen(function* () {
         const models = yield* loadCatalog(revision)
-        yield* rememberCatalog(revision, models).pipe(Effect.ignore)
-        return models
+        const catalogSequence = yield* rememberCatalog(revision, models)
+        return { models, catalogSequence }
       })),
       snapshot,
       refreshCatalogIfDue: catalogReads.withPermit(refreshCatalogIfDue),
@@ -298,8 +304,8 @@ export const layer = Layer.effect(
         const policy = deps.autoPolicy?.(current.profile.baseUrl)
         const models = yield* loadCatalog(revision)
         if (!policy) {
-          yield* rememberCatalog(revision, models).pipe(Effect.ignore)
-          return { profile: current.profile, models }
+          const catalogSequence = yield* rememberCatalog(revision, models)
+          return { profile: current.profile, models, catalogSequence }
         }
         const resolved = resolveDesktopAutoProfile(policy, models)
         const profile = yield* writes.withPermit(save({
@@ -311,8 +317,8 @@ export const layer = Layer.effect(
           key: null,
           expectedRevision: revision,
         }, resolved))
-        yield* rememberCatalog(profile.revision, models).pipe(Effect.ignore)
-        return { profile, models }
+        const catalogSequence = yield* rememberCatalog(profile.revision, models)
+        return { profile, models, catalogSequence }
       })),
       probe: Effect.fnUntraced(function* (revision: string, modelId: string) {
         const id = modelId.trim()

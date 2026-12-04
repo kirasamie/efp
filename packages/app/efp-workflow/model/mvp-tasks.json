@@ -162,7 +162,7 @@
     "id": "local-regression",
     "title": "Итоговая проверка локального MVP",
     "detail": "Сквозные задачи на коде и независимая регрессия точной ревизии develop.",
-    "status": "planned",
+    "status": "done",
     "scope": "mvp"
   },
   {
