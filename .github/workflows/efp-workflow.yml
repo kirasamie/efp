@@ -37,7 +37,7 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused http://127.0.0.1:4318/health | jq -e --arg sha "$EFP_REVISION" '.status == "ok" and .revision == $sha'
   desktop:
-    if: ${{ github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main') }}
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -52,9 +52,13 @@ jobs:
       - name: Install pinned Bun
         shell: pwsh
         run: |
-          npm install --prefix "$env:RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
+          $tools = Join-Path $env:RUNNER_TEMP 'efp-tools'
+          npm install --prefix $tools --no-save bun@1.4.4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Add-Content -LiteralPath $env:GITHUB_PATH -Value "$env:RUNNER_TEMP/efp-tools/node_modules/.bin"
+          $bun = Join-Path $tools 'node_modules/bun/bin/bun.exe'
+          & $bun --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path -Parent $bun)
       - run: bun install --frozen-lockfile
       - name: Check native session recovery
         working-directory: packages/core
