@@ -185,11 +185,11 @@ export function DesktopTracePanel(props: { runId: string }) {
       <div class="section-heading">
         <h2 id="desktop-trace-heading">Трасса OpenCode Desktop</h2>
         <WorkflowLink class="button" href={eventsHref(props.runId)}>
-          Открыть трассу
+          Открыть журнал событий
         </WorkflowLink>
       </div>
       <p class="report-note">
-        Ручная привязка одного сообщения из локальной сессии. Импорт читает сохранённые события.
+        Относится к связанной сессии OpenCode Desktop. Импорт читает сохранённые события выбранного сообщения.
       </p>
       <Show when={pending()}>
         <p class="report-note" role="status">

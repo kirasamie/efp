@@ -65,13 +65,14 @@ export function codeExecutionHttp(
       const finish = (receipt: CodeReceipt) => store.code.finish(run, model.provider, receipt).pipe(
         Effect.mapError(startFailure), Effect.uninterruptible,
       )
-      yield* runCodeExecution(repoRoot, run, reservation.receipt, model, options.providerOptions).pipe(
+      yield* runCodeExecution(repoRoot, run, reservation.receipt, model,
+        (phase) => store.code.progress(run, model.provider, phase), options.providerOptions).pipe(
         Effect.timeoutOrElse({
           duration: "100 seconds",
-          orElse: () => Effect.succeed({ ...reservation.receipt, status: "failed", failure: "execution-timeout" } satisfies CodeReceipt),
+          orElse: () => Effect.succeed({ ...reservation.receipt, phase: undefined, status: "failed", failure: "execution-timeout" } satisfies CodeReceipt),
         }),
         Effect.onInterrupt(() => finish({
-          ...reservation.receipt, status: "failed", failure: "interrupted",
+          ...reservation.receipt, phase: undefined, status: "failed", failure: "interrupted",
         }).pipe(Effect.ignore)),
         Effect.flatMap(finish),
         Effect.ignore,

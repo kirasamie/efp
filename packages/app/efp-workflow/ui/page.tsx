@@ -54,7 +54,7 @@ export function WorkflowPage(props: { requestedRun: string | null; view: View })
         </Show>
         <Show when={props.view === "pipeline"}>
           <GitStartPanel onStarted={(runId) => navigation.replace(runHref(runId))} />
-          <Show when={selection()} keyed>
+          <Show when={selection()} keyed fallback={<LivePipeline />}>
             {(runId) => <LivePipeline runId={runId} />}
           </Show>
         </Show>

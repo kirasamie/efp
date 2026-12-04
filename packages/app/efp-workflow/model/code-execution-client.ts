@@ -5,12 +5,14 @@ import { GitStartError, requestWorkflow } from "./git-start-client"
 /** Result of the server-side coding workflow, separate from run intake. */
 const CodeExecution = Schema.Struct({
   status: Schema.Literals(["pending", "running", "succeeded", "failed"]),
+  phase: Schema.optionalKey(Schema.Literals(["analysing", "editing", "reviewing", "verifying"])),
   changedPaths: Schema.Array(Schema.String),
   modelId: Schema.optionalKey(Schema.String),
   branch: Schema.optionalKey(Schema.String),
   worktree: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
   check: Schema.optionalKey(Schema.Literal("passed")),
+  review: Schema.optionalKey(Schema.Literal("accepted")),
   failure: Schema.optionalKey(Schema.String),
 })
 

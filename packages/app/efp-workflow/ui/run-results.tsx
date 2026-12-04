@@ -207,12 +207,15 @@ export function RunResults(props: { runId: string }) {
             </section>
             <Show when={props.runId} keyed>
               {(id) => (
-                <ResearchRun
-                  runId={id}
-                  status={current().runId === id ? current().status : undefined}
-                  canStart={!loading() && current().runId === id && current().status === "accepted"}
-                  onChanged={() => setReload((count) => count + 1)}
-                />
+                <details>
+                  <summary class="button">Исследование темы · ручной режим <span aria-hidden="true">▾</span></summary>
+                  <ResearchRun
+                    runId={id}
+                    status={current().runId === id ? current().status : undefined}
+                    canStart={!loading() && current().runId === id && current().status === "accepted"}
+                    onChanged={() => setReload((count) => count + 1)}
+                  />
+                </details>
               )}
             </Show>
             <Show when={props.runId} keyed>

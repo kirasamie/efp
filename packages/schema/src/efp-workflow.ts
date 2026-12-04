@@ -58,7 +58,7 @@ export const WorkflowEventSequence = Schema.Int.check(Schema.isGreaterThan(0))
 
 /** Records the exact model and lifecycle status of a local research role without any message content. */
 export const WorkflowAgentStepEvent = Schema.Struct({
-  role: Schema.Literals(["decision", "researcher", "developer"]),
+  role: Schema.Literals(["decision", "researcher", "developer", "reviewer"]),
   status: Schema.Literals(["started", "succeeded", "failed", "interrupted"]),
   providerId: Identifier,
   modelId: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:/@+\-]{0,255}$/)),
