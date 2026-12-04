@@ -108,6 +108,7 @@ export const ProviderFailure = Schema.Literals([
   "catalog-unavailable",
   "timeout",
   "request-failed",
+  "calibration-no-match",
   "unavailable",
 ])
 

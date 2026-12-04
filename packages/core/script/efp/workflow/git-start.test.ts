@@ -38,6 +38,49 @@ function git(root: string, ...args: string[]) {
   return result.stdout.toString().trim()
 }
 
+test("prepares a single feature branch from develop while another branch is checked out", async () => {
+  const root = await mkdtemp(join(tmpdir(), "efp-prepare-"))
+  const server = startWorkflowServer(0, undefined, {
+    repoRoot: root, gitBaseBranch: "develop", webOrigin: origin, dbPath: ":memory:",
+  })
+  try {
+    git(root, "init", "--template=", "-b", "develop")
+    git(root, "commit", "--allow-empty", "-m", "development base")
+    const baseRevision = git(root, "rev-parse", "HEAD")
+    git(root, "switch", "-c", "feature/existing")
+    git(root, "commit", "--allow-empty", "-m", "unrelated work")
+    const originalHead = git(root, "rev-parse", "HEAD")
+    const repository = Schema.decodeUnknownSync(WorkflowRepository)(
+      await (await fetch(new URL("/api/efp/repository", server.url))).json(),
+    )
+    expect(repository).toMatchObject({ branch: "develop", baseRevision })
+    const input = {
+      repoId: repository.repoId, expectedBaseRevision: baseRevision, requestId: "prepare-test", task: "A local test",
+    }
+    const post = (body = input) => fetch(new URL("/api/efp/runs", server.url), {
+      method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
+    })
+    const response = await post()
+    const payload = await response.json()
+    expect({ status: response.status, payload }).toMatchObject({ status: 201, payload: { baseRevision } })
+    const run = Schema.decodeUnknownSync(WorkflowRun)(payload)
+    expect(run.branch).toMatch(/^feature\/workflow_[a-f0-9]+$/)
+    expect(git(root, "rev-parse", "refs/heads/" + run.branch)).toBe(baseRevision)
+    expect(await (await post()).json()).toEqual(run)
+    expect(git(root, "branch", "--show-current")).toBe("feature/existing")
+    expect(git(root, "rev-parse", "HEAD")).toBe(originalHead)
+    expect(git(root, "status", "--porcelain")).toBe("")
+    const refs = git(root, "for-each-ref", "--format=%(refname)", "refs/heads/feature")
+    git(root, "update-ref", "refs/heads/develop", originalHead)
+    const stale = await post({ ...input, requestId: "stale-prepare" })
+    expect(stale.status).toBe(409)
+    expect(git(root, "for-each-ref", "--format=%(refname)", "refs/heads/feature")).toBe(refs)
+  } finally {
+    await server.stop(true)
+    await rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
 test("accepts one Git-pinned run per request and leaves refs and checkout intact", async () => {
   const root = await mkdtemp(join(tmpdir(), "efp-git-"))
   const server = startWorkflowServer(0, undefined, { repoRoot: root, webOrigin: origin, dbPath: ":memory:" })

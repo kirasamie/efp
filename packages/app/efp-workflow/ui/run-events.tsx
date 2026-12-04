@@ -19,7 +19,12 @@ const actionLabels = {
 
 type AgentEvent = NonNullable<WorkflowRunEvent["agent"]>
 
-const agentRoles = { decision: "Decision", researcher: "Researcher" } satisfies Record<AgentEvent["role"], string>
+const agentRoles: Readonly<Record<string, string>> = {
+  decision: "Decision",
+  researcher: "Researcher",
+  developer: "Developer",
+  reviewer: "Reviewer",
+}
 const agentStatuses = {
   started: "Запущен",
   succeeded: "Завершён",
@@ -120,7 +125,7 @@ export function RunEvents(props: { runId: string }) {
       <section class="overview" aria-labelledby="run-events-title">
         <div>
           <div class="breadcrumb">Сервис сопровождения</div>
-          <h1 id="run-events-title">Журнал запуска</h1>
+          <h1 id="run-events-title">Журнал</h1>
           <p class="history-meta">
             <code>{props.runId}</code>
           </p>
@@ -227,7 +232,7 @@ export function RunEvents(props: { runId: string }) {
                               {(agent) => (
                                 <>
                                   <span class="event-role">
-                                    {agentRoles[agent().role]} · {agentStatuses[agent().status]}
+                                    {agentRoles[agent().role] ?? agent().role} · {agentStatuses[agent().status]}
                                   </span>
                                   <code>
                                     {agent().providerId} / {agent().modelId}
@@ -275,7 +280,7 @@ export function RunEvents(props: { runId: string }) {
                     <dl class="event-agent-details">
                       <div>
                         <dt>Роль</dt>
-                        <dd>{agentRoles[agent().role]}</dd>
+                        <dd>{agentRoles[agent().role] ?? agent().role}</dd>
                       </div>
                       <div>
                         <dt>Статус</dt>

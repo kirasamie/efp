@@ -29,6 +29,8 @@ import { Shutdown } from "./shutdown"
 
 export interface Interface {
   readonly relaunch: () => void
+  /** Exits through the normal lifecycle and starts the caller-validated successor executable. */
+  readonly relaunchTo: (executable: string) => void
   readonly deepLinks: DeepLinks.Interface
   /** Where the app stands between running and exiting. */
   readonly state: () => State
@@ -51,6 +53,7 @@ const runtime = Layer.effect(
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
     const exits = new Set<NodeJS.Immediate>()
+    let relaunchExecutable: string | undefined
 
     // A hung step would otherwise leave every quit, or the app after a failed handoff, waiting on it forever.
     const driver = createDriver({
@@ -79,7 +82,7 @@ const runtime = Layer.effect(
         const exit = setImmediate(() => {
           exits.delete(exit)
 
-          if (mode === "relaunch") app.relaunch()
+          if (mode === "relaunch") app.relaunch(relaunchExecutable ? { execPath: relaunchExecutable, args: [] } : undefined)
           app.quit()
         })
 
@@ -247,6 +250,11 @@ const runtime = Layer.effect(
 
     return Service.of({
       relaunch,
+      relaunchTo: (executable) => {
+        if (driver.state().status !== "running") return
+        relaunchExecutable = executable
+        relaunch()
+      },
       deepLinks,
       state: driver.state,
       restart: driver.restart,

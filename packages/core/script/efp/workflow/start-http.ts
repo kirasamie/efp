@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto"
 import { StartWorkflow, WorkflowRunId } from "@opencode/schema/efp-workflow"
-import { Effect, Layer, ManagedRuntime, Match, Schema } from "effect"
+import { Effect, Exit, Layer, ManagedRuntime, Match, Schema, Scope } from "effect"
 import { desktopTraceHttp } from "./desktop-trace-http"
+import { codeExecutionHttp } from "./code-execution-http"
 import { desktopTraceSourceLayer, type DesktopTraceConfig } from "./desktop-trace-source"
 import { gitWorkspaceLayer } from "./git-workspace"
 import { githubPrHttp } from "./github-pr-http"
@@ -50,11 +51,13 @@ const githubReviewPolicy: GithubPrPolicy = {
 /** Builds the local workflow HTTP routes over a single shared run service. */
 export function startWorkflowRoutes(options: {
   readonly repoRoot?: string
+  readonly gitBaseBranch?: string
   readonly desktopTrace?: DesktopTraceConfig
   readonly webOrigin: string
   readonly dbPath: string
   readonly providerConfig?: ProviderTextConfig
   readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
+  readonly codeProvider?: ProviderTextConnection
   readonly observationConfig?: ProviderObservationConfig
   readonly routingProfilePath?: string
   readonly researchFixture?: boolean
@@ -76,7 +79,7 @@ export function startWorkflowRoutes(options: {
       : undefined
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
-      runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), store))),
+      runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot, options.gitBaseBranch), store))),
       providerTextLayer(options.providerConfig, options.providerOptions),
       providerObservationLayer(options.observationConfig),
       githubPrLayer(githubReviewPolicy, options.githubPr),
@@ -86,6 +89,7 @@ export function startWorkflowRoutes(options: {
     ),
   )
   const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath))
+  const executionScope = Scope.makeUnsafe()
 
   /** Serves only authorized reads of local history and rejects unknown or duplicate query parameters. */
   function readHistory(request: Request, params: URLSearchParams, runId: string | undefined) {
@@ -130,7 +134,7 @@ export function startWorkflowRoutes(options: {
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
     const journal =
-      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr|research|desktop-trace)$/.exec(
+      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr|research|desktop-trace|code-execution)$/.exec(
         path,
       )
     const routing = path === "/api/efp/routing/catalog" || path === "/api/efp/routing/preview"
@@ -146,6 +150,14 @@ export function startWorkflowRoutes(options: {
     }
 
     if (journal) {
+      if (journal[2] === "code-execution") {
+        return runtime.runPromise(
+          codeExecutionHttp(request, journal[1], { ...options, executionScope }).pipe(
+            Effect.catch((error) => Effect.succeed(failureResponse(error))),
+          ),
+          { signal: request.signal },
+        )
+      }
       if (journal[2] === "provider-attempts") {
         return runtime.runPromise(
           providerAttemptHttp(request, journal[1], options.webOrigin, options.providerConfig).pipe(
@@ -215,6 +227,7 @@ export function startWorkflowRoutes(options: {
   return {
     handle,
     async dispose() {
+      await Effect.runPromise(Scope.close(executionScope, Exit.void))
       await Promise.all([runtime.dispose(), routingRuntime.dispose()])
     },
   }

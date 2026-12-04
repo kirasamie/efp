@@ -1,24 +1,17 @@
-export type View = "pipeline" | "agents" | "debug" | "runs" | "events" | "report" | "demo-runs" | "mvp"
+export type View = "pipeline" | "runs" | "events" | "report" | "mvp"
 
 /** Resolves the current page and preserves old journal links. */
 export function resolveView(value: string | null, hash: string): View {
-  if (
-    value === "agents" ||
-    value === "debug" ||
-    value === "runs" ||
-    value === "events" ||
-    value === "report" ||
-    value === "demo-runs" ||
-    value === "mvp"
-  )
-    return value
-
-  return hash === "#journal" ? "debug" : "pipeline"
+  if (value === "runs" || value === "events" || value === "report" || value === "mvp") return value
+  if (value === "demo-runs") return "runs"
+  if (value === "agents") return "report"
+  return value === "debug" || hash === "#journal" ? "events" : "pipeline"
 }
 
 /** Builds a direct link to a run or one of its pages. */
-export function runHref(runId: string, view: View = "pipeline") {
-  const query = new URLSearchParams({ run: runId })
+export function runHref(runId?: string, view: View = "pipeline") {
+  const query = new URLSearchParams()
+  if (runId) query.set("run", runId)
 
   if (view !== "pipeline") query.set("view", view)
 

@@ -17,7 +17,7 @@ import {
 import { EfpDesktopAutoModels, efpDesktopAutoEffort, efpDesktopEfforts } from "@opencode/schema/efp-desktop-runtime"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "effect"
 
-import { catalogModels, probeModel } from "./transport"
+import { calibrateToolModel, catalogModels, probeModel } from "./transport"
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
 import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
@@ -38,6 +38,7 @@ const StoredCredential = Schema.fromJsonString(
 )
 const decodeKind = Schema.decodeUnknownOption(ProviderKind)
 const decodeCredential = Schema.decodeUnknownEffect(StoredCredential)
+const calibrationVersion = "calibration:tools-v1"
 const decodeAutoModels = Schema.decodeUnknownOption(EfpDesktopAutoModels, { onExcessProperty: "error" })
 const efforts = efpDesktopEfforts
 
@@ -78,8 +79,8 @@ export class Service extends Context.Service<
     readonly snapshot: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
     /** Refreshes a due snapshot without changing the saved connection or assignments. */
     readonly refreshCatalogIfDue: Effect.Effect<void, ProviderFailure>
-    /** Refreshes a saved automatic profile from the catalog without running generation. */
-    readonly configureAuto: (revision: string) => Effect.Effect<ProviderAutoConfiguration, ProviderFailure>
+    /** Refreshes an Auto profile and runs bounded probes only when calibration was explicitly requested. */
+    readonly configureAuto: (revision: string, calibrate?: boolean) => Effect.Effect<ProviderAutoConfiguration, ProviderFailure>
     /** Runs one fixed, bounded completion against the saved API. */
     readonly probe: (revision: string, modelId: string) => Effect.Effect<void, ProviderFailure>
     /** Runs an admitted chat request using a model bound to the saved endpoint. */
@@ -99,6 +100,7 @@ export const layer = Layer.effect(
     const deps = yield* Dependencies
     const writes = yield* Semaphore.make(1)
     const catalogReads = yield* Semaphore.make(1)
+    let calibrationCursor: { revision: string; offset: number } | undefined
 
     /** Seals assignments from either the user's manual profile or the verified server-side policy. */
     const save = Effect.fnUntraced(function* (
@@ -288,6 +290,43 @@ export const layer = Layer.effect(
       yield* refreshCatalogSnapshot(revision, loadCatalog, deps.catalogStore)
     })
 
+    /** Tries a bounded number of catalog candidates against the saved endpoint. */
+    const calibrateAuto = Effect.fnUntraced(function* (revision: string, models: readonly ProviderModel[]) {
+      const current = yield* configured(revision)
+      const { key } = yield* credential(current)
+      const eligible = models.filter((model) =>
+        validModelId(model.id) &&
+        (model.type === undefined || model.type === "chat") &&
+        (!model.inputModalities || model.inputModalities.includes("text")) &&
+        (!model.outputModalities || model.outputModalities.includes("text")) &&
+        model.capabilities?.tools !== "rejected" && model.capabilities?.tools !== "ignored",
+      )
+      const ranked = [
+        ...eligible.filter((model) => model.capabilities?.tools === "supported"),
+        ...eligible.filter((model) => model.capabilities?.tools !== "supported"),
+      ]
+      const offset = calibrationCursor?.revision === revision && calibrationCursor.offset < ranked.length
+        ? calibrationCursor.offset
+        : 0
+      const candidates = ranked.slice(offset, offset + 3)
+      for (const candidate of candidates) {
+        yield* configured(revision)
+        const passed = yield* calibrateToolModel(deps.fetch, current.profile.baseUrl, key, candidate.id).pipe(
+          Effect.catchIf((failure) => failure === "calibration-no-match", () => Effect.succeed(false)),
+        )
+        if (passed) {
+          return {
+            autoModels: { low: candidate.id, standard: candidate.id },
+            autoWorkerModels: {},
+            modelIds: [candidate.id],
+            policyVersion: calibrationVersion,
+          }
+        }
+      }
+      calibrationCursor = { revision, offset: offset + candidates.length }
+      return yield* Effect.fail<ProviderFailure>("calibration-no-match")
+    })
+
     return Service.of({
       read: () => deps.read().pipe(Effect.map((record) => record?.profile ?? null)),
       save: (input) => writes.withPermit(save(input)),
@@ -298,16 +337,31 @@ export const layer = Layer.effect(
       })),
       snapshot,
       refreshCatalogIfDue: catalogReads.withPermit(refreshCatalogIfDue),
-      configureAuto: (revision) => catalogReads.withPermit(Effect.gen(function* () {
+      configureAuto: (revision, calibrate = false) => catalogReads.withPermit(Effect.gen(function* () {
         const current = yield* configured(revision)
         if (current.profile.assignmentMode !== "automatic") return yield* Effect.fail<ProviderFailure>("invalid-input")
         const policy = deps.autoPolicy?.(current.profile.baseUrl)
         const models = yield* loadCatalog(revision)
-        if (!policy) {
+        let resolved: ReturnType<typeof resolveDesktopAutoProfile> | undefined
+        if (calibrate) {
+          resolved = yield* calibrateAuto(revision, models).pipe(
+            Effect.timeoutOrElse({
+              duration: "30 seconds",
+              orElse: () => Effect.fail<ProviderFailure>("timeout"),
+            }),
+          )
+        } else if (current.profile.policyVersion === calibrationVersion) {
+          const assigned = current.profile.autoModels?.low
+          if (assigned && !models.some((model) => model.id === assigned)) {
+            resolved = { autoModels: {}, autoWorkerModels: {}, modelIds: [], policyVersion: calibrationVersion }
+          }
+        } else if (policy) {
+          resolved = resolveDesktopAutoProfile(policy, models)
+        }
+        if (!resolved) {
           const catalogSequence = yield* rememberCatalog(revision, models)
           return { profile: current.profile, models, catalogSequence }
         }
-        const resolved = resolveDesktopAutoProfile(policy, models)
         const profile = yield* writes.withPermit(save({
           kind: current.profile.kind,
           name: current.profile.name,

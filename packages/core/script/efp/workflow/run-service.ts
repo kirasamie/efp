@@ -113,8 +113,17 @@ export const runServiceLayer = Layer.effect(
         return yield* new WorkflowRunError({ code: "revision-changed", currentRevision: repository.baseRevision })
       }
 
+      const branch = yield* git.prepare({
+        repoId, requestId: input.requestId, task: input.task, baseRevision: repository.baseRevision,
+      }).pipe(Effect.catch((error) => Effect.gen(function* () {
+        const current = yield* git.read().pipe(Effect.orElseSucceed(() => repository))
+        if (current.baseRevision !== repository.baseRevision)
+          return yield* new WorkflowRunError({ code: "revision-changed", currentRevision: current.baseRevision })
+        return yield* error
+      })))
       const accepted = yield* store.admit(input, {
         ...repository,
+        branch: branch ?? repository.branch,
         runId: randomUUID(),
         task: input.task,
         createdAt: Date.now(),

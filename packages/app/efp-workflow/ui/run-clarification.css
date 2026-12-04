@@ -12,7 +12,8 @@
   line-height: var(--line-height-base);
 }
 
-.clarification-panel h2 {
+.clarification-panel h2,
+.clarification-panel h3 {
   margin: 0;
   font-size: 0.9rem;
 }

@@ -134,6 +134,10 @@ test("pauses unclear work or publication and blocks explicit media generation", 
     kind: "blocked",
     reason: "unsupported-modality",
   })
+  expect(preview("Сгенерируй изображение зимнего леса", high)).toEqual({
+    kind: "blocked",
+    reason: "unsupported-modality",
+  })
 })
 
 test("blocks a missing profile, missing role, mismatched class and unavailable assigned model", () => {

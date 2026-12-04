@@ -3,7 +3,7 @@ import { createServer } from "node:http"
 import { createInterface } from "node:readline"
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
 import { randomUUID, randomBytes } from "node:crypto"
@@ -13,6 +13,10 @@ const packaged = process.argv.includes("--packaged")
 const delegationOnly = process.argv.includes("--delegation-only")
 const cli = packaged ? join(repo, "dist", "desktop", "app", "resources", "opencode-cli.exe") : bun
 if (packaged && !existsSync(cli)) throw Error("Build EFP Desktop before running the packaged sidecar smoke.")
+const upgradeArg = process.argv.find((arg) => arg.startsWith("--upgrade-from="))
+const previousCli = upgradeArg ? join(resolve(upgradeArg.slice("--upgrade-from=".length)), "resources", "opencode-cli.exe") : cli
+if (upgradeArg && (!packaged || !existsSync(previousCli)))
+  throw Error("Pass --packaged and the previous unpacked Desktop release directory for an upgrade smoke.")
 const home = mkdtempSync(join(tmpdir(), "efp-desktop-edit-"))
 const project = join(home, "project")
 mkdirSync(project)
@@ -237,9 +241,9 @@ async function run() {
   }
   let endpoint, stderr
   /** Starts a new sidecar process using the same profile across reopens. */
-  async function start(profileRevision) {
+  async function start(profileRevision, executable = cli) {
     proc = spawn(
-      cli,
+      executable,
       [
         ...(packaged ? [] : ["--define=OPENCODE_CHANNEL=" + JSON.stringify("efp"), "src/index.ts"]),
         "--print-logs",
@@ -331,7 +335,7 @@ async function run() {
       { env: cleanGitEnv, stdio: "ignore", windowsHide: true },
     )
   }
-  await start(revision)
+  await start(revision, previousCli)
   const request = async (path, body) => {
     const res = await fetch(endpoint + path, {
       method: body ? "POST" : "GET",

@@ -101,6 +101,11 @@ export function Composer(props: {
           />
         }
       />
+      <Show when={platform.efpProvider && !props.readOnly}>
+        <div data-component="efp-chat-tree" aria-hidden="true" class="pointer-events-none text-right text-xs leading-none">
+          🎄
+        </div>
+      </Show>
     </div>
   )
 }

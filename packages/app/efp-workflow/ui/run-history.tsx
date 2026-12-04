@@ -3,8 +3,9 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Match, Show, Switch, batch, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
-import { eventsHref, historyHref, reportHref } from "./route"
+import { eventsHref, historyHref, reportHref, runHref } from "./route"
 import { RunClarification } from "./run-clarification"
+import { CodeExecutionPanel } from "./code-execution-panel"
 import { workflowRunStatus } from "./run-labels"
 import "./run-catalog.css"
 
@@ -28,7 +29,7 @@ function acceptedAt(createdAt: number) {
 }
 
 /** Shows the server's persisted runs or the run addressed by the current URL. */
-export function RunHistory(props: { requestedRun: string | null }) {
+export function RunHistory(props: { requestedRun: string | null; selectionView?: "events" | "report" }) {
   const runtime = ManagedRuntime.make(gitStartHttpLayer)
   const [draft, setDraft] = createSignal("")
   const [search, setSearch] = createSignal("")
@@ -56,6 +57,10 @@ export function RunHistory(props: { requestedRun: string | null }) {
 
     return current.stage === "failed" ? current.error : undefined
   }
+  const selectionTitle = () => props.selectionView === "events" ? "Журнал" : "Отчёт"
+  const title = () => props.requestedRun !== null
+    ? "Карточка запуска"
+    : props.selectionView ? selectionTitle() : "История запусков"
 
   /** Uses the latest clarification read to keep the addressed card's status in sync. */
   function detailStatus(item: WorkflowRun) {
@@ -115,7 +120,10 @@ export function RunHistory(props: { requestedRun: string | null }) {
       <section class="overview" aria-labelledby="history-title">
         <div>
           <div class="breadcrumb">Сервис сопровождения</div>
-          <h1 id="history-title">{props.requestedRun === null ? "История запусков" : "Карточка запуска"}</h1>
+          <h1 id="history-title">{title()}</h1>
+          <Show when={props.selectionView && props.requestedRun === null}>
+            <p>Выбери запуск.</p>
+          </Show>
         </div>
         <Show when={props.requestedRun !== null}>
           <WorkflowLink class="button" href={historyHref()}>
@@ -181,7 +189,10 @@ export function RunHistory(props: { requestedRun: string | null }) {
                 <For each={result().items}>
                   {(item) => (
                     <li class="catalog-row history-row">
-                      <WorkflowLink class="catalog-run-link" href={historyHref(item.runId)}>
+                      <WorkflowLink
+                        class="catalog-run-link"
+                        href={props.selectionView ? runHref(item.runId, props.selectionView) : historyHref(item.runId)}
+                      >
                         <strong class="history-task">{item.task}</strong>
                         <small>{item.runId}</small>
                       </WorkflowLink>
@@ -237,10 +248,16 @@ export function RunHistory(props: { requestedRun: string | null }) {
                 <dd>{acceptedAt(item().createdAt)}</dd>
               </dl>
               <Show when={item().runId} keyed>
+                {(runId) => <CodeExecutionPanel runId={runId} canStart={item().status === "accepted"} />}
+              </Show>
+              <Show when={item().runId} keyed>
                 {(runId) => (
                   <RunClarification runId={runId} onStatus={(status) => setClarificationStatus({ runId, status })} />
                 )}
               </Show>
+              <WorkflowLink class="button" href={runHref(item().runId)}>
+                Открыть пайплайн
+              </WorkflowLink>
               <WorkflowLink class="button" href={eventsHref(item().runId)}>
                 Открыть журнал
               </WorkflowLink>
