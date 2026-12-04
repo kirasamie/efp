@@ -22,6 +22,7 @@ export const api: ElectronAPI = {
     read: () => invoke("EfpProviderRead"),
     save: (input) => invoke("EfpProviderSave", input),
     catalog: (revision, signal) => cancellable("EfpProviderCatalog", { revision }, signal),
+    configureAuto: (revision, signal) => cancellable("EfpProviderConfigureAuto", { revision }, signal),
     probe: (revision, modelId, signal) => cancellable("EfpProviderProbe", { revision, modelId }, signal),
   },
   awaitInitialization: () => invoke("AppAwaitInitialization"),

@@ -74,6 +74,7 @@ describe("desktop RPC transport", () => {
           return { ...profile, key: input.key }
         }),
       EfpProviderCatalog: () => Effect.succeed([]),
+      EfpProviderConfigureAuto: () => Effect.succeed({ profile: { ...profile, key }, models: [{ id: "synthetic-model" }] }),
       EfpProviderProbe: ({ revision }) => Effect.fail(revision === profile.revision ? "unauthorized" : "stale-profile"),
     })
     const live = RpcServer.layer(EfpProviderRpcs).pipe(
@@ -100,6 +101,8 @@ describe("desktop RPC transport", () => {
       expect(malformed.exit).toMatchObject(died(expect.stringContaining('["key"]')))
       expect(JSON.stringify(malformed)).not.toContain(key)
       expect(received).toStrictEqual([payload])
+      const auto = await call(channel.port2, 4, "EfpProviderConfigureAuto", { revision: profile.revision })
+      expect(auto.exit).toStrictEqual(success({ profile, models: [{ id: "synthetic-model" }] }))
     } finally {
       channel.port2.close()
       await runtime.dispose()

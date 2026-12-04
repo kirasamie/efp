@@ -1,5 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
-import type { ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
+import type { ProviderAutoConfiguration, ProviderModel, ProviderProfile, ProviderSave } from "@opencode/schema/efp-desktop-provider"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
@@ -42,6 +42,7 @@ type PlatformBase = {
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<readonly ProviderModel[]>
+    configureAuto(revision: string, signal?: AbortSignal): Promise<ProviderAutoConfiguration>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>
   }
 
