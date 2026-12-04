@@ -4,10 +4,12 @@ on:
     branches: [develop, main]
   push:
     branches: [develop, main, 'feature/workflow_*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   workflow:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -37,7 +39,7 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused http://127.0.0.1:4318/health | jq -e --arg sha "$EFP_REVISION" '.status == "ok" and .revision == $sha'
   desktop:
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')) }}
+    if: ${{ github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -66,3 +68,10 @@ jobs:
       - run: npm run build:efp:desktop
       - name: Verify the packaged sidecar
         run: npm run test:efp:desktop-edit -- --packaged
+      - name: Attach the rebuild for manual download
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: EFP-Windows-${{ runner.arch }}-${{ github.sha }}
+          path: dist/desktop/app/
+          if-no-files-found: error
