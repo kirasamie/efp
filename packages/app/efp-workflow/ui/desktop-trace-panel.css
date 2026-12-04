@@ -1,0 +1,50 @@
+.desktop-trace-form,
+.desktop-trace-events {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+}
+
+.desktop-trace-form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: .83rem;
+}
+
+.desktop-trace-form input {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--surface);
+  font: .83rem var(--mono);
+}
+
+.desktop-trace-form button {
+  justify-self: start;
+}
+
+.desktop-trace-refresh {
+  margin: 0 12px 12px;
+}
+
+.desktop-trace-events {
+  margin: 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+  font-size: .83rem;
+  overflow-wrap: anywhere;
+}
+
+.desktop-trace-events li > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.desktop-trace-events p {
+  margin: 3px 0 0;
+}

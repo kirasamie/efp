@@ -48,17 +48,21 @@ export const WorkflowRoutingCatalog = Schema.Struct({
 
 export type WorkflowRoutingCatalog = typeof WorkflowRoutingCatalog.Type
 
+/** Chooses an Auto effort or one exact Manual model. */
+export const WorkflowRoutingSelection = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("auto"), effort: AutoEffort }),
+  Schema.Struct({
+    mode: Schema.Literal("manual"),
+    model: ModelRef,
+    reasoning: Schema.optionalKey(ReasoningEffort),
+  }),
+])
+export type WorkflowRoutingSelection = typeof WorkflowRoutingSelection.Type
+
 /** A local preview input. The supplied task is used only to choose a route. */
 export const WorkflowRoutingPreview = Schema.Struct({
   task: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
-  selection: Schema.Union([
-    Schema.Struct({ mode: Schema.Literal("auto"), effort: AutoEffort }),
-    Schema.Struct({
-      mode: Schema.Literal("manual"),
-      model: ModelRef,
-      reasoning: Schema.optionalKey(ReasoningEffort),
-    }),
-  ]),
+  selection: WorkflowRoutingSelection,
 })
 
 export type WorkflowRoutingPreview = typeof WorkflowRoutingPreview.Type
@@ -98,3 +102,101 @@ export const WorkflowRoutingDecision = Schema.Union([
 ])
 
 export type WorkflowRoutingDecision = typeof WorkflowRoutingDecision.Type
+
+/** Distinguishes local test execution from requests sent to the configured provider. */
+export const WorkflowResearchMode = Schema.Literals(["fixture", "live"])
+export type WorkflowResearchMode = typeof WorkflowResearchMode.Type
+const ResearchConnectionId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+
+/** Confirms the displayed mode and connection before starting or resuming role calls. */
+export const WorkflowResearchStart = Schema.Struct({
+  selection: Schema.optionalKey(WorkflowRoutingSelection),
+  mode: Schema.optionalKey(WorkflowResearchMode),
+  connectionId: Schema.optionalKey(ResearchConnectionId),
+})
+export type WorkflowResearchStart = typeof WorkflowResearchStart.Type
+
+/** Records the exact assignments before the first fixture role starts. */
+const ResearchPlan = Schema.Struct({
+  profileVersion: Token,
+  decision: Schema.NullOr(ModelRef),
+  researcher: ModelRef,
+  selection: Schema.optionalKey(WorkflowRoutingSelection),
+  /** Identifies the provider connection which owns this live execution. */
+  connectionId: Schema.optionalKey(ResearchConnectionId),
+})
+
+const ResearchUsage = Schema.Struct({
+  inputTokens: Schema.Natural,
+  outputTokens: Schema.Natural,
+  totalTokens: Schema.Natural,
+})
+const ResearchStepStatus = Schema.Literals(["pending", "running", "succeeded", "failed", "skipped"])
+const ResearchFailure = Schema.Literals([
+  "provider-timeout",
+  "provider-rate-limit",
+  "provider-unavailable",
+  "invalid-role-response",
+  "clarification-unavailable",
+  "run-stopped",
+  "interrupted",
+])
+
+/** Limits the coordinator's output to a delegated brief or one question. */
+export const WorkflowResearchDecision = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("proceed"),
+    brief: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("needs-input"),
+    question: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+  }),
+])
+
+/** A small result with source identifiers and bounded evidence excerpts. */
+export const WorkflowResearchResult = Schema.Struct({
+  summary: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(1600)),
+  evidence: Schema.Array(
+    Schema.Struct({
+      sourceId: Token,
+      excerpt: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(400)),
+    }),
+  ).check(Schema.isMaxLength(3)),
+})
+
+/** Durable receipt for the explicitly requested fixture execution on a run. */
+export const WorkflowResearchReceipt = Schema.Struct({
+  runId: Token,
+  baseRevision: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)),
+  mode: WorkflowResearchMode,
+  plan: ResearchPlan,
+  status: Schema.Literals(["running", "succeeded", "awaiting-input", "failed", "interrupted"]),
+  decision: ResearchStepStatus,
+  researcher: ResearchStepStatus,
+  startedAt: Schema.Natural,
+  resumedAt: Schema.optionalKey(Schema.Natural),
+  checkpointId: Schema.optionalKey(Token),
+  finishedAt: Schema.NullOr(Schema.Natural),
+  question: Schema.NullOr(Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(400))),
+  result: Schema.NullOr(WorkflowResearchResult),
+  failure: Schema.NullOr(ResearchFailure),
+  usage: Schema.optionalKey(
+    Schema.Struct({
+      decision: Schema.optionalKey(ResearchUsage),
+      researcher: Schema.optionalKey(ResearchUsage),
+    }),
+  ),
+})
+
+export type WorkflowResearchReceipt = typeof WorkflowResearchReceipt.Type
+
+/** Reports whether the fixture may be started and returns its current or terminal receipt. */
+export const WorkflowResearchResponse = Schema.Struct({
+  enabled: Schema.Boolean,
+  mode: Schema.optionalKey(WorkflowResearchMode),
+  connectionId: Schema.optionalKey(ResearchConnectionId),
+  receipt: Schema.NullOr(WorkflowResearchReceipt),
+})
+
+export type WorkflowResearchResponse = typeof WorkflowResearchResponse.Type

@@ -34,9 +34,25 @@ const mediaRequest =
 const codeRequest =
   /^(?:исправ(?:ь|ить)|почин(?:и|ить)|добав(?:ь|ить)|реализ(?:уй|овать)|измени(?:ть)?|обнов(?:и|ить)|переименуй|переименовать|перенес(?:и|ти)|удал(?:и|ить)|созда(?:й|ть)|fix|implement|add|update|change|remove|rename|move|create|refactor)\s+\S/u
 const researchRequest =
-  /^(?:подробно\s+)?(?:исследуй|исследовать|проанализируй|проанализировать|разбер(?:и|ись)|разобрать|разбор|(?:проведи|провести)\s+(?:(?:подробный|глубокий|детальный)\s+)?(?:разбор|анализ|исследование)|изуч(?:и|ить)|research|analyze|analyse|investigate|review)\s+\S/u
+  /^(?:подробно\s+)?(?:исследуй|исследовать|проанализируй|проанализировать|разбер(?:и|ись)|разобрать|разбор|(?:проведи|провести)\s+(?:(?:подробный|глубокий|детальный)\s+)?(?:разбор|анализ|исследование|ресерч)|изуч(?:и|ить)|research|analyze|analyse|investigate|review)\s+\S/u
 const questionRequest =
   /^(?:как|что|где|зачем|когда|почему|чем|кто|какой|какая|какие|сколько|объясни|what|how|why|where|when|who|which|explain)\s+\S/u
+const bareRequest =
+  /^(?:research|investigate|analyze|analyse|review|(?:do|conduct) (?:some |a )?(?:research|analysis)|(?:проведи|сделай) (?:ресерч|исследование|разбор|анализ)|изучи|исследуй|разберись|проанализируй)$/u
+
+/** Detects explicit research requests missing a topic. */
+export function isBareResearchRequest(task: string) {
+  const normalized = task
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .replace(/[.!?]+$/u, "")
+    .replace(/^(?:please|пожалуйста)[,\s]+/u, "")
+    .replace(/[,\s]+(?:please|пожалуйста)$/u, "")
+    .trim()
+  return bareRequest.test(normalized)
+}
+
 const maxCodeRevisions: Record<AutoSelection["effort"], number> = { low: 0, standard: 1, high: 2 }
 
 /** Returns the ordered roles for this intent, with a deterministic test step for every code change. */
@@ -50,7 +66,7 @@ function routeRoles(intent: Intent, effort: AutoSelection["effort"]): readonly S
 /** Uses explicit requests and leaves unrecognized wording for clarification. */
 function classify(task: string): Intent | undefined {
   if (codeRequest.test(task)) return "code-change"
-  if (researchRequest.test(task)) return "research"
+  if (researchRequest.test(task) || isBareResearchRequest(task)) return "research"
   if (questionRequest.test(task)) return "question"
 }
 

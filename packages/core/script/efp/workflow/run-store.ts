@@ -1,7 +1,11 @@
+import type { WorkflowResearchReceipt } from "@opencode/schema/efp-routing"
+import { createDesktopTraceStore } from "./desktop-trace-store"
+import { createResearchStore, interruptResearch, researchDeadline } from "./research-store"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
 import {
   WorkflowRun,
   type StartWorkflow,
+  type WorkflowAgentStepEvent,
   type WorkflowProviderAttempt,
   type WorkflowRunClarification,
   type WorkflowRunCommand,
@@ -74,6 +78,45 @@ export function toWorkflowRun({ sequence: _, ...run }: StoredRun): WorkflowRun {
 export class RunStore extends Context.Service<
   RunStore,
   {
+    /** Stores an authorized run’s session binding, cursor, and safe events. */
+    readonly desktopTrace: {
+      readonly snapshot: (
+        runId: string,
+      ) => Effect.Effect<
+        Effect.Success<ReturnType<ReturnType<typeof createDesktopTraceStore>["snapshot"]>>,
+        RunStoreError
+      >
+      readonly save: (
+        ...args: Parameters<ReturnType<typeof createDesktopTraceStore>["save"]>
+      ) => Effect.Effect<Effect.Success<ReturnType<ReturnType<typeof createDesktopTraceStore>["save"]>>, RunStoreError>
+    }
+    /** Stores one research plan and its receipt for an admitted run. */
+    readonly research: {
+      readonly get: (runId: string) => Effect.Effect<WorkflowResearchReceipt | undefined, RunStoreError>
+      readonly reserve: (
+        repoId: string,
+        receipt: WorkflowResearchReceipt,
+      ) => Effect.Effect<
+        { readonly fresh: boolean; readonly receipt: WorkflowResearchReceipt },
+        RunStoreError | RunCommandError
+      >
+      /** Commits the Decision question, research receipt and journal position together. */
+      readonly ask: (
+        repoId: string,
+        runId: string,
+        question: string,
+        usage?: WorkflowResearchReceipt["usage"],
+      ) => Effect.Effect<WorkflowResearchReceipt, RunStoreError | RunCommandError>
+      /** Claims the saved answer once, returning it only to the caller that can start Researcher. */
+      readonly claimAnswer: (
+        repoId: string,
+        runId: string,
+      ) => Effect.Effect<
+        { readonly receipt: WorkflowResearchReceipt; readonly answer?: string },
+        RunStoreError | RunCommandError
+      >
+      readonly save: (receipt: WorkflowResearchReceipt) => Effect.Effect<WorkflowResearchReceipt, RunStoreError>
+    }
     /** Looks up a previously accepted idempotency key before Git reads HEAD. */
     readonly byRequest: (repoId: string, requestId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
     /** Returns the winning row even when another service instance already admitted the key. */
@@ -144,12 +187,64 @@ const storeLayer = Layer.effect(
     yield* sql`
       CREATE INDEX IF NOT EXISTS efp_runs_v1_repo_seq ON efp_runs_v1 (repo_id, seq DESC)
     `.pipe(Effect.mapError(storeError))
+    const desktopTrace = createDesktopTraceStore(sql)
+    yield* desktopTrace.initialize.pipe(Effect.mapError(storeError))
     const journal = createRunEventStore(sql)
     yield* journal.initialize.pipe(Effect.mapError(storeError))
     const clarifications = createRunClarificationStore(sql)
     yield* clarifications.initialize.pipe(Effect.mapError(storeError))
     const attempts = createProviderAttemptStore(sql)
     yield* attempts.initialize.pipe(Effect.mapError(storeError))
+
+    const research = createResearchStore(sql)
+    yield* research.initialize.pipe(Effect.mapError(storeError))
+
+    /** Projects real role transitions to the same ordered journal as operator commands. */
+    const recordResearchTransitions = Effect.fnUntraced(function* (
+      previous: WorkflowResearchReceipt | undefined,
+      current: WorkflowResearchReceipt,
+    ) {
+      let sequence: number | undefined
+      const occurredAt = yield* Clock.currentTimeMillis
+      for (const role of ["decision", "researcher"] as const) {
+        const step = current[role]
+        if (previous?.[role] === step || step === "pending" || step === "skipped") continue
+        const model = current.plan[role]
+        if (!model) return yield* storeError()
+        const status: WorkflowAgentStepEvent["status"] =
+          step === "running" ? "started" : current.status === "interrupted" ? "interrupted" : step
+        sequence = (sequence ?? (yield* journal.latest(current.runId))) + 1
+        yield* journal.appendAgent(
+          { runId: current.runId, sequence, revision: current.baseRevision, occurredAt },
+          { role, status, ...model },
+        )
+      }
+    })
+
+    /** Commits the receipt and its allowed telemetry in the same SQLite transaction. */
+    const saveResearch = (receipt: WorkflowResearchReceipt, expected: "running" | "awaiting-input" = "running") =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const previous = yield* research.get(receipt.runId)
+          const saved = yield* research.save(receipt, expected)
+          yield* recordResearchTransitions(previous, saved)
+          return saved
+        }),
+      )
+
+    /** Resolves an abandoned claim once with a terminal receipt and matching event. */
+    const readResearch = Effect.fnUntraced(function* (runId: string) {
+      const saved = yield* research.get(runId)
+      const now = yield* Clock.currentTimeMillis
+      if (saved?.status !== "running" || now < researchDeadline(saved)) return saved
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const current = yield* research.get(runId)
+          if (current?.status !== "running" || now < researchDeadline(current)) return current
+          return yield* saveResearch(interruptResearch(current, researchDeadline(current), "interrupted"))
+        }),
+      )
+    })
 
     const projection = sql`
       seq AS sequence, repo_id AS repoId, run_id AS runId, branch,
@@ -293,6 +388,15 @@ const storeLayer = Layer.effect(
             }
 
             yield* journal.append(event, input.requestId)
+
+            if (input.command === "stop") {
+              const activeResearch = yield* research.get(runId).pipe(Effect.mapError(storeError))
+              if (activeResearch?.status === "running")
+                yield* saveResearch(interruptResearch(activeResearch, occurredAt, "run-stopped")).pipe(
+                  Effect.mapError(storeError),
+                )
+            }
+
             yield* clarifications.appendReceipt(runId, sequence, fingerprint, status)
             yield* sql`UPDATE efp_runs_v1 SET status = ${status} WHERE repo_id = ${repoId} AND run_id = ${runId}`
             return { run: { ...toWorkflowRun(row), status }, event }
@@ -309,7 +413,23 @@ const storeLayer = Layer.effect(
             if (!base) return
             const rows = yield* attempts.list(runId)
             const now = Date.now()
-            return { ...base, providerAttempts: rows.map((attempt) => observeAttempt(attempt, now)) }
+            const providerAttempts = rows.map((attempt) => observeAttempt(attempt, now))
+            const execution = yield* research.get(runId)
+            if (execution?.mode !== "live") return { ...base, providerAttempts }
+            const roles = (["decision", "researcher"] as const)
+              .filter((role) => execution[role] !== "pending" && execution[role] !== "skipped")
+              .map((role) => ({ role, attempts: 1, knownTokens: execution.usage?.[role]?.totalTokens ?? null }))
+            const measured = roles.flatMap((role) => (role.knownTokens === null ? [] : [role.knownTokens]))
+            return {
+              ...base,
+              roles,
+              usage: {
+                knownTokens: measured.length ? measured.reduce((total, value) => total + value, 0) : null,
+                measuredAttempts: measured.length,
+                totalAttempts: roles.length,
+              },
+              providerAttempts,
+            }
           }),
         )
         .pipe(Effect.mapError(storeError))
@@ -337,7 +457,130 @@ const storeLayer = Layer.effect(
         )
         .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
 
+    /** Serializes Decision clarification with workflow commands on the same SQL connection. */
+    const askResearch = Effect.fn("EFP.RunStore.askResearch")(function* (
+      repoId: string,
+      runId: string,
+      question: string,
+      usage?: WorkflowResearchReceipt["usage"],
+    ) {
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const run = yield* get(repoId, runId)
+            if (!run) return yield* new RunCommandError({ code: "run-not-found" })
+            const receipt = yield* research.get(runId)
+            if (!receipt) return yield* storeError()
+            if (receipt.status !== "running") return receipt
+            if (run.status !== "accepted" || (yield* clarifications.read(runId)) !== null)
+              return yield* saveResearch({
+                ...receipt,
+                status: "failed",
+                failure: "clarification-unavailable",
+                decision: receipt.decision === "skipped" ? "skipped" : "failed",
+                researcher: "skipped",
+                finishedAt: yield* Clock.currentTimeMillis,
+              })
+            const occurredAt = yield* Clock.currentTimeMillis
+            const sequence = (yield* journal.latest(runId)) + 1
+            const checkpointId = randomUUID()
+            yield* clarifications.request(runId, {
+              schemaVersion: 1,
+              checkpointId,
+              reason: "task-ambiguous",
+              question,
+              requestedAt: occurredAt,
+              requestedSequence: sequence,
+              answer: null,
+            })
+            yield* journal.append(
+              { runId, sequence, type: "run.clarification.requested", revision: run.baseRevision, occurredAt },
+              checkpointId,
+            )
+            yield* sql`UPDATE efp_runs_v1 SET status = ${"awaiting-input"} WHERE repo_id = ${repoId} AND run_id = ${runId}`
+            return yield* saveResearch({
+              ...receipt,
+              ...(usage ? { usage } : {}),
+              checkpointId,
+              question,
+              status: "awaiting-input",
+              decision: receipt.decision === "skipped" ? "skipped" : "succeeded",
+              researcher: "skipped",
+              finishedAt: occurredAt,
+            })
+          }),
+        )
+        .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
+    })
+
+    /** Claims only the accepted answer bound to this exact saved plan. */
+    const claimResearchAnswer = Effect.fn("EFP.RunStore.claimResearchAnswer")(function* (
+      repoId: string,
+      runId: string,
+    ) {
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const run = yield* get(repoId, runId)
+            if (!run) return yield* new RunCommandError({ code: "run-not-found" })
+            const receipt = yield* research.get(runId)
+            if (!receipt) return yield* storeError()
+            if (receipt.status !== "awaiting-input" || !receipt.checkpointId || run.status !== "accepted")
+              return { receipt }
+            const checkpoint = yield* clarifications.read(runId)
+            if (checkpoint?.checkpointId !== receipt.checkpointId || !checkpoint.answer) return { receipt }
+            const accepted = yield* saveResearch(
+              {
+                ...receipt,
+                status: "running",
+                researcher: "running",
+                finishedAt: null,
+                resumedAt: yield* Clock.currentTimeMillis,
+              },
+              "awaiting-input",
+            )
+            return { receipt: accepted, answer: checkpoint.answer.text }
+          }),
+        )
+        .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError())))
+    })
+
     return RunStore.of({
+      desktopTrace: {
+        snapshot: (runId) => desktopTrace.snapshot(runId).pipe(Effect.mapError(storeError)),
+        save: (...args) =>
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const result = yield* desktopTrace.save(...args)
+                if (!result.conflict && !result.scopeMismatch) yield* journal.syncDesktop(args[0])
+                return result
+              }),
+            )
+            .pipe(Effect.mapError(storeError)),
+      },
+      research: {
+        ask: askResearch,
+        claimAnswer: claimResearchAnswer,
+        get: (runId) => readResearch(runId).pipe(Effect.mapError(storeError)),
+        reserve: (repoId, receipt) =>
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const run = yield* get(repoId, receipt.runId)
+                if (!run) return yield* new RunCommandError({ code: "run-not-found" })
+                const previous = yield* research.get(receipt.runId)
+                if (previous) return { fresh: false, receipt: previous }
+                if (run.status !== "accepted" || run.baseRevision !== receipt.baseRevision)
+                  return yield* new RunCommandError({ code: "invalid-transition" })
+                const reserved = yield* research.reserve(receipt)
+                if (reserved.fresh) yield* recordResearchTransitions(undefined, reserved.receipt)
+                return reserved
+              }),
+            )
+            .pipe(Effect.mapError((error) => (error instanceof RunCommandError ? error : storeError()))),
+        save: (receipt) => saveResearch(receipt).pipe(Effect.mapError(storeError)),
+      },
       report,
       clarification,
       reserveProviderAttempt,
@@ -347,7 +590,14 @@ const storeLayer = Layer.effect(
       list,
       get,
       events: (repoId, runId, after, limit) =>
-        journal.list(repoId, runId, after, limit).pipe(Effect.mapError(storeError)),
+        readResearch(runId).pipe(
+          Effect.andThen(
+            sql.withTransaction(
+              journal.syncDesktop(runId, 128).pipe(Effect.andThen(journal.list(repoId, runId, after, limit))),
+            ),
+          ),
+          Effect.mapError(storeError),
+        ),
       command,
     })
   }),

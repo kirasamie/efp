@@ -45,12 +45,23 @@ const Completion = Schema.fromJsonString(
 )
 const decodeCompletion = Schema.decodeUnknownEffect(Completion)
 
-/** Supplies a model and a trusted endpoint from the workflow server environment. */
-export interface ProviderTextConfig {
+/** Binds a server-owned connection to one trusted endpoint and redacted credential. */
+export interface ProviderTextConnection {
   readonly provider: string
-  readonly model: string
   readonly endpoint: string
   readonly key: Redacted.Redacted<string>
+}
+
+/** Adds the exact legacy probe model to the trusted connection. */
+export interface ProviderTextConfig extends ProviderTextConnection {
+  readonly model: string
+}
+
+/** Supplies trusted instructions and a bounded output for an exact role model. */
+export interface ProviderTextGeneration {
+  readonly system?: string
+  readonly maxTokens?: number
+  readonly reasoning?: "low" | "medium" | "high"
 }
 
 /** Keeps transport diagnostics free of upstream payloads and credentials. */
@@ -80,25 +91,27 @@ export class ProviderText extends Context.Service<
   ProviderText,
   {
     /** Generates text for a server-selected model using the supplied input. */
-    readonly generate: (input: string) => Effect.Effect<ProviderTextResult, ProviderTextError>
+    readonly generate: (
+      input: string,
+      generation?: ProviderTextGeneration,
+    ) => Effect.Effect<ProviderTextResult, ProviderTextError>
   }
 >()("EFP/ProviderText") {}
 
 /** Allows offline transport and deadline control in tests. */
-interface ProviderTextOptions {
+export interface ProviderTextOptions {
   readonly fetch?: (url: string, init?: RequestInit) => Promise<Response>
   readonly timeout?: Duration.Input
 }
 
-/** Resolves server-owned configuration without retaining a clear-text credential. */
-export function readProviderTextConfig(
+/** Reads the endpoint and key independently of model selection. */
+export function readProviderTextConnection(
   env: Readonly<Record<string, string | undefined>>,
-): ProviderTextConfig | undefined {
+): ProviderTextConnection | undefined {
   const provider = env.AI_API_PROVIDER?.trim().toLowerCase()
-  const model = env.AI_MODEL_ID?.trim()
   const key = env.AI_API_KEY?.trim()
   const baseUrl = env.AI_API_BASE_URL?.trim() || (provider === "polza" ? polzaBaseUrl : undefined)
-  if (!provider || !model || !key || !baseUrl) return
+  if (!provider || !key || !baseUrl) return
 
   const endpoint = URL.parse(baseUrl)
   if (
@@ -113,16 +126,34 @@ export function readProviderTextConfig(
   }
 
   endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/chat/completions`
-  return { provider, model, endpoint: endpoint.href, key: Redacted.make(key) }
+  return { provider, endpoint: endpoint.href, key: Redacted.make(key) }
 }
 
-/** Binds an interruptible request to one configured provider and timeout. */
-export function providerTextLayer(config?: ProviderTextConfig, options: ProviderTextOptions = {}) {
+/** Supplies the explicit model used by the standalone provider probe. */
+export function readProviderTextConfig(
+  env: Readonly<Record<string, string | undefined>>,
+): ProviderTextConfig | undefined {
+  const connection = readProviderTextConnection(env)
+  const model = env.AI_MODEL_ID?.trim()
+  if (connection && model) return { ...connection, model }
+}
+
+/** Creates an interruptible request to one configured provider and timeout. */
+export function makeProviderText(config?: ProviderTextConfig, options: ProviderTextOptions = {}) {
   const request = options.fetch ?? fetch
   const timeout = options.timeout ?? "30 seconds"
 
-  const generate = Effect.fnUntraced(function* (input: string) {
+  const generate = Effect.fnUntraced(function* (input: string, generation: ProviderTextGeneration = {}) {
     if (!config) return yield* new ProviderTextError({ code: "provider-unconfigured" })
+    const key = Redacted.value(config.key)
+    if (input.includes(key)) return yield* new ProviderTextError({ code: "provider-invalid-response" })
+    const reasoning = generation.reasoning
+    // Polza and OpenRouter document the reasoning object, while direct Chat Completions uses reasoning_effort.
+    const reasoningParameters = !reasoning
+      ? {}
+      : config.provider === "polza" || config.provider === "openrouter"
+        ? { reasoning: { effort: reasoning } }
+        : { reasoning_effort: reasoning }
 
     const response = yield* Effect.tryPromise({
       try: async (signal) => {
@@ -130,13 +161,19 @@ export function providerTextLayer(config?: ProviderTextConfig, options: Provider
           method: "POST",
           redirect: "error",
           headers: {
-            Authorization: `Bearer ${Redacted.value(config.key)}`,
+            Authorization: `Bearer ${key}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
             model: config.model,
-            messages: [{ role: "user", content: input }],
-            max_tokens: maxCompletionTokens,
+            messages: [
+              ...(generation.system ? [{ role: "system", content: generation.system }] : []),
+              { role: "user", content: input },
+            ],
+            ...(generation.maxTokens === undefined
+              ? { max_tokens: maxCompletionTokens }
+              : { max_completion_tokens: generation.maxTokens }),
+            ...reasoningParameters,
             stream: false,
           }),
           signal,
@@ -166,7 +203,7 @@ export function providerTextLayer(config?: ProviderTextConfig, options: Provider
       Effect.mapError(() => new ProviderTextError({ code: "provider-invalid-response" })),
     )
     const text = completion.choices[0]?.message.content
-    if (!text?.trim()) return yield* new ProviderTextError({ code: "provider-invalid-response" })
+    if (!text?.trim() || text.includes(key)) return yield* new ProviderTextError({ code: "provider-invalid-response" })
 
     const usage = completion.usage
     return {
@@ -177,5 +214,10 @@ export function providerTextLayer(config?: ProviderTextConfig, options: Provider
     }
   })
 
-  return Layer.succeed(ProviderText, ProviderText.of({ generate }))
+  return ProviderText.of({ generate })
+}
+
+/** Provides the standalone probe with its own configured model. */
+export function providerTextLayer(config?: ProviderTextConfig, options: ProviderTextOptions = {}) {
+  return Layer.succeed(ProviderText, makeProviderText(config, options))
 }

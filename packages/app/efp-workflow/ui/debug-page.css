@@ -37,3 +37,32 @@
 @media (max-width: 840px) {
   .debug-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+.event-role {
+  display: block;
+  color: var(--v2-text-text-base);
+  font-family: var(--v2-font-family-sans);
+  font-size: .78rem;
+}
+
+.event-failed .event-role,
+.event-agent-danger {
+  color: var(--v2-state-fg-danger);
+}
+
+.event-agent-details {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.event-agent-details dt {
+  color: var(--muted);
+  font-size: .75rem;
+}
+
+.event-agent-details dd {
+  margin: 2px 0 0;
+  font-size: .83rem;
+}

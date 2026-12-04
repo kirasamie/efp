@@ -1,5 +1,8 @@
+import type { EfpSessionTraceEvent } from "@opencode/schema/efp-session-trace"
+import type { WorkflowRunEvent } from "@opencode/schema/efp-workflow"
 import { For, Show } from "solid-js"
 import type { GitStartError } from "../model/git-start-client"
+import { desktopEventPresentation, DesktopOperationFields } from "./desktop-trace-panel"
 import { WorkflowLink } from "./navigation"
 import { historyHref, reportHref } from "./route"
 import { createRunEventsController, isCommandOutcomeUnknown } from "./run-events-controller"
@@ -8,14 +11,69 @@ import "./debug-page.css"
 
 const clock = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "medium" })
 
+const number = new Intl.NumberFormat("ru-RU")
 const actionLabels = {
   stop: "Остановить запуск",
   resume: "Возобновить запуск",
 }
 
-/** Identifies explicit stage failures if a future server payload includes them. */
-function isFailedEvent(type: string) {
-  return type === "stage.failed"
+type AgentEvent = NonNullable<WorkflowRunEvent["agent"]>
+
+const agentRoles = { decision: "Decision", researcher: "Researcher" } satisfies Record<AgentEvent["role"], string>
+const agentStatuses = {
+  started: "Запущен",
+  succeeded: "Завершён",
+  failed: "Ошибка",
+  interrupted: "Прерван",
+} satisfies Record<AgentEvent["status"], string>
+
+/** Applies the journal's failure treatment to Workflow and imported Desktop events. */
+function isFailedEvent(event: WorkflowRunEvent) {
+  const desktop = event.desktop?.kind
+  return (
+    String(event.type) === "stage.failed" ||
+    event.agent?.status === "failed" ||
+    event.agent?.status === "interrupted" ||
+    desktop === "step.failed" ||
+    desktop === "execution.failed" ||
+    desktop === "execution.interrupted" ||
+    desktop === "tool.failed" ||
+    desktop === "process.failed"
+  )
+}
+
+/** Reads the exact counters only from a Desktop step that reports usage. */
+function desktopUsage(event: EfpSessionTraceEvent) {
+  return event.kind === "step.succeeded" || event.kind === "step.failed" ? event.usage : undefined
+}
+
+/** Reads the model assignment only from the precise start event. */
+function desktopStarted(event: EfpSessionTraceEvent) {
+  return event.kind === "step.started" ? event : undefined
+}
+
+/** Shows the origin, outcome and any measured fields in the Workflow event row. */
+function DesktopEventLabel(props: { event: EfpSessionTraceEvent }) {
+  return (
+    <>
+      <span class="event-role">OpenCode · {desktopEventPresentation(props.event).label}</span>
+      <DesktopOperationFields event={props.event} />
+      <Show when={desktopStarted(props.event)}>
+        {(step) => (
+          <code>
+            {step().providerId} / {step().modelId}
+          </code>
+        )}
+      </Show>
+      <Show when={desktopUsage(props.event)}>
+        {(usage) => (
+          <span class="event-role">
+            Токены: {number.format(usage().inputTokens)} вход · {number.format(usage().outputTokens)} выход
+          </span>
+        )}
+      </Show>
+    </>
+  )
 }
 
 /** Formats timestamps in the browser's locale and time zone. */
@@ -156,13 +214,33 @@ export function RunEvents(props: { runId: string }) {
                   {(event) => (
                     <button
                       class="event-row"
-                      classList={{ "event-failed": isFailedEvent(event.type) }}
+                      classList={{ "event-failed": isFailedEvent(event) }}
                       aria-pressed={event.sequence === selected()?.sequence}
                       onClick={() => selectSequence(event.sequence)}
                     >
                       <span class="event-index">#{event.sequence}</span>
-                      <span class="event-type">{event.type}</span>
-                      <span>{eventTime(event.occurredAt)}</span>
+                      <span class="event-type">
+                        <Show
+                          when={event.desktop}
+                          fallback={
+                            <Show when={event.agent} fallback={event.type}>
+                              {(agent) => (
+                                <>
+                                  <span class="event-role">
+                                    {agentRoles[agent().role]} · {agentStatuses[agent().status]}
+                                  </span>
+                                  <code>
+                                    {agent().providerId} / {agent().modelId}
+                                  </code>
+                                </>
+                              )}
+                            </Show>
+                          }
+                        >
+                          {(desktop) => <DesktopEventLabel event={desktop()} />}
+                        </Show>
+                      </span>
+                      <span>{eventTime(event.desktop?.occurredAt ?? event.occurredAt)}</span>
                     </button>
                   )}
                 </For>
@@ -184,13 +262,89 @@ export function RunEvents(props: { runId: string }) {
             <Show when={selected()}>
               {(event) => (
                 <small>
-                  #{event().sequence} · {event().type}
+                  Workflow #{event().sequence} · {event().type}
                 </small>
               )}
             </Show>
           </div>
           <Show when={selected()} fallback={<p class="empty">Выбери событие в журнале.</p>}>
-            {(event) => <pre tabindex="0">{JSON.stringify(event(), null, 2)}</pre>}
+            {(event) => (
+              <>
+                <Show when={event().agent}>
+                  {(agent) => (
+                    <dl class="event-agent-details">
+                      <div>
+                        <dt>Роль</dt>
+                        <dd>{agentRoles[agent().role]}</dd>
+                      </div>
+                      <div>
+                        <dt>Статус</dt>
+                        <dd classList={{ "event-agent-danger": isFailedEvent(event()) }}>
+                          {agentStatuses[agent().status]}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Модель</dt>
+                        <dd>
+                          <code>
+                            {agent().providerId} / {agent().modelId}
+                          </code>
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
+                </Show>
+                <Show when={event().desktop}>
+                  {(desktop) => (
+                    <dl class="event-agent-details">
+                      <div>
+                        <dt>Источник</dt>
+                        <dd>OpenCode Desktop</dd>
+                      </div>
+                      <div>
+                        <dt>Статус</dt>
+                        <dd classList={{ "event-agent-danger": isFailedEvent(event()) }}>
+                          {desktopEventPresentation(desktop()).label}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Номер события в сессии OpenCode</dt>
+                        <dd>#{desktop().sequence}</dd>
+                      </div>
+                      <div>
+                        <dt>Время события OpenCode</dt>
+                        <dd>{eventTime(desktop().occurredAt)}</dd>
+                      </div>
+                      <DesktopOperationFields event={desktop()} details />
+                      <Show when={desktopStarted(desktop())}>
+                        {(step) => (
+                          <div>
+                            <dt>Агент и модель</dt>
+                            <dd>
+                              {step().agentId} ·{" "}
+                              <code>
+                                {step().providerId} / {step().modelId}
+                              </code>
+                            </dd>
+                          </div>
+                        )}
+                      </Show>
+                      <Show when={desktopUsage(desktop())}>
+                        {(usage) => (
+                          <div>
+                            <dt>Измеренные токены</dt>
+                            <dd>
+                              {number.format(usage().inputTokens)} вход · {number.format(usage().outputTokens)} выход
+                            </dd>
+                          </div>
+                        )}
+                      </Show>
+                    </dl>
+                  )}
+                </Show>
+                <pre tabindex="0">{JSON.stringify(event(), null, 2)}</pre>
+              </>
+            )}
           </Show>
         </section>
       </div>

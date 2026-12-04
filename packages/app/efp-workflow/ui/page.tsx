@@ -128,6 +128,9 @@ export function WorkflowPage(props: {
         <Show when={props.view === "mvp"}>
           <MvpRoadmap tasks={mvpTasks} />
         </Show>
+        <Show when={props.view === "pipeline"}>
+          <GitStartPanel />
+        </Show>
         <Show when={isDemoView() && props.requestedRun && !requested()}>
           <p class="error-notice" role="status">
             Запуск по ссылке отсутствует в этой вкладке. Открыт первый доступный запуск.
@@ -173,7 +176,6 @@ export function WorkflowPage(props: {
           </p>
         </Show>
         <Show when={props.view === "pipeline"}>
-          <GitStartPanel />
           <section class="stats" aria-label="Сводка запуска">
             <div class="stat">
               <span class="stat-label">Состояние</span>
