@@ -40,6 +40,11 @@ test("a failure advances status without superseding explicit suggestions", () =>
   expect(selectProviderCatalogModels("saved", live, failure)).toEqual(live.models)
 })
 
+test("a successful manual refresh remains visible when the local cache cannot sequence it", () => {
+  const live = { revision: "saved", successfulSequence: null, models: [{ id: "fixture/fresh" }] }
+  expect(selectProviderCatalogModels("saved", live, snapshot)).toEqual(live.models)
+})
+
 test("an invalidated revision hides both suggestions and cached entries", () => {
   const live = { revision: "saved", successfulSequence: null, models: [{ id: "fixture/live" }] }
   expect(selectProviderCatalogModels("saved", live, snapshot, "saved")).toEqual([])

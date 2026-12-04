@@ -204,7 +204,11 @@ export function EfpProviderSettings(props: {
     const result = await props.api.catalog(revision, lifetime.signal)
     if (lifetime.signal.aborted || profile()?.revision !== revision) return
 
-    setLiveCatalog({ revision, successfulSequence: result.catalogSequence, models: result.models })
+    setLiveCatalog({
+      revision,
+      successfulSequence: result.catalogSequence ?? currentSnapshot()?.successfulSequence ?? null,
+      models: result.models,
+    })
     dispatch({ type: "report", attempt, status: result.models.length ? "catalogLoaded" : "catalogEmpty" })
   }
 
@@ -216,7 +220,7 @@ export function EfpProviderSettings(props: {
     setProfile(result.profile)
     setLiveCatalog({
       revision: result.profile.revision,
-      successfulSequence: result.catalogSequence,
+      successfulSequence: result.catalogSequence ?? currentSnapshot()?.successfulSequence ?? null,
       models: result.models,
     })
     dispatch({ type: "report", attempt, status: "saved" })
