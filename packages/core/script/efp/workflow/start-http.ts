@@ -50,6 +50,7 @@ const githubReviewPolicy: GithubPrPolicy = {
 /** Builds the local workflow HTTP routes over a single shared run service. */
 export function startWorkflowRoutes(options: {
   readonly repoRoot?: string
+  readonly gitBaseBranch?: string
   readonly desktopTrace?: DesktopTraceConfig
   readonly webOrigin: string
   readonly dbPath: string
@@ -76,7 +77,7 @@ export function startWorkflowRoutes(options: {
       : undefined
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
-      runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot), store))),
+      runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot, options.gitBaseBranch), store))),
       providerTextLayer(options.providerConfig, options.providerOptions),
       providerObservationLayer(options.observationConfig),
       githubPrLayer(githubReviewPolicy, options.githubPr),

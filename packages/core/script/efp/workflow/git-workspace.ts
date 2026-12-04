@@ -22,6 +22,8 @@ export class GitWorkspace extends Context.Service<
     /** Identifies the configured worktree without depending on the current HEAD or Git executable. */
     identify(): Effect.Effect<string, GitWorkspaceError>
     read(): Effect.Effect<GitWorkspaceContext, GitWorkspaceError>
+    /** Prepares a run-owned local branch at the approved base without checking it out. */
+    prepare(input: { repoId: string; requestId: string; task: string; baseRevision: string }): Effect.Effect<string | undefined, GitWorkspaceError>
   }
 >()("efp/workflow/GitWorkspace") {}
 
@@ -30,7 +32,7 @@ const branchPrefix = "refs/heads/"
 const isCommitId = Schema.is(Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)))
 
 /** Supplies a bounded, read-only view over a worktree selected in server configuration. */
-export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWorkspace> {
+export function gitWorkspaceLayer(root: string | undefined, baseBranch?: string): Layer.Layer<GitWorkspace> {
   return Layer.effect(
     GitWorkspace,
     Effect.gen(function* () {
@@ -59,14 +61,14 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
 
       /** Owns the child process for the full read and closes it on interruption. */
       const git = Effect.fnUntraced(
-        function* (workspace: string, args: ReadonlyArray<string>) {
+        function* (workspace: string, args: ReadonlyArray<string>, input?: string) {
           const handle = yield* spawner.spawn(
             ChildProcess.make(
               "git",
               ["--no-pager", "--no-optional-locks", "--no-replace-objects", "-C", workspace, ...args],
               {
                 env,
-                stdin: "ignore",
+                stdin: input === undefined ? "ignore" : Stream.make(new TextEncoder().encode(input)),
                 stderr: "ignore",
                 windowsHide: true,
                 detached: false,
@@ -99,6 +101,7 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
         return head.output
       })
 
+      const baseRef = baseBranch === undefined ? undefined : branchPrefix + baseBranch
       const read = Effect.fn("GitWorkspace.read")(
         function* () {
           const workspace = yield* workspaceRoot()
@@ -107,7 +110,7 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
             return yield* new GitWorkspaceError({ code: "repo-not-available" })
           }
 
-          const ref = yield* symbolicHead(workspace)
+          const ref = baseRef ?? (yield* symbolicHead(workspace))
           const revision = yield* git(workspace, [
             "rev-parse",
             "--quiet",
@@ -116,7 +119,8 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
             `${ref ?? "HEAD"}^{commit}`,
           ])
           // Recheck the symbolic ref so a concurrent checkout cannot mix branch and revision.
-          if ((yield* symbolicHead(workspace)) !== ref) return yield* new GitWorkspaceError({ code: "git-failed" })
+          if (!baseRef && (yield* symbolicHead(workspace)) !== ref)
+            return yield* new GitWorkspaceError({ code: "git-failed" })
           if (revision.code === 1 && ref !== null) return yield* new GitWorkspaceError({ code: "head-unborn" })
           if (revision.code !== 0 || !isCommitId(revision.output))
             return yield* new GitWorkspaceError({ code: "git-failed" })
@@ -133,7 +137,38 @@ export function gitWorkspaceLayer(root: string | undefined): Layer.Layer<GitWork
         }),
       )
 
-      return GitWorkspace.of({ identify: () => Effect.map(workspaceRoot(), repoId), read })
+      const prepare = Effect.fn("GitWorkspace.prepare")(
+        function* (input: { repoId: string; requestId: string; task: string; baseRevision: string }) {
+          if (!baseRef) return
+          const workspace = yield* workspaceRoot()
+          if (repoId(workspace) !== input.repoId || !isCommitId(input.baseRevision))
+            return yield* new GitWorkspaceError({ code: "git-failed" })
+
+          const digest = createHash("sha256")
+            .update(JSON.stringify([input.repoId, input.requestId, input.task, input.baseRevision]))
+            .digest("hex")
+          const branch = "feature/workflow_" + digest
+          const ref = branchPrefix + branch
+          const prior = yield* git(workspace, ["show-ref", "--hash", "--verify", ref])
+          const expected = input.baseRevision
+          if (prior.code === 0 && prior.output !== expected)
+            return yield* new GitWorkspaceError({ code: "git-failed" })
+
+          const operation = prior.code === 0 ? "verify" : "create"
+          const result = yield* git(workspace, [
+            "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+            "update-ref", "--stdin",
+          ], `verify ${baseRef} ${expected}\n${operation} ${ref} ${expected}\n`)
+          if (result.code !== 0) return yield* new GitWorkspaceError({ code: "git-failed" })
+          return branch
+        },
+        Effect.timeoutOrElse({
+          duration: gitDeadline,
+          orElse: () => Effect.fail(new GitWorkspaceError({ code: "git-timeout" })),
+        }),
+      )
+
+      return GitWorkspace.of({ identify: () => Effect.map(workspaceRoot(), repoId), read, prepare })
     }),
   ).pipe(Layer.provide(NodeServices.layer))
 }

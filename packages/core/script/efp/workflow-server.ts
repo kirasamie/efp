@@ -23,6 +23,7 @@ export function startWorkflowServer(
   deployedRevision = process.env.EFP_REVISION,
   options: {
     readonly repoRoot?: string
+    readonly gitBaseBranch?: string
     readonly desktopTrace?: DesktopTraceConfig
     readonly webOrigin: string
     readonly dbPath?: string
@@ -36,6 +37,7 @@ export function startWorkflowServer(
     readonly githubPr?: GithubPrConfig
   } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
+    gitBaseBranch: "develop",
     desktopTrace: readDesktopTraceConfig(process.env),
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,

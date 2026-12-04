@@ -4,7 +4,7 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { Show, createSignal, onCleanup, onMount } from "solid-js"
 import { GitStartError, gitStartHttpLayer, readGitRepository, startGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
-import { historyHref } from "./route"
+import { historyHref, runHref } from "./route"
 import { RoutingPreview } from "./routing-preview"
 import "./git-start-panel.css"
 
@@ -12,13 +12,13 @@ import "./git-start-panel.css"
 let pending: StartWorkflow | undefined
 
 const failureMessages: Record<GitStartError["code"], string> = {
-  "invalid-input": "Проверь задание и обнови данные Git.",
+  "invalid-input": "Проверь задание и повтори запуск.",
   "invalid-origin": "Этот адрес страницы не разрешён локальным сервисом.",
   "repo-not-available": "Укажи Git-репозиторий в настройках локального сервиса и обнови данные.",
-  "head-unborn": "В репозитории пока нет первого коммита. Создай его и обнови данные Git.",
+  "head-unborn": "Нужна локальная ветка develop с коммитом. Подготовь её и повтори проверку Git.",
   "git-unavailable": "Локальный сервис не может запустить Git. Проверь установку Git и обнови данные.",
   "git-timeout": "Git не ответил вовремя. Повтори попытку.",
-  "git-failed": "Локальный сервис не смог прочитать репозиторий. Проверь его состояние и обнови данные.",
+  "git-failed": "Сервису не удалось подготовить ветку. Проверь состояние репозитория и повтори запуск.",
   "revision-changed": "HEAD изменился с момента загрузки. Обнови данные Git перед запуском.",
   "request-conflict": "Этот идентификатор уже использован для другого задания. Повтори запуск.",
   "sequence-changed": "История запуска обновилась. Проверь данные Git.",
@@ -34,8 +34,8 @@ const failureMessages: Record<GitStartError["code"], string> = {
   "invalid-response": "Локальный workflow-сервис вернул неожиданный ответ. Проверь его и повтори попытку.",
 }
 
-/** Starts a real local workflow run from the configured repository's current revision. */
-export function GitStartPanel() {
+/** Starts a real local workflow run from the configured repository's development base. */
+export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
   const runtime = ManagedRuntime.make(gitStartHttpLayer)
   const lifetime = new AbortController()
   const [repository, setRepository] = createSignal<WorkflowRepository>()
@@ -51,7 +51,7 @@ export function GitStartPanel() {
     void runtime.dispose()
   })
 
-  /** Refreshes the repository snapshot without losing the task or the last receipt. */
+  /** Loads Git context without losing the task or the last receipt. */
   async function refresh() {
     if (busy() || lifetime.signal.aborted) return
 
@@ -109,6 +109,7 @@ export function GitStartPanel() {
         pending = undefined
         setReceipt(result.success)
         setTask("")
+        props.onStarted(result.success.runId)
       } else {
         const code = result.failure.code
 
@@ -128,39 +129,22 @@ export function GitStartPanel() {
     <section class="git-start" aria-labelledby="git-start-title" aria-busy={!!busy()}>
       <div class="section-heading">
         <h2 id="git-start-title">Запуск с Git</h2>
-        <button type="button" class="button" disabled={!!busy()} onClick={() => void refresh()}>
-          Обновить данные Git
-        </button>
       </div>
       <Show when={busy() === "repository"}>
         <p role="status" class="git-start-status">
           Читаем репозиторий…
         </p>
       </Show>
-      <Show when={repository()}>
-        {(current) => (
-          <dl class="git-start-context">
-            <dt>Ветка</dt>
-            <dd>{current().branch ?? "Отсоединённый HEAD"}</dd>
-            <dt>Исходный SHA</dt>
-            <dd>
-              <code>{current().baseRevision}</code>
-            </dd>
-          </dl>
-        )}
-      </Show>
       <Show when={failure()}>
         {(error) => (
-          <p role="alert" class="error-notice">
-            {failureMessages[error().code]}
-            <Show when={error().currentRevision}>
-              {(revision) => (
-                <span class="git-start-revision">
-                  Текущий SHA <code>{revision()}</code>
-                </span>
-              )}
+          <>
+            <p role="alert" class="error-notice">{failureMessages[error().code]}</p>
+            <Show when={needsRefresh()}>
+              <button type="button" class="button" disabled={!!busy()} onClick={() => void refresh()}>
+                Повторить проверку Git
+              </button>
             </Show>
-          </p>
+          </>
         )}
       </Show>
       <form
@@ -207,9 +191,14 @@ export function GitStartPanel() {
                 <code>{run().baseRevision}</code>
               </dd>
             </dl>
-            <WorkflowLink class="button" href={historyHref(run().runId)}>
-              Открыть в истории
-            </WorkflowLink>
+            <div class="toolbar-actions">
+              <WorkflowLink class="button" href={runHref(run().runId)}>
+                Открыть пайплайн
+              </WorkflowLink>
+              <WorkflowLink class="button" href={historyHref(run().runId)}>
+                Открыть в истории
+              </WorkflowLink>
+            </div>
           </div>
         )}
       </Show>

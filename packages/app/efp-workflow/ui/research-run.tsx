@@ -47,7 +47,7 @@ type Reasoning = CatalogModel["reasoningEfforts"][number]
 /** Identifies the selected catalog entry without guessing a provider or splitting a model ID. */
 const modelKey = (model: CatalogModel) => JSON.stringify([model.providerId, model.modelId])
 
-/** Renders a saved research receipt for one keyed run and starts the fixture on demand. */
+/** Displays and starts live research for the selected run. */
 export function ResearchRun(props: {
   runId: string
   status: WorkflowRun["status"] | undefined
@@ -61,7 +61,11 @@ export function ResearchRun(props: {
   const [mode, setMode] = createSignal<Effort | "manual">("standard")
   const [models, setModels] = createSignal<readonly CatalogModel[]>([])
   const [chosenModel, setChosenModel] = createSignal("")
-  const live = () => (snapshot()?.receipt?.mode ?? snapshot()?.mode) === "live"
+  const live = () => snapshot()?.enabled && snapshot()?.mode === "live"
+  const receipt = () => {
+    const saved = snapshot()?.receipt
+    return saved?.mode === "live" ? saved : undefined
+  }
   const [reasoning, setReasoning] = createSignal<Reasoning>()
   const selectedModel = () => models().find((item) => modelKey(item) === chosenModel())
   const selection = (): WorkflowRoutingSelection | undefined => {
@@ -77,10 +81,11 @@ export function ResearchRun(props: {
     }
   }
   const checkpointId = () => {
-    const receipt = snapshot()?.receipt
-    return receipt?.status === "awaiting-input" ? receipt.checkpointId : undefined
+    const current = receipt()
+    return current?.status === "awaiting-input" ? current.checkpointId : undefined
   }
-  const canContinue = () => !!checkpointId() && checkpointStatus() === "accepted" && props.canStart
+  const canContinue = () => live() && !!checkpointId() && checkpointStatus() === "accepted" && props.canStart
+  const canStart = () => live() && !snapshot()?.receipt && props.canStart
   const reads = new AbortController()
   let disposed = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -103,7 +108,7 @@ export function ResearchRun(props: {
 
   /** Cancels reads on cleanup while allowing an explicit start to finish on the server. */
   async function perform(action: "read" | "start") {
-    if (disposed || pending()) return
+    if (disposed || pending() || (action === "start" && !canStart() && !canContinue())) return
     clearTimeout(timer)
     setPending(action)
     setError(undefined)
@@ -114,7 +119,7 @@ export function ResearchRun(props: {
         ? client.read(props.runId)
         : client.start(props.runId, {
             selection: chosen,
-            mode: displayed?.receipt?.mode ?? displayed?.mode,
+            mode: "live",
             connectionId: displayed?.connectionId,
           }),
     ).pipe(Effect.result, Effect.provide(researchHttpLayer))
@@ -127,7 +132,8 @@ export function ResearchRun(props: {
       }
       setSnapshot(result.success)
       if (action === "start") props.onChanged()
-      if (result.success.receipt?.status === "running") timer = setTimeout(() => void perform("read"), 2_000)
+      if (result.success.receipt?.mode === "live" && result.success.receipt.status === "running")
+        timer = setTimeout(() => void perform("read"), 2_000)
     } catch {
       if (!disposed) setError("service-unavailable")
     } finally {
@@ -138,25 +144,27 @@ export function ResearchRun(props: {
   return (
     <section class="report-panel" aria-labelledby="research-run-heading">
       <div class="section-heading">
-        <h2 id="research-run-heading">{live() ? "Анализ через AI API" : "Тестовое исследование"}</h2>
-        <Show when={snapshot()?.receipt}>
+        <h2 id="research-run-heading">Анализ через AI API</h2>
+        <Show when={receipt()}>
           {(receipt) => (
             <span class={`badge ${statusLabels[receipt().status].badge}`}>{statusLabels[receipt().status].label}</span>
           )}
         </Show>
       </div>
       <dl class="run-results-meta">
-        <div>
-          <dt>Режим</dt>
-          <dd>{live() ? "Текстовый анализ задачи" : "Локальные тестовые данные"}</dd>
-        </div>
-        <Show when={snapshot()?.enabled === false}>
+        <Show when={snapshot() && !live()}>
           <div>
             <dt>Доступность</dt>
-            <dd>Исполнение выключено в настройках сервиса.</dd>
+            <dd>AI API не подключён для выполнения анализа.</dd>
           </div>
         </Show>
-        <Show when={snapshot()?.receipt}>
+        <Show when={live() && snapshot()?.receipt && !receipt()}>
+          <div>
+            <dt>Доступность</dt>
+            <dd>Для анализа через AI API создай новый запуск.</dd>
+          </div>
+        </Show>
+        <Show when={receipt()}>
           {(receipt) => (
             <>
               <div>
@@ -263,7 +271,7 @@ export function ResearchRun(props: {
             </div>
           )}
         </Show>
-        <Show when={snapshot()?.enabled && ((!snapshot()?.receipt && props.canStart) || canContinue())}>
+        <Show when={canStart() || canContinue()}>
           <div>
             <Show when={!canContinue()}>
               <label>
@@ -331,18 +339,14 @@ export function ResearchRun(props: {
               disabled={!!pending() || (!canContinue() && !selection())}
               onClick={() => void perform("start")}
             >
-              {canContinue()
-                ? "Продолжить исследование"
-                : live()
-                  ? "Запустить анализ"
-                  : "Запустить тестовое исследование"}
+              {canContinue() ? "Продолжить исследование" : "Запустить анализ"}
             </button>
           </div>
         </Show>
         <Show when={checkpointId() && checkpointStatus() === "accepted"}>
           <p>Ответ сохранён. Продолжение запускает только Researcher.</p>
         </Show>
-        <Show when={error() || snapshot()?.receipt?.status === "running"}>
+        <Show when={error() || receipt()?.status === "running"}>
           <div>
             <button type="button" class="button" disabled={!!pending()} onClick={() => void perform("read")}>
               Обновить состояние

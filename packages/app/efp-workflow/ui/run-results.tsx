@@ -81,7 +81,7 @@ export function RunResults(props: { runId: string }) {
       <section class="overview" aria-labelledby="run-results-title">
         <div>
           <div class="breadcrumb">Сервис сопровождения</div>
-          <h1 id="run-results-title">Отчёт запуска</h1>
+          <h1 id="run-results-title">Отчёт</h1>
           <p class="run-results-id">
             <code>{props.runId}</code>
           </p>

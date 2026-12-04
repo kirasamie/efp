@@ -120,7 +120,7 @@ export function RunEvents(props: { runId: string }) {
       <section class="overview" aria-labelledby="run-events-title">
         <div>
           <div class="breadcrumb">Сервис сопровождения</div>
-          <h1 id="run-events-title">Журнал запуска</h1>
+          <h1 id="run-events-title">Журнал</h1>
           <p class="history-meta">
             <code>{props.runId}</code>
           </p>
