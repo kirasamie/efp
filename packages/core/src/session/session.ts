@@ -199,12 +199,12 @@ export const make = Effect.fn("Session.make")(function* () {
 
               // Explicit Desktop choices start a new route; older mid-turn steers inherit the active one.
               const requested = desktop ? input.efpModel : undefined
+              const ref = requested ?? session.model
+              const desktopTurn = desktop !== undefined || ref?.providerID === efpDesktopProviderId
               const startsTurn =
                 input.efpDelegation !== undefined ||
                 requested !== undefined ||
-                item.delivery === "queue" ||
-                !(yield* execution.isActive(sessionID))
-              const ref = requested ?? session.model
+                (desktopTurn && (item.delivery === "queue" || !(yield* execution.isActive(sessionID))))
               const effort = ref?.providerID === efpDesktopProviderId ? efpDesktopAutoEffort(ref.id) : undefined
               const assigned = effort === undefined ? undefined : desktop?.autoModels?.[effort]
               const workerModelId = effort === undefined ? undefined : desktop?.autoWorkerModels?.[effort]
