@@ -39,7 +39,12 @@ test("isolates accepted source edits and rejects protected paths and failed veri
         { path: "example.ts", content: "export const example = 2\n" },
         { path: "added.ts", content: "export const added = 3\n" },
       ])).toEqual(["added.ts", "example.ts"])
-      await workspace.verify()
+      const verified = await workspace.verify()
+      expect(verified.changedPaths).toEqual(["added.ts", "example.ts"])
+      expect(verified.diff).toContain("+export const example = 2")
+      const oversized = "export const example = '" + "a".repeat(55_000) + "'\n"
+      await workspace.apply([{ path: "example.ts", content: oversized }])
+      expect(await workspace.verify()).toEqual({ changedPaths: ["added.ts", "example.ts"] })
       retained = workspace.directory
     }, signal)
     expect(await readFile(join(root, "example.ts"), "utf8")).toBe("export const example = 1\n")

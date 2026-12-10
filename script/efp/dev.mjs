@@ -75,6 +75,8 @@ const modes = {
     "./script/efp/workflow/desktop-trace-flow.test.ts",
     "../app/efp-workflow/ui/routing-preview-machine.test.ts",
     "../app/efp-workflow/ui/run-clarification-machine.test.ts",
+    "../app/efp-workflow/ui/workflow-notices.test.ts",
+    "../app/efp-workflow/ui/live-stages.test.ts",
     "../app/efp-workflow/model/mvp-roadmap.test.ts",
     ...args,
   ],

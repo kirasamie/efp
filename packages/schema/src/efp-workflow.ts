@@ -76,6 +76,8 @@ export const WorkflowRunEvent = Schema.Struct({
     "run.resumed",
     "run.clarification.requested",
     "run.clarification.answered",
+    "run.review.accepted",
+    "run.review.changes-requested",
     "agent.step.changed",
     "desktop.trace.recorded",
   ]),

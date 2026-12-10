@@ -17,6 +17,7 @@ export type ClarificationState =
 /** Includes attempt IDs on completions so obsolete replies cannot change this card. */
 export type ClarificationEvent =
   | { readonly type: "read"; readonly id: string }
+  | { readonly type: "snapshot-observed"; readonly snapshot: Snapshot }
   | { readonly type: "ask"; readonly id: string }
   | { readonly type: "answer"; readonly id: string; readonly text: string }
   | { readonly type: "retry"; readonly id: string }
@@ -35,6 +36,10 @@ export function transitionClarification(state: ClarificationState, event: Clarif
   if (state.type === "disposed") return state
   if (event.type === "dispose") return { type: "disposed" }
   if (event.type === "read") return state.type === "idle" ? { type: "reading", id: event.id } : state
+  if (event.type === "snapshot-observed")
+    return state.type === "ready" && event.snapshot.asOfSequence > state.snapshot.asOfSequence
+      ? { type: "ready", snapshot: event.snapshot }
+      : state
   if (event.type === "retry") {
     if (state.type !== "failed") return state
     if (state.retry.type === "send") return { type: "sending", id: event.id, ...state.retry.pending }

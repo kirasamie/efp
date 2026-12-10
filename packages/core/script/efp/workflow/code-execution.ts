@@ -136,10 +136,12 @@ export const runCodeExecution = Effect.fnUntraced(function* (
       signal.throwIfAborted()
       const changedPaths = await workspace.apply(modifications).catch(() => { throw new CodeFailure("patch-rejected") })
       if (!changedPaths.length) throw new CodeFailure("no-changes")
-      await workspace.verify().catch(() => { throw new CodeFailure("diff-check-failed") })
+      const verified = await workspace.verify().catch(() => { throw new CodeFailure("diff-check-failed") })
+      const diff = verified.diff && !hasSecret(verified.diff, key) ? verified.diff : undefined
       return {
-        ...receipt, phase: undefined, status: "succeeded", changedPaths, branch: workspace.branch,
+        ...receipt, phase: undefined, status: "succeeded", changedPaths: verified.changedPaths, branch: workspace.branch,
         worktree: workspace.directory, check: "passed", review: "accepted", usage: usage(), phaseUsage,
+        ...(diff === undefined ? {} : { diff }),
       } satisfies CodeReceipt
     }, signal),
     catch: (error) => error instanceof CodeFailure ? error.code : "execution-failed",

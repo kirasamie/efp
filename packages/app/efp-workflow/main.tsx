@@ -1,4 +1,5 @@
 import { ThemeProvider } from "@opencode/ui/theme/context"
+import { Toast } from "@opencode/ui/toast"
 import { render } from "solid-js/web"
 import { WorkflowPage } from "./ui/page"
 import { WorkflowNavigation, useWorkflowNavigation } from "./ui/navigation"
@@ -20,6 +21,7 @@ const dispose = render(
     <ThemeProvider>
       <WorkflowNavigation>
         <WorkflowApp />
+        <Toast.Region />
       </WorkflowNavigation>
     </ThemeProvider>
   ),

@@ -37,6 +37,18 @@ test("highlights only the current server phase and marks code as proposed during
   })
 })
 
+test("keeps a proposal waiting for manual review and shows the recorded decision", () => {
+  const run = { status: "accepted" } as const
+  const proposal = { status: "succeeded", review: "accepted", diff: "diff --git a/theme.ts b/theme.ts", changedPaths: ["theme.ts"] } as const
+  expect(liveStageStates(run, proposal).review).toBe("waiting")
+  expect(liveStageStates(run, { ...proposal, humanReview: { decision: "accept", decidedAt: 12 } })).toMatchObject({
+    review: "passed", tests: "pending", release: "pending",
+  })
+  expect(liveStageStates(run, {
+    ...proposal, humanReview: { decision: "request-changes", decidedAt: 12, comment: "Нужны изменения" },
+  }).review).toBe("changes-requested")
+})
+
 test("uses the last analyst event and gives pending clarification precedence", () => {
   const analyst = { role: "researcher", providerId: "provider", modelId: "model" } as const
   const events = [

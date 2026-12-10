@@ -4,8 +4,6 @@ import { For, Match, Show, Switch, batch, createEffect, createSignal, onCleanup 
 import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../model/git-start-client"
 import { WorkflowLink } from "./navigation"
 import { eventsHref, historyHref, reportHref, runHref } from "./route"
-import { RunClarification } from "./run-clarification"
-import { CodeExecutionPanel } from "./code-execution-panel"
 import { workflowRunStatus } from "./run-labels"
 import "./run-catalog.css"
 
@@ -36,7 +34,6 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
   const [cursors, setCursors] = createSignal<readonly (string | undefined)[]>([undefined])
   const [retry, setRetry] = createSignal(0)
   const [state, setState] = createSignal<HistoryState>({ stage: "loading" })
-  const [clarificationStatus, setClarificationStatus] = createSignal<Pick<WorkflowRun, "runId" | "status">>()
   const data = () => {
     const current = state()
 
@@ -62,12 +59,6 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
     ? "Карточка запуска"
     : props.selectionView ? selectionTitle() : "История запусков"
 
-  /** Uses the latest clarification read to keep the addressed card's status in sync. */
-  function detailStatus(item: WorkflowRun) {
-    const snapshot = clarificationStatus()
-    return workflowRunStatus(snapshot?.runId === item.runId ? snapshot.status : item.status)
-  }
-
   onCleanup(() => void runtime.dispose())
   createEffect(() => {
     retry()
@@ -81,7 +72,6 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
     const controller = new AbortController()
     onCleanup(() => controller.abort())
     batch(() => {
-      setClarificationStatus(undefined)
       setState({ stage: "loading" })
     })
 
@@ -191,7 +181,7 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
                     <li class="catalog-row history-row">
                       <WorkflowLink
                         class="catalog-run-link"
-                        href={props.selectionView ? runHref(item.runId, props.selectionView) : historyHref(item.runId)}
+                        href={runHref(item.runId, props.selectionView)}
                       >
                         <strong class="history-task">{item.task}</strong>
                         <small>{item.runId}</small>
@@ -228,7 +218,7 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
         <Show when={run()}>
           {(item) => (
             <div class="history-detail">
-              <span class="run-phase">{detailStatus(item())}</span>
+              <span class="run-phase">{workflowRunStatus(item().status)}</span>
               <dl class="git-start-context">
                 <dt>ID запуска</dt>
                 <dd>
@@ -247,14 +237,6 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
                 <dt>Принят</dt>
                 <dd>{acceptedAt(item().createdAt)}</dd>
               </dl>
-              <Show when={item().runId} keyed>
-                {(runId) => <CodeExecutionPanel runId={runId} canStart={item().status === "accepted"} />}
-              </Show>
-              <Show when={item().runId} keyed>
-                {(runId) => (
-                  <RunClarification runId={runId} onStatus={(status) => setClarificationStatus({ runId, status })} />
-                )}
-              </Show>
               <WorkflowLink class="button" href={runHref(item().runId)}>
                 Открыть пайплайн
               </WorkflowLink>

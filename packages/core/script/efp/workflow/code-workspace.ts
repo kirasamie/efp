@@ -3,9 +3,12 @@ import { lstat, mkdtemp, readFile, realpath, rmdir, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
+import { maxCodeReviewDiffBytes } from "./code-receipt"
 
 const exec = promisify(execFile)
 const maxFileBytes = 96 * 1024
+const gitObjectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const safeDiffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--no-renames", "--ignore-submodules=none"]
 const sourceExtension = /\.(?:[cm]?[jt]sx?|css|scss|html|vue|svelte|json|md|txt|py|rs|go|java|kt|sql)$/i
 const privatePath = /(?:^|\/)(?:node_modules|vendor|dist|build|coverage|fixtures?|migrations?|credentials?|secrets?)(?:\/|\.|$)/i
 const executableConfig = /(?:^|\/)(?:package\.json|tsconfig(?:\.[^.]+)?\.json|[^/]*\.config\.[^/]+|[^/]*lock\.[^/]+)$/i
@@ -18,7 +21,8 @@ export interface CodeWorkspace {
   files(): Promise<readonly string[]>
   read(path: string): Promise<string | undefined>
   apply(files: readonly { readonly path: string; readonly content: string }[]): Promise<readonly string[]>
-  verify(): Promise<void>
+  /** Verifies an immutable tree of the staged files and returns a complete text preview when possible. */
+  verify(): Promise<{ readonly changedPaths: readonly string[]; readonly diff?: string }>
 }
 
 /** Restricts edits to source files with unambiguous relative paths on Windows and POSIX. */
@@ -53,20 +57,25 @@ export async function withCodeWorkspace<A>(
   use: (workspace: CodeWorkspace) => Promise<A>,
   signal: AbortSignal,
 ): Promise<A> {
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseRevision) || !/^[0-9a-z-]{1,80}$/i.test(runId))
+  if (!gitObjectId.test(baseRevision) || !/^[0-9a-z-]{1,80}$/i.test(runId))
     throw new Error("Invalid worktree identity")
 
   const root = await realpath(repoRoot)
   const env = gitEnvironment()
 
   /** Runs one internal Git operation with hooks, filesystem monitor and remote protocols disabled. */
-  const git = async (directory: string, args: readonly string[], activeSignal: AbortSignal = signal) =>
+  const git = async (
+    directory: string,
+    args: readonly string[],
+    activeSignal: AbortSignal = signal,
+    maxBuffer = 8 * 1024 * 1024,
+  ) =>
     (await exec("git", [
       "--no-pager", "--no-replace-objects", "-C", directory,
       "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
       "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
       ...args,
-    ], { env, signal: activeSignal, timeout: 10_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true })).stdout
+    ], { env, signal: activeSignal, timeout: 10_000, maxBuffer, windowsHide: true })).stdout
 
   const config = await git(root, ["config", "--list", "--name-only"])
   if (config.split(/\r?\n/).some((key) => /^filter\..+\.(?:clean|smudge|process)$/i.test(key)))
@@ -135,12 +144,31 @@ export async function withCodeWorkspace<A>(
           staged.add(change.path)
         }
         await git(directory, ["--literal-pathspecs", "add", "--", ...staged])
-        return (await git(directory, ["diff", "--cached", "--name-only", "-z", "--"])).split("\0").filter(Boolean)
+        return (await git(directory, ["diff", ...safeDiffOptions, "--cached", "--name-only", "-z", baseRevision, "--"]))
+          .split("\0").filter(Boolean)
       },
       async verify() {
         if (!staged.size) throw new Error("No patch prepared")
-        await git(directory, ["diff", "--cached", "--check", "--"])
-        await git(directory, ["diff", "--check", "--"])
+        const tree = (await git(directory, ["write-tree"])).trim()
+        if (!gitObjectId.test(tree)) throw new Error("Invalid staged tree")
+        const comparison = [baseRevision, tree, "--"]
+        const paths = (await git(directory, ["diff", ...safeDiffOptions, "--name-only", "-z", ...comparison]))
+          .split("\0").filter(Boolean)
+        if (!paths.length || paths.some((path) => !staged.has(path))) throw new Error("Unexpected staged files")
+
+        await git(directory, ["diff", ...safeDiffOptions, "--check", ...comparison])
+        await git(directory, ["diff", ...safeDiffOptions, "--check", "--"])
+
+        // A missing full preview remains unavailable; never expose truncated or binary output.
+        const diff = await git(directory, [
+          "diff", ...safeDiffOptions, "--patch", "--unified=3", "--word-diff=none",
+          "--src-prefix=a/", "--dst-prefix=b/", ...comparison,
+        ], signal, maxCodeReviewDiffBytes).catch(() => undefined)
+        signal.throwIfAborted()
+        if (!diff || Buffer.byteLength(diff) > maxCodeReviewDiffBytes || /^(?:Binary files .* differ|GIT binary patch)$/m.test(diff)) {
+          return { changedPaths: paths }
+        }
+        return { changedPaths: paths, diff }
       },
     })
     retained = true
