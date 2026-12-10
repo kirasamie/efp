@@ -436,6 +436,45 @@ test("repeating setup tries the next batch without exceeding the per-attempt lim
   }).pipe(Effect.provide(layer)))
 })
 
+test("catalog changes do not restart calibration from previously tried models", async () => {
+  const queried: string[] = []
+  let modelIds = ["a", "b", "c"]
+  const { layer } = fixture(async (url, init) => {
+    if (url.endsWith("/models")) return Response.json({ data: modelIds.map((id) => ({ id })) })
+    queried.push(JSON.parse(String(init.body)).model)
+    return new Response(null, { status: 422 })
+  }, () => undefined)
+  await Effect.runPromise(Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
+    modelIds = ["a", "b", "c", "d"]
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
+    expect(queried).toEqual(["a", "b", "c", "d"])
+  }).pipe(Effect.provide(layer)))
+})
+
+test("continues a saved partial Auto profile without probing its assigned model again", async () => {
+  const queried: string[] = []
+  const local = fixture(async (url, init) => {
+    if (url.endsWith("/models")) return Response.json({ data: [{ id: "a" }, { id: "b" }, { id: "c" }] })
+    queried.push(JSON.parse(String(init.body)).model)
+    return new Response(null, { status: 422 })
+  }, () => undefined)
+  await Effect.runPromise(Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    local.replaceAssignments({
+      autoModels: { high: "a" },
+      modelIds: ["a"],
+      policyVersion: "calibration:efforts-v2",
+    })
+    const result = yield* service.configureAuto(saved.revision, true)
+    expect(result.profile.autoModels).toEqual({ high: "a" })
+    expect(queried).toEqual(["b", "c"])
+  }).pipe(Effect.provide(local.layer)))
+})
+
 test("repairs duplicate sealed Auto routes on read without calling the provider", async () => {
   const local = fixture()
   await Effect.runPromise(Effect.gen(function* () {

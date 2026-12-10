@@ -104,8 +104,7 @@ export const layer = Layer.effect(
     const catalogReads = yield* Semaphore.make(1)
     let calibrationCursor: {
       revision: string
-      catalog: string
-      offset: number
+      attempted: ReadonlySet<string>
       verified: readonly VerifiedEffortCandidate[]
     } | undefined
 
@@ -353,25 +352,30 @@ export const layer = Layer.effect(
       })).sort((a, b) => Number(b.declaredTools) - Number(a.declaredTools) ||
         (a.estimatedPrice ?? Number.MAX_VALUE) - (b.estimatedPrice ?? Number.MAX_VALUE) ||
         a.id.localeCompare(b.id))
-      const catalog = JSON.stringify(ranked)
-      const previous = calibrationCursor?.revision === revision && calibrationCursor.catalog === catalog
-        ? calibrationCursor
-        : undefined
-      const offset = previous && previous.offset < ranked.length ? previous.offset : 0
-      const candidates = ranked.slice(offset, offset + 2)
-      const verified = new Map(previous?.verified.map((candidate) => [candidate.id, candidate]))
+      const previous = calibrationCursor?.revision === revision ? calibrationCursor : undefined
+      const rankedById = new Map(ranked.map((candidate) => [candidate.id, candidate]))
+      const verified = new Map<string, VerifiedEffortCandidate>()
+      for (const candidate of previous?.verified ?? []) {
+        const fresh = rankedById.get(candidate.id)
+        if (fresh) verified.set(candidate.id, { ...candidate, estimatedPrice: fresh.estimatedPrice })
+      }
       if (!previous && current.profile.policyVersion === calibrationVersion) {
         for (const deepest of efforts) {
-          const recorded = ranked.find((entry) => entry.id === current.profile.autoModels?.[deepest])
+          const id = current.profile.autoModels?.[deepest]
+          const recorded = id && rankedById.get(id)
           if (recorded) verified.set(recorded.id, { id: recorded.id, deepest, estimatedPrice: recorded.estimatedPrice })
         }
       }
-      for (const [index, candidate] of candidates.entries()) {
+      const attempted = new Set([...(previous?.attempted ?? [])].filter((id) => rankedById.has(id)))
+      const unverified = ranked.filter((candidate) => !verified.has(candidate.id))
+      const remaining = unverified.filter((candidate) => !attempted.has(candidate.id))
+      if (!remaining.length) attempted.clear()
+      for (const candidate of (remaining.length ? remaining : unverified).slice(0, 2)) {
         yield* configured(revision)
         const { deepest } = yield* calibrateCatalogModel(deps.fetch, current.profile.baseUrl, key, candidate.id)
         if (deepest) verified.set(candidate.id, { id: candidate.id, deepest, estimatedPrice: candidate.estimatedPrice })
-        else verified.delete(candidate.id)
-        calibrationCursor = { revision, catalog, offset: offset + index + 1, verified: [...verified.values()] }
+        attempted.add(candidate.id)
+        calibrationCursor = { revision, attempted: new Set(attempted), verified: [...verified.values()] }
       }
       const confirmed = [...verified.values()]
       if (!confirmed.length) return yield* Effect.fail<ProviderFailure>("calibration-no-match")
