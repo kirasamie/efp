@@ -14,7 +14,7 @@ import {
   type WorkflowRunReport,
 } from "@opencode/schema/efp-workflow"
 import { Clock, Context, Data, Effect, Layer, Schema } from "effect"
-import { CodeReceipt, observeCodeReceipt, type CodeModelPhase, type CodeProgress } from "./code-receipt"
+import { CodeReceipt, observeCodeReceipt, type CodeHumanReviewInput, type CodeModelPhase, type CodeProgress } from "./code-receipt"
 import { SqlClient } from "effect/sql"
 import { randomUUID } from "node:crypto"
 import { mkdir, stat } from "node:fs/promises"
@@ -94,6 +94,9 @@ export class RunStore extends Context.Service<
         Effect.Effect<void, RunStoreError>
       readonly finish: (run: WorkflowRun, providerId: string, receipt: CodeReceipt) =>
         Effect.Effect<CodeReceipt, RunStoreError>
+      /** Commits one human verdict bound to the exact checked receipt for this repository. */
+      readonly review: (repoId: string, runId: string, input: CodeHumanReviewInput) =>
+        Effect.Effect<CodeReceipt, RunStoreError | RunCommandError>
     }
     /** Stores an authorized run’s session binding, cursor, and safe events. */
     readonly desktopTrace: {
@@ -469,17 +472,18 @@ const storeLayer = Layer.effect(
                     return measured ? [{ role: codeRoles[phase], attempts: measured.totalAttempts, knownTokens: measured.knownTokens }] : []
                   })
                 : [{ role: "developer", attempts: usage.totalAttempts, knownTokens: usage.knownTokens }]
-              return {
-                ...base,
-                providerAttempts,
-                roles,
-                criteria: [
-                  { label: "Git diff --check", status: status.check === "passed" ? "passed" : "unknown" },
-                  { label: "Соответствие правки заданию · AI-ревью", status: status.review === "accepted" ? "passed" :
-                    status.failure === "review-rejected" ? "failed" : "unknown" },
-                ] satisfies WorkflowRunReport["criteria"],
-                usage,
+              const criteria: Array<WorkflowRunReport["criteria"][number]> = [
+                { label: "Git diff --check", status: status.check === "passed" ? "passed" : "unknown" },
+                { label: "Соответствие правки заданию · AI-ревью", status: status.review === "accepted" ? "passed" :
+                  status.failure === "review-rejected" ? "failed" : "unknown" },
+              ]
+              if (status.humanReview) {
+                criteria.push({
+                  label: "Ручное ревью",
+                  status: status.humanReview.decision === "accept" ? "passed" : "failed",
+                })
               }
+              return { ...base, providerAttempts, roles, criteria, usage }
             }
             const execution = yield* research.get(runId)
             if (execution?.mode !== "live") return { ...base, providerAttempts }
@@ -627,6 +631,36 @@ const storeLayer = Layer.effect(
             .pipe(Effect.mapError(storeError)),
       },
       code: {
+        review: (repoId, runId, input) => sql.withTransaction(Effect.gen(function* () {
+          const run = yield* get(repoId, runId)
+          if (!run) return yield* new RunCommandError({ code: "run-not-found" })
+
+          const previous = yield* readCode(runId)
+          if (!previous || previous.status !== "succeeded" || previous.review !== "accepted" ||
+            previous.check !== "passed" || !previous.diff || previous.revision !== run.baseRevision) {
+            return yield* new RunCommandError({ code: "invalid-transition" })
+          }
+
+          const decided = previous.humanReview
+          if (decided) {
+            if (decided.decision !== input.decision || decided.comment !== input.comment)
+              return yield* new RunCommandError({ code: "request-conflict" })
+            return previous
+          }
+
+          const decidedAt = yield* Clock.currentTimeMillis
+          const receipt = { ...previous, humanReview: { ...input, decidedAt } } satisfies CodeReceipt
+          const sequence = (yield* journal.latest(runId)) + 1
+          yield* journal.append({
+            runId,
+            sequence,
+            type: input.decision === "accept" ? "run.review.accepted" : "run.review.changes-requested",
+            revision: run.baseRevision,
+            occurredAt: decidedAt,
+          }, null)
+          yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify(receipt)} WHERE run_id = ${runId}`
+          return receipt
+        })).pipe(Effect.mapError((error) => error instanceof RunCommandError ? error : storeError())),
         get: (runId) => readCode(runId).pipe(
           Effect.flatMap((receipt) => Clock.currentTimeMillis.pipe(
             Effect.map((now) => receipt && observeCodeReceipt(receipt, now)),

@@ -1,7 +1,7 @@
-import type { WorkflowRun } from "@opencode/schema/efp-workflow"
+import type { WorkflowRun, WorkflowRunClarification } from "@opencode/schema/efp-workflow"
 import { uuid } from "@opencode/util/uuid"
 import { Effect, ManagedRuntime, Result } from "effect"
-import { Show, createMemo, createSignal, createUniqueId, onCleanup, onMount } from "solid-js"
+import { Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount } from "solid-js"
 import {
   GitStartError,
   gitStartHttpLayer,
@@ -23,11 +23,18 @@ import "./run-clarification.css"
 const requestTimeout = "12 seconds"
 
 /** Shows the current clarification and resumes the same run with a local answer. */
-export function RunClarification(props: { runId: string; onStatus: (status: WorkflowRun["status"]) => void }) {
+export function RunClarification(props: {
+  runId: string
+  snapshot?: WorkflowRunClarification
+  onStatus?: (status: WorkflowRun["status"]) => void
+  onSnapshot?: (snapshot: WorkflowRunClarification) => void
+}) {
   const id = createUniqueId()
   const runtime = ManagedRuntime.make(gitStartHttpLayer)
   const lifetime = new AbortController()
-  const [state, setState] = createSignal<ClarificationState>({ type: "idle" })
+  const [state, setState] = createSignal<ClarificationState>(
+    props.snapshot ? { type: "ready", snapshot: props.snapshot } : { type: "idle" },
+  )
   const [draft, setDraft] = createSignal("")
   const view = createMemo(() => clarificationView(state()))
 
@@ -62,8 +69,11 @@ export function RunClarification(props: { runId: string; onStatus: (status: Work
       const result = await perform(readGitClarification(props.runId))
       if (lifetime.signal.aborted) return
       if (Result.isSuccess(result)) {
-        dispatch({ type: "read-succeeded", id: next.id, snapshot: result.success })
-        props.onStatus(result.success.status)
+        const latest = props.snapshot
+        const snapshot = latest && latest.asOfSequence > result.success.asOfSequence ? latest : result.success
+        dispatch({ type: "read-succeeded", id: next.id, snapshot })
+        props.onStatus?.(snapshot.status)
+        props.onSnapshot?.(snapshot)
         return
       }
 
@@ -91,6 +101,9 @@ export function RunClarification(props: { runId: string; onStatus: (status: Work
   }
 
   onMount(() => dispatch({ type: "read", id: uuid() }))
+  createEffect(on(() => props.snapshot, (snapshot) => {
+    if (snapshot) dispatch({ type: "snapshot-observed", snapshot })
+  }, { defer: true }))
   onCleanup(() => {
     dispatch({ type: "dispose" })
     lifetime.abort()

@@ -12,6 +12,25 @@ const CodeUsageCounters = Schema.Struct({
 })
 export type CodeUsageCounters = typeof CodeUsageCounters.Type
 
+/** Maximum UTF-8 bytes retained for a complete staged diff preview. */
+export const maxCodeReviewDiffBytes = 48 * 1024
+
+const ReviewComment = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(2000))
+
+/** The operator can optionally comment on approval and must explain requested changes. */
+export const CodeHumanReviewInput = Schema.Union([
+  Schema.Struct({ decision: Schema.Literal("accept"), comment: Schema.optionalKey(ReviewComment) }),
+  Schema.Struct({ decision: Schema.Literal("request-changes"), comment: ReviewComment }),
+])
+export type CodeHumanReviewInput = typeof CodeHumanReviewInput.Type
+
+/** Records a human verdict on the retained diff without authorizing any Git action. */
+const CodeHumanReview = Schema.Struct({
+  decision: Schema.Literals(["accept", "request-changes"]),
+  comment: Schema.optionalKey(ReviewComment),
+  decidedAt: Schema.Int,
+})
+
 /** Durable result of one authorized code execution on a pinned revision. */
 export const CodeReceipt = Schema.Struct({
   status: Schema.Literals(["pending", "running", "succeeded", "failed"]),
@@ -23,6 +42,8 @@ export const CodeReceipt = Schema.Struct({
   revision: Schema.optionalKey(Schema.String),
   check: Schema.optionalKey(Schema.Literal("passed")),
   review: Schema.optionalKey(Schema.Literal("accepted")),
+  diff: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxCodeReviewDiffBytes))),
+  humanReview: Schema.optionalKey(CodeHumanReview),
   failure: Schema.optionalKey(Schema.String),
   startedAt: Schema.optionalKey(Schema.Int),
   usage: Schema.optionalKey(CodeUsageCounters),

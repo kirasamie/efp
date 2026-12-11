@@ -12,7 +12,7 @@ const statuses = {
 } satisfies Record<CodeExecution["status"], string>
 
 /** Explains actionable server failures with user-facing language. */
-function executionFailure(code: string | undefined) {
+export function executionFailure(code: string | undefined) {
   switch (code) {
     case "no-model":
       return "Для Workflow не настроена модель изменения кода."

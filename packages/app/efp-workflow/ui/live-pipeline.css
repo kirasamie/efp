@@ -4,3 +4,13 @@
 .live-pipeline .badge.proposed { background: var(--v2-state-bg-info); color: var(--v2-state-fg-info); }
 .live-pipeline-links,
 .pipeline-inspector-empty { margin-top: 12px; }
+.workflow-review-diff {
+  max-height: 18rem;
+  max-width: 100%;
+  min-width: 0;
+  overflow: auto;
+  background: var(--v2-background-bg-layer-01);
+  padding: 8px;
+  font-family: var(--mono);
+}
+.live-pipeline .badge.changes-requested { color: var(--v2-text-text-base); border-color: var(--v2-border-border-focus); }

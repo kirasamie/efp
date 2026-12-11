@@ -27,6 +27,15 @@ const awaiting = decodeSnapshot({
   },
 })
 
+test("accepts newer polled checkpoints and preserves an in-flight answer", () => {
+  const ready: ClarificationState = { type: "ready", snapshot: accepted }
+  const observed = transitionClarification(ready, { type: "snapshot-observed", snapshot: awaiting })
+  expect(clarificationView(observed).showAnswer).toBe(true)
+  expect(transitionClarification(observed, { type: "snapshot-observed", snapshot: accepted })).toBe(observed)
+  const sending = transitionClarification(observed, { type: "answer", id: "request", text: "Продолжай" })
+  expect(transitionClarification(sending, { type: "snapshot-observed", snapshot: accepted })).toBe(sending)
+})
+
 test("retries an uncertain answer with its original request ID, sequence and text", () => {
   const ready: ClarificationState = { type: "ready", snapshot: awaiting }
   const sending = transitionClarification(ready, { type: "answer", id: "original", text: "  Тесты должны пройти.  " })

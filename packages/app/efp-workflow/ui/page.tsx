@@ -27,17 +27,11 @@ export function WorkflowPage(props: { requestedRun: string | null; view: View })
             <span class="brand-area">Workflow</span>
           </WorkflowLink>
           <nav class="topnav" aria-label="Навигация">
-            <WorkflowLink href={runHref(selection())} aria-current={props.view === "pipeline" ? "page" : undefined}>
-              Пайплайн
+            <WorkflowLink href={runHref()} aria-current={!selection() && props.view === "pipeline" ? "page" : undefined}>
+              Новый запуск
             </WorkflowLink>
             <WorkflowLink href={historyHref()} aria-current={props.view === "runs" ? "page" : undefined}>
               История запусков
-            </WorkflowLink>
-            <WorkflowLink href={runHref(selection(), "events")} aria-current={props.view === "events" ? "page" : undefined}>
-              Журнал
-            </WorkflowLink>
-            <WorkflowLink href={runHref(selection(), "report")} aria-current={props.view === "report" ? "page" : undefined}>
-              Отчёт
             </WorkflowLink>
             <WorkflowLink href={mvpHref()} aria-current={props.view === "mvp" ? "page" : undefined}>
               До MVP · {mvpCompletion.percent}%
@@ -52,11 +46,21 @@ export function WorkflowPage(props: { requestedRun: string | null; view: View })
         <Show when={props.view === "mvp"}>
           <MvpRoadmap tasks={mvpTasks} />
         </Show>
-        <Show when={props.view === "pipeline"}>
+        <Show when={props.view === "pipeline" && !selection()}>
           <GitStartPanel onStarted={(runId) => navigation.replace(runHref(runId))} />
-          <Show when={selection()} keyed fallback={<LivePipeline />}>
-            {(runId) => <LivePipeline runId={runId} />}
-          </Show>
+          <LivePipeline />
+        </Show>
+        <Show when={props.view !== "mvp" && selection()} keyed>
+          {(runId) => (
+            <>
+              <nav class="toolbar-actions run-view-nav" aria-label="Разделы запуска">
+                <WorkflowLink class="button" href={runHref(runId)} aria-current={props.view === "pipeline" ? "page" : undefined}>Пайплайн</WorkflowLink>
+                <WorkflowLink class="button" href={runHref(runId, "events")} aria-current={props.view === "events" ? "page" : undefined}>Журнал</WorkflowLink>
+                <WorkflowLink class="button" href={runHref(runId, "report")} aria-current={props.view === "report" ? "page" : undefined}>Отчёт</WorkflowLink>
+              </nav>
+              <div hidden={props.view !== "pipeline"}><LivePipeline runId={runId} /></div>
+            </>
+          )}
         </Show>
         <Show when={props.view === "runs"}>
           <RunHistory requestedRun={props.requestedRun} />

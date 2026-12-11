@@ -32,6 +32,13 @@ const agentStatuses = {
   interrupted: "Прерван",
 } satisfies Record<AgentEvent["status"], string>
 
+/** Names operator decisions without exposing the review comment in the journal. */
+function eventLabel(type: WorkflowRunEvent["type"]) {
+  if (type === "run.review.accepted") return "Правка принята вручную"
+  if (type === "run.review.changes-requested") return "Правка возвращена на доработку"
+  return type
+}
+
 /** Applies the journal's failure treatment to Workflow and imported Desktop events. */
 function isFailedEvent(event: WorkflowRunEvent) {
   const desktop = event.desktop?.kind
@@ -228,7 +235,7 @@ export function RunEvents(props: { runId: string }) {
                         <Show
                           when={event.desktop}
                           fallback={
-                            <Show when={event.agent} fallback={event.type}>
+                            <Show when={event.agent} fallback={eventLabel(event.type)}>
                               {(agent) => (
                                 <>
                                   <span class="event-role">

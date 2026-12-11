@@ -46,6 +46,8 @@ p { margin: 0; }
 .toolbar { flex: none; }
 .scenario-label, .stat-label { display: block; font-size: .75rem; color: var(--muted); font-weight: 620; margin-bottom: 6px; }
 .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.run-view-nav { margin-block: 0 16px; }
+.run-view-nav [aria-current="page"] { border-color: var(--v2-border-border-focus); }
 .button, select { display: inline-flex; min-height: 37px; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--v2-text-text-base); padding: 7px 11px; font-size: .8rem; font-weight: 650; }
 select { padding-right: 25px; }
 .button:hover:not(:disabled) { border-color: var(--v2-border-border-strong); background: var(--v2-background-bg-layer-02); }

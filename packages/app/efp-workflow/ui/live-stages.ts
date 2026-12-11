@@ -10,7 +10,7 @@ export const liveStageGroups = [
   { title: "Реализация", stages: [
     { id: "code", title: "Разработка", role: "Разработчик", detail: "AI подготавливает изменения в отдельном рабочем дереве Git и проверяет формат diff." },
     { id: "tests", title: "Тестирование", role: "Тестировщик", detail: "Результат появляется после запуска тестов приложения." },
-    { id: "review", title: "Ревью кода", role: "AI-ревью", detail: "AI проверяет соответствие правки задаче. Независимые тесты отображаются отдельно." },
+    { id: "review", title: "Ревью кода", role: "AI и решение пользователя", detail: "Проверь сохранённый diff после AI-ревью. Тесты отображаются на отдельном этапе." },
   ] },
   { title: "Интеграция", stages: [
     { id: "pr", title: "Push и PR в develop", role: "GitHub / CI", detail: "Сведения о pull request и проверках по коммиту доступны в отчёте." },
@@ -25,7 +25,7 @@ export const liveStageGroups = [
 
 type LiveStage = typeof liveStageGroups[number]["stages"][number]
 export type LiveStageId = LiveStage["id"]
-export type StageState = "pending" | "active" | "proposed" | "passed" | "waiting" | "failed" | "stopped"
+export type StageState = "pending" | "active" | "proposed" | "passed" | "waiting" | "failed" | "stopped" | "changes-requested"
 
 const stages = liveStageGroups.flatMap((group) => [...group.stages])
 
@@ -58,6 +58,10 @@ export function liveStageStates(
     execution?.review === "accepted" || reviewFailure || analysis === "succeeded"
   const analysisFailed = execution?.failure === "analysis-unavailable" ||
     execution?.failure === "documentation-not-requested"
+  const manual = execution?.humanReview?.decision
+  const review = manual === "accept" ? "passed" : manual === "request-changes" ? "changes-requested" :
+    execution?.review === "accepted" ? (code === "succeeded" && execution.diff ? "waiting" : "passed") :
+      reviewFailure ? "failed" : phase === "reviewing" ? "active" : "pending"
   return {
     intake: run ? "passed" : "pending",
     analysis: run?.status === "awaiting-input" ? "waiting" : analysisFailed ? "failed" :
@@ -67,8 +71,7 @@ export function liveStageStates(
     code: code === "succeeded" ? "passed" : phase === "reviewing" || reviewFailure ? "proposed" :
       phase === "analysing" || analysisFailed ? "pending" : code === "running" ? "active" :
       execution?.failure === "interrupted" ? "stopped" : code === "failed" ? "failed" : "pending",
-    review: execution?.review === "accepted" ? "passed" : reviewFailure ? "failed" :
-      phase === "reviewing" ? "active" : "pending",
+    review,
     tests: "pending",
     pr: "pending",
     deploy: "pending",

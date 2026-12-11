@@ -1,6 +1,6 @@
 import { Effect, Schema, type Scope } from "effect"
 import { WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workflow"
-import type { CodeReceipt } from "./code-receipt"
+import { CodeHumanReviewInput, type CodeReceipt } from "./code-receipt"
 import { runCodeExecution } from "./code-execution"
 import { isWorkflowCodeTask } from "./routing-policy"
 import { resolveCodeModel } from "./code-provider"
@@ -10,7 +10,8 @@ import { RunService, startFailure } from "./run-service"
 import { RunStore } from "./run-store"
 
 const decodeRun = Schema.decodeUnknownEffect(WorkflowRunId)
-const decodeRequest = Schema.decodeUnknownEffect(Schema.Struct({}), { onExcessProperty: "error" })
+const isJsonObject = Schema.is(Schema.Record(Schema.String, Schema.Unknown))
+const decodeHumanReview = Schema.decodeUnknownEffect(CodeHumanReviewInput, { onExcessProperty: "error" })
 const pending: CodeReceipt = { status: "pending", changedPaths: [] }
 
 /** Authorizes code execution separately from admission to the local Git workflow. */
@@ -37,18 +38,24 @@ export function codeExecutionHttp(
   const receiptResponse = (receipt: CodeReceipt) => Response.json(receipt, { headers: localHeaders })
   return Effect.gen(function* () {
     const runId = yield* decodeRun(rawId).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
-    if (start) {
-      const body = yield* readJsonBody(request)
-      yield* decodeRequest(body).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
-    }
+    // Only the exact empty JSON object retains the existing start behavior.
+    const body = start ? yield* readJsonBody(request) : {}
+    const input = isJsonObject(body) && Object.keys(body).length === 0
+      ? undefined
+      : yield* decodeHumanReview(body).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
 
     const runs = yield* RunService
     const store = yield* RunStore
     const run = yield* runs.get(runId).pipe(Effect.mapError(startFailure))
+    if (input) {
+      const reviewed = yield* store.code.review(run.repoId, runId, input).pipe(Effect.mapError(startFailure))
+      return receiptResponse(reviewed)
+    }
+    const previous = yield* store.code.get(runId).pipe(Effect.mapError(startFailure))
+    if (previous) return receiptResponse(previous)
     if (!isWorkflowCodeTask(run.task))
       return receiptResponse({ ...pending, status: "failed", failure: "unsupported-task" })
-    const previous = yield* store.code.get(runId).pipe(Effect.mapError(startFailure))
-    if (previous || !start) return receiptResponse(previous ?? pending)
+    if (!start) return receiptResponse(pending)
     if (run.status !== "accepted") return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
     const repoRoot = options.repoRoot
     if (!repoRoot) return yield* Effect.fail<WorkflowFailure>({ code: "repo-not-available" })
