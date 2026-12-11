@@ -2,13 +2,13 @@ import type { WorkflowRun, WorkflowRunClarification, WorkflowRunEvent, WorkflowR
 import { showToast, toaster } from "@opencode/ui/toast"
 import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import type { CodeExecution } from "../model/code-execution-client"
+import { canPrepareRetry, type CodeExecution } from "../model/code-execution-client"
 import { GitStartClient, gitStartHttpLayer, readGitClarification, readGitReport, readGitRun } from "../model/git-start-client"
 import { CodeExecutionPanel, executionFailure } from "./code-execution-panel"
 import { HumanReviewPanel } from "./human-review-panel"
 import { codePhaseLabel, liveStage, liveStageGroups, liveStageStates, type LiveStageId, type StageState } from "./live-stages"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
-import { historyHref, runHref } from "./route"
+import { historyHref, retryHref, runHref } from "./route"
 import { RunClarification } from "./run-clarification"
 import { workflowRunStatus } from "./run-labels"
 import { clarificationNotice, executionFailureStage } from "./workflow-notices"
@@ -192,6 +192,9 @@ export function LivePipeline(props: { runId?: string }) {
           <Show when={run()} fallback={<p>Создай задачу выше или выбери сохранённый запуск из истории.</p>}>
             {(current) => <p>Запуск <code>{current().runId.slice(0, 8)}</code> · {clock.format(current().createdAt)}</p>}
           </Show>
+          <Show when={run()?.retryOf}>
+            {(parent) => <WorkflowLink href={runHref(parent())}>Предыдущая попытка</WorkflowLink>}
+          </Show>
         </div>
         <div class="toolbar-actions">
           <WorkflowLink class="button" href={historyHref(props.runId)}>История запусков</WorkflowLink>
@@ -285,6 +288,9 @@ export function LivePipeline(props: { runId?: string }) {
             <Show when={props.runId}>
               {(runId) => <nav class="toolbar-actions live-pipeline-links" aria-label="Данные запуска">
                 <WorkflowLink class="button" href={historyHref(runId())}>Карточка</WorkflowLink>
+                <Show when={canPrepareRetry(execution()) && ["analysis", "code", "review"].includes(selection())}>
+                  <WorkflowLink class="button" href={retryHref(runId())}>Подготовить новую попытку</WorkflowLink>
+                </Show>
               </nav>}
             </Show>
           </div>

@@ -28,6 +28,17 @@
   color: var(--muted);
 }
 
+.git-start-retry {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-block: 12px;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.git-start-retry p { margin: 0; }
+
 .git-start-context dd {
   margin: 0;
   overflow-wrap: anywhere;

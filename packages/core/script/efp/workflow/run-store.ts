@@ -4,6 +4,7 @@ import { createResearchStore, interruptResearch, researchDeadline } from "./rese
 import { SqliteClient } from "@effect/sql-sqlite-bun"
 import {
   WorkflowRun,
+  WorkflowRunId,
   type StartWorkflow,
   type WorkflowAgentStepEvent,
   type WorkflowProviderAttempt,
@@ -62,13 +63,22 @@ export interface RunPageFilter {
   readonly before?: number
 }
 
-const StoredRun = Schema.Struct({
+/** Decodes the database's nullable link before it becomes an optional API field. */
+const StoredRunRow = Schema.Struct({
   ...WorkflowRun.fields,
+  retryOf: Schema.NullOr(WorkflowRunId),
   sequence: Schema.Int,
 })
 
-type StoredRun = typeof StoredRun.Type
-const decodeRows = Schema.decodeUnknownEffect(Schema.Array(StoredRun))
+type StoredRun = WorkflowRun & { readonly sequence: number }
+const decodeStoredRows = Schema.decodeUnknownEffect(Schema.Array(StoredRunRow))
+
+/** Removes null links from legacy rows while preserving a stable retry identifier. */
+function decodeRows(input: unknown) {
+  return decodeStoredRows(input).pipe(
+    Effect.map((rows) => rows.map(({ retryOf, ...run }): StoredRun => retryOf === null ? run : { ...run, retryOf })),
+  )
+}
 const decodeCodeReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(CodeReceipt))
 
 const codeRoles = {
@@ -139,6 +149,8 @@ export class RunStore extends Context.Service<
     }
     /** Looks up a previously accepted idempotency key before Git reads HEAD. */
     readonly byRequest: (repoId: string, requestId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
+    /** Accepts a retry source only when the same repository has a terminal, retryable code receipt. */
+    readonly validateRetryParent: (repoId: string, parentRunId: string) => Effect.Effect<void, RunStoreError | RunCommandError>
     /** Returns the winning row even when another service instance already admitted the key. */
     readonly admit: (command: StartWorkflow, run: WorkflowRun) => Effect.Effect<StoredRun, RunStoreError>
     /** Returns one extra row to establish whether another page exists. */
@@ -201,12 +213,20 @@ const storeLayer = Layer.effect(
         search_text TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         status TEXT NOT NULL,
+        retry_of TEXT REFERENCES efp_runs_v1(run_id),
         UNIQUE (repo_id, request_id)
       )
     `.pipe(Effect.mapError(storeError))
     yield* sql`
       CREATE INDEX IF NOT EXISTS efp_runs_v1_repo_seq ON efp_runs_v1 (repo_id, seq DESC)
     `.pipe(Effect.mapError(storeError))
+    // Serialize the optional column migration when two services open an existing database.
+    yield* sql.withTransaction(Effect.gen(function* () {
+      const columns = yield* sql<{ name: string }>`PRAGMA table_info(efp_runs_v1)`
+      if (!columns.some(({ name }) => name === "retry_of")) {
+        yield* sql`ALTER TABLE efp_runs_v1 ADD COLUMN retry_of TEXT REFERENCES efp_runs_v1(run_id)`
+      }
+    })).pipe(Effect.mapError(storeError))
     const desktopTrace = createDesktopTraceStore(sql)
     yield* desktopTrace.initialize.pipe(Effect.mapError(storeError))
     const journal = createRunEventStore(sql)
@@ -293,7 +313,7 @@ const storeLayer = Layer.effect(
 
     const projection = sql`
       seq AS sequence, repo_id AS repoId, run_id AS runId, branch,
-      base_revision AS baseRevision, task, created_at AS createdAt, status
+      base_revision AS baseRevision, task, created_at AS createdAt, status, retry_of AS retryOf
     `
 
     const byRequest = (repoId: string, requestId: string) =>
@@ -310,10 +330,10 @@ const storeLayer = Layer.effect(
           Effect.gen(function* () {
             yield* sql`
             INSERT INTO efp_runs_v1 (
-              repo_id, request_id, run_id, branch, base_revision, task, search_text, created_at, status
+              repo_id, request_id, run_id, branch, base_revision, task, search_text, created_at, status, retry_of
             ) VALUES (
               ${run.repoId}, ${command.requestId}, ${run.runId}, ${run.branch}, ${run.baseRevision},
-              ${run.task}, ${search}, ${run.createdAt}, ${run.status}
+              ${run.task}, ${search}, ${run.createdAt}, ${run.status}, ${command.retryOf ?? null}
             ) ON CONFLICT (repo_id, request_id) DO NOTHING
           `
             const row = yield* byRequest(run.repoId, command.requestId)
@@ -341,6 +361,23 @@ const storeLayer = Layer.effect(
         Effect.map((rows) => rows[0]),
         Effect.mapError(storeError),
       )
+
+    /** Checks access and terminal code evidence in a single read before any Git branch preparation. */
+    const validateRetryParent = Effect.fnUntraced(function* (repoId: string, parentRunId: string) {
+      const [parent] = yield* sql<{ receipt: string | null }>`
+        SELECT execution.receipt
+        FROM efp_runs_v1 AS run
+        LEFT JOIN efp_code_execution_v1 AS execution ON execution.run_id = run.run_id
+        WHERE run.repo_id = ${repoId} AND run.run_id = ${parentRunId}
+      `
+      if (!parent) return yield* new RunCommandError({ code: "run-not-found" })
+      if (!parent.receipt) return yield* new RunCommandError({ code: "invalid-transition" })
+
+      const receipt = yield* decodeCodeReceipt(parent.receipt)
+      if (receipt.status === "failed") return
+      if (receipt.status === "succeeded" && receipt.humanReview?.decision === "request-changes") return
+      return yield* new RunCommandError({ code: "invalid-transition" })
+    }, Effect.mapError((error) => error instanceof RunCommandError ? error : storeError()))
 
     /** Reads the latest event position and checkpoint with the same authorized run status. */
     const clarification = (repoId: string, runId: string) =>
@@ -732,6 +769,7 @@ const storeLayer = Layer.effect(
       reserveProviderAttempt,
       finishProviderAttempt: (attempt) => attempts.finish(attempt).pipe(Effect.asVoid, Effect.mapError(storeError)),
       byRequest,
+      validateRetryParent,
       admit,
       list,
       get,

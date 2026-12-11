@@ -16,12 +16,13 @@ export const WorkflowRepository = Schema.Struct({
 
 export type WorkflowRepository = typeof WorkflowRepository.Type
 
-/** Command that pins a task to the Git context the requester previously saw. */
+/** Pins a task to the Git context the requester saw and optionally identifies the previous attempt. */
 export const StartWorkflow = Schema.Struct({
   repoId: Identifier,
   expectedBaseRevision: GitRevision,
   requestId: Identifier,
   task: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(8000)),
+  retryOf: Schema.optionalKey(Identifier),
 })
 
 export type StartWorkflow = typeof StartWorkflow.Type
@@ -38,6 +39,7 @@ export const WorkflowRun = Schema.Struct({
   task: Schema.String,
   createdAt: Schema.Number,
   status: WorkflowRunStatus,
+  retryOf: Schema.optionalKey(Identifier),
 })
 
 export type WorkflowRun = typeof WorkflowRun.Type

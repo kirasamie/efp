@@ -1,15 +1,16 @@
 import type { StartWorkflow, WorkflowRepository, WorkflowRun } from "@opencode/schema/efp-workflow"
 import { uuid } from "@opencode/util/uuid"
-import { Effect, ManagedRuntime, Result } from "effect"
+import { Effect, Layer, ManagedRuntime, Result } from "effect"
 import { Show, createSignal, onCleanup, onMount } from "solid-js"
-import { GitStartError, gitStartHttpLayer, readGitRepository, startGitRun } from "../model/git-start-client"
+import { GitStartError, gitStartHttpLayer, readGitRepository, readGitRun, startGitRun } from "../model/git-start-client"
+import { canPrepareRetry, CodeExecutionClient, codeExecutionHttpLayer } from "../model/code-execution-client"
 import { WorkflowLink } from "./navigation"
 import { historyHref, runHref } from "./route"
 import { RoutingPreview } from "./routing-preview"
 import "./git-start-panel.css"
 
 // Keep an in-flight key through route changes without persisting the task outside the current document.
-let pending: StartWorkflow | undefined
+const pendingStarts = new Map<string, StartWorkflow>()
 
 const failureMessages: Record<GitStartError["code"], string> = {
   "invalid-input": "Проверь задание и повтори запуск.",
@@ -35,11 +36,15 @@ const failureMessages: Record<GitStartError["code"], string> = {
 }
 
 /** Starts a real local workflow run from the configured repository's development base. */
-export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
-  const runtime = ManagedRuntime.make(gitStartHttpLayer)
+export function GitStartPanel(props: { retryOf?: string; onStarted: (runId: string) => void }) {
+  const runtime = ManagedRuntime.make(Layer.merge(gitStartHttpLayer, codeExecutionHttpLayer))
   const lifetime = new AbortController()
   const [repository, setRepository] = createSignal<WorkflowRepository>()
-  const [task, setTask] = createSignal(pending?.task ?? "")
+  const [task, setTask] = createSignal(
+    [...pendingStarts.values()].findLast((input) => input.retryOf === props.retryOf)?.task ?? "",
+  )
+  const [retryReady, setRetryReady] = createSignal(!props.retryOf)
+  const [retryComment, setRetryComment] = createSignal<string>()
   const [receipt, setReceipt] = createSignal<WorkflowRun>()
   const [failure, setFailure] = createSignal<GitStartError>()
   const [busy, setBusy] = createSignal<"repository" | "start">()
@@ -59,12 +64,31 @@ export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
     setFailure(undefined)
 
     try {
-      const result = await runtime.runPromise(Effect.result(readGitRepository()), { signal: lifetime.signal })
+      const retryOf = props.retryOf
+      const load = Effect.gen(function* () {
+        const selected = yield* readGitRepository()
+        if (!retryOf || retryReady()) return { selected }
+        const client = yield* CodeExecutionClient
+        const parent = yield* readGitRun(retryOf)
+        const receipt = yield* client.read(retryOf)
+        if (parent.repoId !== selected.repoId || !canPrepareRetry(receipt))
+          return yield* new GitStartError({ code: "invalid-transition" })
+        return { selected, parent, comment: receipt.humanReview?.comment }
+      })
+      const result = await runtime.runPromise(Effect.result(load), { signal: lifetime.signal })
 
       if (lifetime.signal.aborted) return
       if (Result.isSuccess(result)) {
-        setRepository(result.success)
+        setRepository(result.success.selected)
         setNeedsRefresh(false)
+        const parent = result.success.parent
+        if (parent) {
+          const comment = result.success.comment
+          const withComment = comment ? parent.task + "\n\nКомментарий к правке:\n" + comment : parent.task
+          setTask((draft) => draft || (withComment.length <= 8000 ? withComment : parent.task))
+          setRetryComment(comment)
+          setRetryReady(true)
+        }
       } else {
         setNeedsRefresh(true)
         setFailure(result.failure)
@@ -84,19 +108,16 @@ export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
     const selected = repository()
     const description = task().trim()
 
-    if (!selected || !description || busy() || needsRefresh() || lifetime.signal.aborted) return
-    if (
-      pending?.task !== description ||
-      pending.repoId !== selected.repoId ||
-      pending.expectedBaseRevision !== selected.baseRevision
-    ) {
-      pending = {
-        task: description,
-        repoId: selected.repoId,
-        expectedBaseRevision: selected.baseRevision,
-        requestId: uuid(),
-      }
+    if (!selected || !description || !retryReady() || busy() || needsRefresh() || lifetime.signal.aborted) return
+    const intent = JSON.stringify([selected.repoId, props.retryOf, selected.baseRevision, description])
+    const pending = pendingStarts.get(intent) ?? {
+      task: description,
+      repoId: selected.repoId,
+      expectedBaseRevision: selected.baseRevision,
+      requestId: uuid(),
+      ...(props.retryOf ? { retryOf: props.retryOf } : {}),
     }
+    pendingStarts.set(intent, pending)
 
     setBusy("start")
     setFailure(undefined)
@@ -106,14 +127,14 @@ export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
 
       if (lifetime.signal.aborted) return
       if (Result.isSuccess(result)) {
-        pending = undefined
+        pendingStarts.delete(intent)
         setReceipt(result.success)
         setTask("")
         props.onStarted(result.success.runId)
       } else {
         const code = result.failure.code
 
-        if (code === "request-conflict") pending = undefined
+        if (code === "request-conflict") pendingStarts.delete(intent)
         if (code === "revision-changed" || code === "repo-not-available" || code === "head-unborn")
           setNeedsRefresh(true)
         setFailure(result.failure)
@@ -128,8 +149,22 @@ export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
   return (
     <section class="git-start" aria-labelledby="git-start-title" aria-busy={!!busy()}>
       <div class="section-heading">
-        <h2 id="git-start-title">Запуск с Git</h2>
+        <h2 id="git-start-title">{props.retryOf ? "Новая попытка" : "Запуск с Git"}</h2>
       </div>
+      <Show when={props.retryOf}>
+        {(parent) => (
+          <div class="git-start-retry">
+            <p>Проверь задание перед запуском. Попытка начнётся с текущей ревизии develop.</p>
+            <Show when={repository()?.baseRevision}>
+              {(revision) => <p>Исходный SHA <code>{revision()}</code></p>}
+            </Show>
+            <WorkflowLink class="button" href={runHref(parent())}>Предыдущая попытка</WorkflowLink>
+            <Show when={retryComment()}>
+              {(comment) => <p>Комментарий к правке: {comment()}</p>}
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={busy() === "repository"}>
         <p role="status" class="git-start-status">
           Читаем репозиторий…
@@ -160,14 +195,14 @@ export function GitStartPanel(props: { onStarted: (runId: string) => void }) {
           rows={3}
           maxlength={8000}
           required
-          disabled={busy() === "start"}
+          disabled={busy() === "start" || !retryReady()}
           value={task()}
           onInput={(event) => setTask(event.currentTarget.value)}
         />
         <button
           class="button primary"
           type="submit"
-          disabled={!repository() || needsRefresh() || !task().trim() || !!busy()}
+          disabled={!repository() || !retryReady() || needsRefresh() || !task().trim() || !!busy()}
         >
           {busy() === "start" ? "Запускаем…" : "Запустить с Git"}
         </button>

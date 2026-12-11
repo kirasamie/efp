@@ -34,6 +34,7 @@ const CodeHumanReview = Schema.Struct({
 /** Durable result of one authorized code execution on a pinned revision. */
 export const CodeReceipt = Schema.Struct({
   status: Schema.Literals(["pending", "running", "succeeded", "failed"]),
+  retryAllowed: Schema.optionalKey(Schema.Boolean),
   phase: Schema.optionalKey(CodeExecutionPhase),
   changedPaths: Schema.Array(Schema.String),
   modelId: Schema.optionalKey(Schema.String),
@@ -60,7 +61,7 @@ export type CodeProgress = Pick<CodeReceipt, "phase" | "usage" | "phaseUsage" | 
 /** Reports interrupted receipts after all permitted calls could have completed. */
 export function observeCodeReceipt(receipt: CodeReceipt, now: number): CodeReceipt {
   if (receipt.status === "running" && receipt.startedAt !== undefined && now - receipt.startedAt > 150_000) {
-    return { ...receipt, phase: undefined, status: "failed", failure: "interrupted" }
+    return { ...receipt, phase: undefined, status: "failed", failure: "interrupted", retryAllowed: false }
   }
   return receipt
 }
