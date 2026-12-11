@@ -5,7 +5,7 @@ import { resolveView } from "./route"
 function readRoute() {
   const query = new URLSearchParams(location.search)
 
-  return { runId: query.get("run"), view: resolveView(query.get("view"), location.hash) }
+  return { runId: query.get("run"), retryOf: query.get("retry"), view: resolveView(query.get("view"), location.hash) }
 }
 
 const Navigation = createContext<{

@@ -18,6 +18,11 @@ export function runHref(runId?: string, view: View = "pipeline") {
   return `?${query}`
 }
 
+/** Opens a new draft while keeping the parent attempt addressable. */
+export function retryHref(runId: string) {
+  return "?" + new URLSearchParams({ retry: runId })
+}
+
 /** Links to the real history or one of its persisted runs. */
 export function historyHref(runId?: string) {
   const query = new URLSearchParams({ view: "runs" })

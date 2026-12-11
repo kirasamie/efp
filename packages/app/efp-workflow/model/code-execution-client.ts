@@ -13,6 +13,7 @@ const HumanReview = Schema.Struct({ ...HumanReviewInput.fields, decidedAt: Schem
 /** Result of the server-side coding workflow, separate from run intake. */
 const CodeExecution = Schema.Struct({
   status: Schema.Literals(["pending", "running", "succeeded", "failed"]),
+  retryAllowed: Schema.optionalKey(Schema.Boolean),
   phase: Schema.optionalKey(Schema.Literals(["analysing", "editing", "reviewing", "verifying"])),
   changedPaths: Schema.Array(Schema.String),
   modelId: Schema.optionalKey(Schema.String),
@@ -27,6 +28,12 @@ const CodeExecution = Schema.Struct({
 })
 
 export type CodeExecution = typeof CodeExecution.Type
+
+/** Allows preparing a new attempt from a failed or returned coding proposal. */
+export function canPrepareRetry(receipt: CodeExecution | undefined) {
+  return receipt?.humanReview?.decision === "request-changes" ||
+    (receipt?.status === "failed" && receipt.failure !== "unsupported-task" && receipt.retryAllowed !== false)
+}
 
 /** Separates reading a run receipt from explicitly starting its coding workflow. */
 export class CodeExecutionClient extends Context.Service<

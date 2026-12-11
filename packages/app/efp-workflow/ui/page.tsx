@@ -47,7 +47,10 @@ export function WorkflowPage(props: { requestedRun: string | null; view: View })
           <MvpRoadmap tasks={mvpTasks} />
         </Show>
         <Show when={props.view === "pipeline" && !selection()}>
-          <GitStartPanel onStarted={(runId) => navigation.replace(runHref(runId))} />
+          <Show when={navigation.route().retryOf} keyed
+            fallback={<GitStartPanel onStarted={(runId) => navigation.replace(runHref(runId))} />}>
+            {(retryOf) => <GitStartPanel retryOf={retryOf} onStarted={(runId) => navigation.replace(runHref(runId))} />}
+          </Show>
           <LivePipeline />
         </Show>
         <Show when={props.view !== "mvp" && selection()} keyed>

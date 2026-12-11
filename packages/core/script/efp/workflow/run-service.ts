@@ -89,7 +89,7 @@ export const runServiceLayer = Layer.effect(
 
     /** Compares the recorded admission with the fields the client can supply. */
     function replay(run: WorkflowRun, input: StartWorkflow) {
-      if (run.task !== input.task || run.baseRevision !== input.expectedBaseRevision) {
+      if (run.task !== input.task || run.baseRevision !== input.expectedBaseRevision || run.retryOf !== input.retryOf) {
         return Effect.fail(new WorkflowRunError({ code: "request-conflict" }))
       }
 
@@ -101,6 +101,8 @@ export const runServiceLayer = Layer.effect(
       if (repoId !== input.repoId) return yield* new WorkflowRunError({ code: "repo-not-available" })
       const previous = yield* store.byRequest(repoId, input.requestId)
       if (previous) return yield* replay(toWorkflowRun(previous), input)
+
+      if (input.retryOf !== undefined) yield* store.validateRetryParent(repoId, input.retryOf)
 
       const repository = yield* git.read()
 
