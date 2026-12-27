@@ -5,7 +5,6 @@ const api = "https://api.github.com"
 const repositoryPattern = /^[a-z\d][a-z\d-]{0,38}\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i
 const shaPattern = /^[a-f\d]{40}$/
 const maxPages = 4
-const perPage = 30
 const maxResponseBytes = 2 * 1024 * 1024
 
 const Id = Schema.Int.check(Schema.isGreaterThan(0))
@@ -51,6 +50,8 @@ type Run = typeof Run.Type
 export interface GithubPrPolicy {
   readonly targetBranch: string
   readonly requiredWorkflows: ReadonlyMap<string, string>
+  /** Files that can change the PR verdict without being required checks themselves. */
+  readonly reviewSources?: ReadonlySet<string>
   readonly blockingLabel: (name: string) => boolean
   readonly complianceComment: (login: string, body: string) => boolean
 }
@@ -113,7 +114,9 @@ function githubReader(repo: string, request: NonNullable<GithubPrConfig["fetch"]
 
   async function list<A>(path: string, decode: (body: unknown) => readonly A[], filter?: URLSearchParams) {
     const params = new URLSearchParams(filter)
-    params.set("per_page", String(perPage))
+    // A cross-package PR can exceed 120 files. Keep the byte and request budgets
+    // and leave smaller pages for evidence containing full discussions.
+    params.set("per_page", path.endsWith("/files") ? "100" : "30")
     const rows: A[] = []
     for (let page = 1; page <= maxPages; page++) {
       params.set("page", String(page))
@@ -233,10 +236,11 @@ function additionalFindings(
   files: readonly (typeof File.Type)[],
   checks: (typeof Checks.Type)["check_runs"],
   url: string,
-  required: GithubPrPolicy["requiredWorkflows"],
+  policy: GithubPrPolicy,
 ) {
   const findings: Finding[] = []
-  const isWorkflowSource = (path: string) => required.has(path) || path.startsWith(".github/actions/")
+  const isWorkflowSource = (path: string) =>
+    policy.requiredWorkflows.has(path) || policy.reviewSources?.has(path) || path.startsWith(".github/actions/")
   if (files.some((file) => isWorkflowSource(file.filename) || isWorkflowSource(file.previous_filename ?? ""))) {
     findings.push({ label: "Изменился код CI. Требуется ручное ревью", state: "pending", url })
   }
@@ -317,7 +321,7 @@ async function inspectPull(
   }
 
   const findings = [
-    ...additionalFindings(files, checks, url, policy.requiredWorkflows),
+    ...additionalFindings(files, checks, url, policy),
     ...workflowFindings(runs, input, branch, repository, policy.requiredWorkflows),
     ...discussionFindings(after, comments, inline, reviews, url, policy),
   ]

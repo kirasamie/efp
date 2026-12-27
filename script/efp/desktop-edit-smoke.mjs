@@ -402,22 +402,25 @@ async function run() {
         "Could not safely update the file",
         "InvalidRequestError",
       ].find((message) => saved.result.includes(message)) ?? "unknown"
-      const stat = await lstat(file)
-      const handle = await open(file, "r")
       try {
-        const opened = await handle.stat()
-        const changed = ["dev", "ino", "size", "mtimeMs", "ctimeMs"].filter((key) => stat[key] !== opened[key])
-        console.error("Editor fixture", {
-          reason,
-          canonicalProject: !relative(project, await realpath(project)),
-          canonicalFile: !relative(file, await realpath(file)),
-          singleLink: stat.nlink === 1 && opened.nlink === 1,
-          changed,
-        })
-      } finally {
-        await handle.close()
+        const stat = await lstat(file)
+        const handle = await open(file, "r")
+        try {
+          const opened = await handle.stat()
+          const changed = ["dev", "ino", "size", "mtimeMs", "ctimeMs"].filter((key) => stat[key] !== opened[key])
+          console.error("Editor fixture", {
+            canonicalProject: !relative(project, await realpath(project)),
+            canonicalFile: !relative(file, await realpath(file)),
+            singleLink: stat.nlink === 1 && opened.nlink === 1,
+            changed,
+          })
+        } finally {
+          await handle.close()
+        }
+      } catch {
+        console.error("Editor fixture diagnostics unavailable")
       }
-      assert.fail("Workspace update returned HTTP " + saved.status)
+      assert.fail("Workspace update returned HTTP " + saved.status + " (" + reason + ")")
     }
     assert.equal(JSON.parse(saved.result).data.status, "saved")
     assert.equal(readFileSync(file, "utf8"), edited)

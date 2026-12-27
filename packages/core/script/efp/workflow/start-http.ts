@@ -40,6 +40,7 @@ const allowedHistoryParams = new Set(["limit", "cursor"])
 /** Applies the EFP integration branch and CI rules to its GitHub inspector. */
 const githubReviewPolicy: GithubPrPolicy = {
   targetBranch: "develop",
+  reviewSources: new Set([".github/workflows/triage-pr-standards.yml"]),
   requiredWorkflows: new Map([
     [".github/workflows/efp-workflow.yml", "EFP workflow checks"],
     [".github/workflows/efp-pr-template.yml", "EFP PR template"],
