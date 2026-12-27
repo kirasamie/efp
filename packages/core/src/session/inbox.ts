@@ -1,6 +1,6 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, or } from "drizzle-orm"
+import { and, asc, eq, isNotNull, isNull, or } from "drizzle-orm"
 import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
@@ -30,7 +30,7 @@ import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStored } from "./stored.js"
-import { SessionInboxTable, SessionMessageTable } from "./sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -469,6 +469,19 @@ const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
     .orderBy(asc(SessionInboxTable.enqueued_seq))
     .all()
     .pipe(Effect.orDie)
+
+/** Startup also has to account for a crash after admission, before the drain obtains its claim. */
+export const unclaimedChildren = Effect.fn("SessionInbox.unclaimedChildren")(function* (db: DatabaseService) {
+  const rows = yield* db
+    .select({ id: SessionInboxTable.session_id })
+    .from(SessionInboxTable)
+    .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
+    .where(and(eq(SessionInboxTable.type, "user"), isNotNull(SessionTable.parent_id), isNull(SessionTable.time_suspended)))
+    .groupBy(SessionInboxTable.session_id)
+    .all()
+    .pipe(Effect.orDie)
+  return rows.map((row) => row.id)
+})
 
 export const list = Effect.fn("SessionInbox.list")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
   return (yield* SessionBlob.hydrateInbox(db, yield* listRows(db, sessionID))).map(fromRow)

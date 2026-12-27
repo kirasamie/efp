@@ -1,3 +1,6 @@
+import { createMediaQuery } from "@solid-primitives/media"
+import { usePlatform } from "@/runtime/platform/platform"
+import { OpenWorkspaceButton } from "./open-workspace-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
@@ -53,6 +56,7 @@ export const WorkspaceOnboardingSchema = Persistence.struct({
   used: Schema.Boolean,
 })
 
+/** Renders the draft and, for EFP, an explicit entry into an existing checkout without sending a prompt. */
 export function NewSessionView(props: {
   composer: ComposerModel
   project: PromptProjectController
@@ -66,6 +70,15 @@ export function NewSessionView(props: {
   )
 
   const settings = useSettings()
+
+  const platform = usePlatform()
+  const wide = platform.efpProvider ? createMediaQuery("(min-width: 768px)") : () => false
+  const checkout = createMemo(() => {
+    if (!wide() || !props.project.current()) return
+    const selected = props.workspace.selection.value()
+    if (selected === "create") return
+    return selected === "main" ? props.workspace.project.root() : selected
+  })
 
   const [wordmark, setWordmark] = createSignal(createWordmarkState(false))
   const [logo, setLogo] = createSignal<HTMLDivElement>()
@@ -127,6 +140,9 @@ export function NewSessionView(props: {
                   )}
                 </Show>
               </div>
+              <Show when={checkout()} keyed>
+                {(directory) => <OpenWorkspaceButton directory={directory} />}
+              </Show>
               <Show when={props.project.empty()}>
                 <PromptProjectAddButton controller={props.project} />
               </Show>

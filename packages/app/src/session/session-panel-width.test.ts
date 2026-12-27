@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { clampSessionPanelWidth, fitsSidePane } from "./session-panel-width"
+import { clampSessionPanelWidth, fitsSidePane, sessionChatLayout } from "./session-panel-width"
 
 test("an automatic side pane needs room in the row, excluding the sidebar", () => {
   expect(fitsSidePane(820 - 240)).toBe(false)
@@ -22,4 +22,15 @@ test.each([
   ["raises a width dragged below the hard chat minimum before it rose", 320, 1700, false, true, 400],
 ])("%s", (_name, width, available, split, resized, expected) => {
   expect(clampSessionPanelWidth({ width, available, split, resized })).toBe(expected)
+})
+
+test.each([
+  ["EFP reserves more room for the editor", true, true, false, 600, "start" as const, 420],
+  ["EFP restores a dragged width", true, true, true, 720, "start" as const, 720],
+  ["mobile keeps the original order", true, false, false, 600, "end" as const, 600],
+  ["the standard desktop keeps the original order", false, true, false, 600, "end" as const, 600],
+])("%s", (_name, efp, desktop, resized, width, edge, expected) => {
+  const chat = sessionChatLayout({ efp, desktop, resized, width })
+  expect(chat.edge).toBe(edge)
+  expect(chat.width).toBe(expected)
 })

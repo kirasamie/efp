@@ -1,4 +1,5 @@
 import {
+  isLocalProviderUrl,
   ProviderFailure,
   type ProviderCatalogSnapshot,
   type ProviderProfile,
@@ -142,7 +143,7 @@ export function EfpProviderSettings(props: {
   )
   const manual = () => assignmentMode() === "manual"
   const savedAutomatic = () => savedEndpoint() && profile()?.assignmentMode === "automatic" ? profile() : undefined
-  const startsAutoSetup = () => !manual() && (profile()?.assignmentMode !== "automatic" || Boolean(key().trim()))
+  const startsAutoSetup = () => !manual() && (!savedAutomatic() || Boolean(key().trim()))
 
   // Reads only local cache data. Changing connections cancels the previous revision's reads.
   createEffect(() => {
@@ -272,7 +273,8 @@ export function EfpProviderSettings(props: {
           const mode = assignmentMode()
           const decision = approvedAssignments(autoModels())
           const previous = profile()
-          const firstAutoSetup = mode === "automatic" && (previous?.assignmentMode !== "automatic" || Boolean(submittedKey))
+          const firstAutoSetup = mode === "automatic" && (!savedAutomatic() || Boolean(submittedKey))
+          const discover = !!submittedKey || !savedEndpoint()
           const retry = props.connectionState?.() === "failed"
           void perform(async (attempt) => {
             const saved = await props.api.save({
@@ -305,7 +307,7 @@ export function EfpProviderSettings(props: {
                   isEmptyBatch: (error) => providerFailure(error) === "calibration-no-match",
                 })
               } else if (mode === "automatic") current = await configureAutomatic(saved.revision, attempt)
-              else if (submittedKey) await loadCatalog(saved.revision, attempt)
+              else if (discover && !saved.modelId) await loadCatalog(saved.revision, attempt)
             } finally {
               await activateConnection(previous, current, retry)
             }
@@ -316,6 +318,7 @@ export function EfpProviderSettings(props: {
           <TextField
             data-action="efp-provider-address"
             label={language.t("settings.efpProvider.address")}
+            description={language.t("settings.efpProvider.addressHint")}
             type="url"
             value={baseUrl()}
             onChange={(value) => {
@@ -338,7 +341,7 @@ export function EfpProviderSettings(props: {
             type="password"
             autocomplete="off"
             spellcheck={false}
-            required={!canRetainKey()}
+            required={!canRetainKey() && !isLocalProviderUrl(baseUrl())}
           />
           <TextField
             data-action="efp-provider-name"
@@ -391,58 +394,63 @@ export function EfpProviderSettings(props: {
             list={models().length ? catalogList : undefined}
             autocomplete="off"
           />
-          <TextField
-            data-action="efp-provider-approved-models"
-            label={language.t("settings.efpProvider.approvedModels")}
-            description={language.t("settings.efpProvider.approvedModelsHint")}
-            placeholder={"vendor/model-a\nvendor/model-b"}
-            multiline
-            value={approvedModels()}
-            onChange={setApprovedModels}
-            maxLength={3_855}
-            autocomplete="off"
-            spellcheck={false}
-          />
-          <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.autoHint")}</p>
-          <For each={autoFields}>
-            {(field) => (
-              <div class="grid gap-2 sm:grid-cols-3">
-                <For each={efpDesktopEfforts}>
-                  {(effort) => {
-                    const disabled = () => field.worker && !eligible().includes(autoModels()[effort] ?? "")
-                    const selected = () => (disabled() ? undefined : field.assignments()[effort])
-                    return (
-                      <label class="flex min-w-0 flex-col gap-1 text-12-medium text-v2-text-text-base">
-                        {language.t(field.label)} · {effort}
-                        <select
-                          class="min-h-8 truncate rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
-                          data-action={`${field.action}-${effort}`}
-                          disabled={disabled()}
-                          onChange={(event) => {
-                            const id = event.currentTarget.value
-                            field.setAssignments((current) => ({ ...current, [effort]: id || undefined }))
-                            if (!field.worker && !id)
-                              setAutoWorkerModels((current) => ({ ...current, [effort]: undefined }))
-                          }}
-                        >
-                          <option value="" selected={!eligible().includes(selected() ?? "")}>
-                            {language.t(field.empty)}
-                          </option>
-                          <For each={eligible()}>
-                            {(id) => (
-                              <option value={id} selected={id === selected()}>
-                                {id}
+          <details class="text-12-regular text-v2-text-text-weak">
+            <summary class="cursor-pointer">{language.t("settings.efpProvider.advanced")}</summary>
+            <div class="mt-3 flex flex-col gap-3">
+              <TextField
+                data-action="efp-provider-approved-models"
+                label={language.t("settings.efpProvider.approvedModels")}
+                description={language.t("settings.efpProvider.approvedModelsHint")}
+                placeholder={"vendor/model-a\nvendor/model-b"}
+                multiline
+                value={approvedModels()}
+                onChange={setApprovedModels}
+                maxLength={3_855}
+                autocomplete="off"
+                spellcheck={false}
+              />
+              <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.autoHint")}</p>
+              <For each={autoFields}>
+                {(field) => (
+                  <div class="grid gap-2 sm:grid-cols-3">
+                    <For each={efpDesktopEfforts}>
+                      {(effort) => {
+                        const disabled = () => field.worker && !eligible().includes(autoModels()[effort] ?? "")
+                        const selected = () => (disabled() ? undefined : field.assignments()[effort])
+                        return (
+                          <label class="flex min-w-0 flex-col gap-1 text-12-medium text-v2-text-text-base">
+                            {language.t(field.label)} · {effort}
+                            <select
+                              class="min-h-8 truncate rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
+                              data-action={`${field.action}-${effort}`}
+                              disabled={disabled()}
+                              onChange={(event) => {
+                                const id = event.currentTarget.value
+                                field.setAssignments((current) => ({ ...current, [effort]: id || undefined }))
+                                if (!field.worker && !id)
+                                  setAutoWorkerModels((current) => ({ ...current, [effort]: undefined }))
+                              }}
+                            >
+                              <option value="" selected={!eligible().includes(selected() ?? "")}>
+                                {language.t(field.empty)}
                               </option>
-                            )}
-                          </For>
-                        </select>
-                      </label>
-                    )
-                  }}
-                </For>
-              </div>
-            )}
-          </For>
+                              <For each={eligible()}>
+                                {(id) => (
+                                  <option value={id} selected={id === selected()}>
+                                    {id}
+                                  </option>
+                                )}
+                              </For>
+                            </select>
+                          </label>
+                        )
+                      }}
+                    </For>
+                  </div>
+                )}
+              </For>
+            </div>
+          </details>
           </Show>
           <datalist id={catalogList}>
             <For each={models()}>{(item) => <option value={item.id} />}</For>
@@ -460,7 +468,7 @@ export function EfpProviderSettings(props: {
           </Show>
           <div class="flex flex-wrap gap-2">
             <Button type="submit" data-action="efp-provider-save" disabled={invalidated()}>
-              {language.t("settings.efpProvider.save")}
+              {language.t(startsAutoSetup() ? "settings.efpProvider.saveAndTest" : "settings.efpProvider.save")}
             </Button>
             <Button
               type="button"

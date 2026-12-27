@@ -4,7 +4,7 @@
 import type { Schema } from "effect"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Cleanup, type Contract, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
-import type { Desktop, Layout, Locale, OpenOptions, SessionRef, StorageScope, StoreOptions } from "./host-apis.js"
+import type { Desktop, Layout, Locale, MountedSession, OpenOptions, SessionRef, StorageScope, StoreOptions } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
@@ -102,6 +102,8 @@ export const BuiltinCommand = Registry.define<BuiltinCommand>("command")
 
 /** A `PanelTab` with the fields only built-ins set. */
 export interface BuiltinPanelTab extends PanelTab {
+  /** A pending decision delays removal. Return undefined when no confirmation is needed. */
+  readonly beforeClose?: (session: MountedSession) => Promise<boolean> | undefined
   /**
    * Renders before the tabs in stored order. Opening it also stores it first and leaves the preview tab open, so
    * closing it selects the first remaining tab. Fallback selection takes a `first` tab after the regular tabs and
@@ -119,6 +121,8 @@ export interface BuiltinPanelTab extends PanelTab {
 
 /** A `Panel` with the fields only built-ins set. */
 export interface BuiltinPanel extends Panel {
+  /** Default launcher of the workspace, when the desktop opens its first side panel. */
+  readonly workspaceTab?: string
   /**
    * Stored tab keys from before plugins (e.g. "review"), or from this plugin's earlier id, mapped to this panel's tab
    * ids. The host rewrites them once.
@@ -333,6 +337,8 @@ export interface BuiltinStorage extends WindowStorage {
 
 /** `Desktop` with the abilities only built-ins use. */
 export interface BuiltinDesktop extends Desktop {
+  /** The managed desktop supports conditional saves against its own local server. */
+  readonly workspaceEditor?: boolean
   /**
    * Keeps the window focused for automation and debugging.
    *

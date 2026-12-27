@@ -3,7 +3,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
 import { Location } from "@opencode/core/location"
 import { RelativePath } from "@opencode/core/schema"
-import { FileNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import { FileNotFoundError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Effect, Option, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -65,6 +65,12 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
           }),
         ),
       )
+      .handle("fs.create", (ctx) =>
+        editorRequest(ctx.request, (fs) => fs.create({ path: ctx.query.path, ...ctx.payload.payload })),
+      )
+      .handle("fs.update", (ctx) =>
+        editorRequest(ctx.request, (fs) => fs.update({ path: ctx.query.path, ...ctx.payload.payload })),
+      )
       .handle("fs.watch", (ctx) =>
         Effect.gen(function* () {
           const environment = yield* Environment.Service
@@ -111,6 +117,27 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
 
 const serviceUnavailable = (error: FileSystem.UnavailableError) =>
   new ServiceUnavailableError({ message: error.message, service: "filesystem" })
+
+/** Reject implicit directories before making any editor mutation through the location service. */
+function editorRequest<A>(
+  request: HttpServerRequest.HttpServerRequest,
+  run: (fs: FileSystem.Interface) => Effect.Effect<A, FileSystem.UpdateRejected | FileSystem.UnavailableError>,
+) {
+  return response(
+    Effect.gen(function* () {
+      const roots = new URL(request.url, "http://localhost").searchParams.getAll("location[directory]")
+      if (roots.length !== 1 || !roots[0] || !path.isAbsolute(roots[0]))
+        return yield* new InvalidRequestError({ message: "An explicit local directory is required" })
+      const fs = yield* FileSystem.Service
+      return yield* run(fs).pipe(
+        Effect.catchTags({
+          "FileSystem.UpdateRejected": (error) => Effect.fail(new InvalidRequestError({ message: error.message })),
+          "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+        }),
+      )
+    }),
+  )
+}
 
 function decodeRequestPath(url: string) {
   const raw = new URL(url, "http://localhost").pathname.slice(13)

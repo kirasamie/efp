@@ -12,6 +12,11 @@ export type SessionTabs = {
   selected?: Partial<Record<SessionPane, string>>
 }
 
+/** The workspace launcher may occupy a fresh strip only, never replace a restored or pinned selection. */
+export function workspaceLauncher(tabs: SessionTabs, launcher: string | undefined) {
+  return tabs.all.length === 0 && !tabs.active ? launcher : undefined
+}
+
 export type SessionTabState = {
   tabs: SessionTabs
   preview?: string

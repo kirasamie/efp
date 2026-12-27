@@ -14,6 +14,8 @@ import {
 } from "./workflow/provider-text"
 import { readDesktopTraceConfig, type DesktopTraceConfig } from "./workflow/desktop-trace-source"
 import { startWorkflowRoutes } from "./workflow/start-http"
+import { readManualModels } from "./workflow/code-provider"
+import type { ManualModels } from "./workflow/code-receipt"
 
 const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
 
@@ -24,11 +26,13 @@ export function startWorkflowServer(
   options: {
     readonly repoRoot?: string
     readonly gitBaseBranch?: string
+    readonly codeVerificationCommandsJson?: string
     readonly desktopTrace?: DesktopTraceConfig
     readonly webOrigin: string
     readonly dbPath?: string
     readonly providerConfig?: ProviderTextConfig
     readonly codeProvider?: ProviderTextConnection
+    readonly manualModels?: ManualModels
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
     readonly routingProfilePath?: string
@@ -39,11 +43,13 @@ export function startWorkflowServer(
   } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
     gitBaseBranch: "develop",
+    codeVerificationCommandsJson: process.env.EFP_WORKFLOW_TEST_COMMANDS_JSON,
     desktopTrace: readDesktopTraceConfig(process.env),
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,
     providerConfig: readProviderTextConfig(process.env),
     codeProvider: readProviderTextConnection(process.env),
+    manualModels: readManualModels(process.env.EFP_WORKSPACE_ROOT),
     observationConfig: readProviderObservationConfig(process.env),
     routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
     researchFixture: process.env.EFP_RESEARCH_FIXTURE === "1",

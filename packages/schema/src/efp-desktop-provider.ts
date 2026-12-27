@@ -1,6 +1,15 @@
 import { Schema } from "effect"
 import { EfpDesktopAutoModels } from "./efp-desktop-runtime.js"
 
+/** Only explicit HTTP loopback addresses can describe a connection without credentials. */
+export function isLocalProviderUrl(input: string) {
+  const value = input.trim()
+  if (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?:\/|$)/i.test(value) ||
+      /[?#\\\u0000-\u0020]/.test(value)) return false
+  const url = URL.parse(value)
+  return !!url && url.port !== "0" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+}
+
 /** Older installation records retain their original kind until saved as a custom connection. */
 export const ProviderKind = Schema.Literals(["custom", "polza", "openrouter"])
 
@@ -36,7 +45,7 @@ export const ProviderProfile = Schema.Struct({
 
 export type ProviderProfile = typeof ProviderProfile.Type
 
-/** A null key retains the existing credential for an unchanged connection. */
+/** Null keeps a same-endpoint key or opens a new keyless loopback connection. */
 export const ProviderSave = Schema.Struct({
   kind: ProviderKind,
   name: Schema.String,
@@ -69,6 +78,8 @@ export const ProviderModelReasoningEffort = Schema.Literals(["low", "medium", "h
 /** A model ID with optional catalog facts, which do not authorize execution or prove key access. */
 export const ProviderModel = Schema.Struct({
   id: Schema.String,
+  /** Conflicting rows may be selected by exact ID but never qualify for automatic probes. */
+  conflicting: Schema.optionalKey(Schema.Literal(true)),
   type: Schema.optionalKey(ProviderModelType),
   inputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
   outputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),

@@ -16,6 +16,7 @@ import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { ModelRetry } from "../model-retry.js"
 import type { Model } from "../model.js"
+import type { EfpModelPin } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import type { Snapshot } from "../tool.js"
 import type { SessionRunnerModel } from "./runner/model.js"
@@ -46,6 +47,8 @@ export interface Input {
   readonly system?: string
   /** Serve this request with another model than the Session's. */
   readonly model?: Model.Ref
+  /** Internal Code Mode calls inherit the active model and connection revision. */
+  readonly efpModelPin?: EfpModelPin
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
 }
@@ -63,14 +66,16 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
   return yield* Effect.gen(function* () {
     yield* Plugin.awaitActivation
     const context = yield* SessionContext.Service
+    const ref = input.efpModelPin?.ref ?? input.model
     // Without history, skip context.select() (MCP flush, tool snapshot, and instruction loading) so parallel llm() calls
     // don't pay full session-preflight overhead only to discard the result.
     const prepared = yield* input.history === false
       ? Effect.gen(function* () {
           const agent = input.session.agent ?? Agent.defaultID
           const model = yield* context.resolveModel(
-            input.model === undefined ? input.session : { ...input.session, model: input.model },
+            ref === undefined ? input.session : { ...input.session, model: ref },
             { kind: "generate", agent },
+            input.efpModelPin,
           )
           const req = yield* context.request.generate({
             session: input.session,
@@ -84,10 +89,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           return { session: input.session, model, prepared: req }
         })
       : Effect.gen(function* () {
-          const selection = yield* context.select(input.session.id)
+          const selection = yield* context.select(input.session.id, input.efpModelPin)
           const model = yield* context.resolveModel(
-            input.model === undefined ? selection.session : { ...selection.session, model: input.model },
+            ref === undefined ? selection.session : { ...selection.session, model: ref },
             { kind: "generate", agent: selection.agent.id },
+            input.efpModelPin,
           )
           const history = yield* SessionHistory.preview(
             database.db,

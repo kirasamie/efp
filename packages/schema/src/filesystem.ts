@@ -46,3 +46,29 @@ export interface Write extends Schema.Schema.Type<typeof Write> {}
 export const Write = Schema.Struct({
   path: AbsolutePath,
 }).annotate({ identifier: "FileSystem.Write" })
+
+/** A single empty entry in an existing local directory, without overwriting existing names. */
+export interface CreateInput extends Schema.Schema.Type<typeof CreateInput> {}
+export const CreateInput = Schema.Struct({
+  kind: Schema.Literals(["file", "directory"]),
+}).annotate({ identifier: "FileSystem.CreateInput" })
+
+/** A name collision is a normal outcome, regardless of the existing entry's kind. */
+export interface Create extends Schema.Schema.Type<typeof Create> {}
+export const Create = Schema.Struct({
+  status: Schema.Literals(["created", "exists"]),
+}).annotate({ identifier: "FileSystem.Create" })
+
+/** The digest covers all original bytes, including any UTF-8 BOM and line endings. */
+export interface UpdateInput extends Schema.Schema.Type<typeof UpdateInput> {}
+export const UpdateInput = Schema.Struct({
+  expectedSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  content: Schema.String,
+}).annotate({ identifier: "FileSystem.UpdateInput" })
+
+/** Conflicts include the exact checked text when the server supports returning it. */
+export interface Update extends Schema.Schema.Type<typeof Update> {}
+export const Update = Schema.Struct({
+  status: Schema.Literals(["saved", "conflict"]),
+  content: Schema.String.pipe(optional),
+}).annotate({ identifier: "FileSystem.Update" })

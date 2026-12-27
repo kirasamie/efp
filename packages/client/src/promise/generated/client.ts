@@ -205,6 +205,10 @@ import type {
   FileFindOutput,
   ExperimentalFileWriteInput,
   ExperimentalFileWriteOutput,
+  ExperimentalFileCreateInput,
+  ExperimentalFileCreateOutput,
+  ExperimentalFileUpdateInput,
+  ExperimentalFileUpdateOutput,
   ExperimentalFileWatchInput,
   ExperimentalFileWatchOutput,
   ExperimentalFileUnwatchInput,
@@ -1443,6 +1447,32 @@ export function make(options: ClientOptions) {
               declaredStatuses: [400, 401, 404, 503],
               empty: false,
               binaryBody: true,
+            },
+            requestOptions,
+          ),
+        create: (input: ExperimentalFileCreateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalFileCreateOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/fs/create`,
+              query: { location: input["location"], path: input["path"] },
+              body: { payload: input["payload"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        update: (input: ExperimentalFileUpdateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalFileUpdateOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/fs/update`,
+              query: { location: input["location"], path: input["path"] },
+              body: { payload: input["payload"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
             },
             requestOptions,
           ),

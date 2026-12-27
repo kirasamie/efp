@@ -207,6 +207,10 @@ import type {
   FileListOutput,
   FileFindInput,
   FileFindOutput,
+  ExperimentalFileCreateInput,
+  ExperimentalFileCreateOutput,
+  ExperimentalFileUpdateInput,
+  ExperimentalFileUpdateOutput,
   ExperimentalFileWatchInput,
   ExperimentalFileWatchOutput,
   ExperimentalFileUnwatchInput,
@@ -1468,6 +1472,22 @@ const EndpointFileFind = (raw: RawClient["server.fs"]) => (input: FileFindInput)
 
 const adaptGroupFile = (raw: RawClient["server.fs"]) => ({ list: EndpointFileList(raw), find: EndpointFileFind(raw) })
 
+const EndpointExperimentalFileCreate = (raw: RawClient["server.fs"]) => (input: ExperimentalFileCreateInput) =>
+  preserveEffect<ExperimentalFileCreateOutput>()(
+    raw["fs.create"]({
+      query: { location: input["location"], path: input["path"] },
+      payload: { payload: input["payload"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalFileUpdate = (raw: RawClient["server.fs"]) => (input: ExperimentalFileUpdateInput) =>
+  preserveEffect<ExperimentalFileUpdateOutput>()(
+    raw["fs.update"]({
+      query: { location: input["location"], path: input["path"] },
+      payload: { payload: input["payload"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointExperimentalFileWatch = (raw: RawClient["server.fs"]) => (input: ExperimentalFileWatchInput) =>
   preserveEffect<ExperimentalFileWatchOutput>()(
     raw["fs.watch"]({ query: { location: input["location"] }, payload: { path: input["path"] } }).pipe(
@@ -1483,6 +1503,8 @@ const EndpointExperimentalFileUnwatch = (raw: RawClient["server.fs"]) => (input:
   )
 
 const adaptGroupExperimentalFile = (raw: RawClient["server.fs"]) => ({
+  create: EndpointExperimentalFileCreate(raw),
+  update: EndpointExperimentalFileUpdate(raw),
   watch: EndpointExperimentalFileWatch(raw),
   unwatch: EndpointExperimentalFileUnwatch(raw),
 })

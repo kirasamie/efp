@@ -2140,6 +2140,26 @@ export interface FileApi<E = never> {
   readonly unwatch: ExperimentalFileUnwatchOperation<E>
 }
 
+export type ExperimentalFileCreateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly payload: FileSystem.CreateInput
+}
+export type ExperimentalFileCreateOutput = { readonly location: Location.PublicRef; readonly data: FileSystem.Create }
+export type ExperimentalFileCreateOperation<E = never> = (
+  input: ExperimentalFileCreateInput,
+) => Effect.Effect<ExperimentalFileCreateOutput, E>
+
+export type ExperimentalFileUpdateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly payload: FileSystem.UpdateInput
+}
+export type ExperimentalFileUpdateOutput = { readonly location: Location.PublicRef; readonly data: FileSystem.Update }
+export type ExperimentalFileUpdateOperation<E = never> = (
+  input: ExperimentalFileUpdateInput,
+) => Effect.Effect<ExperimentalFileUpdateOutput, E>
+
 export type ExperimentalFileWatchInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly path: string
@@ -2159,6 +2179,8 @@ export type ExperimentalFileUnwatchOperation<E = never> = (
 ) => Effect.Effect<ExperimentalFileUnwatchOutput, E>
 
 export interface ExperimentalFileApi<E = never> {
+  readonly create: ExperimentalFileCreateOperation<E>
+  readonly update: ExperimentalFileUpdateOperation<E>
   readonly watch: ExperimentalFileWatchOperation<E>
   readonly unwatch: ExperimentalFileUnwatchOperation<E>
 }

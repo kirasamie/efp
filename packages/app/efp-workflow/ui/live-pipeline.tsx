@@ -6,7 +6,8 @@ import { canPrepareRetry, type CodeExecution } from "../model/code-execution-cli
 import { GitStartClient, gitStartHttpLayer, readGitClarification, readGitReport, readGitRun } from "../model/git-start-client"
 import { CodeExecutionPanel, executionFailure } from "./code-execution-panel"
 import { HumanReviewPanel } from "./human-review-panel"
-import { codePhaseLabel, liveStage, liveStageGroups, liveStageStates, type LiveStageId, type StageState } from "./live-stages"
+import { VerificationPanel } from "./verification-panel"
+import { codeStatus, liveStage, liveStageGroups, liveStageStates, type LiveStageId, type StageState } from "./live-stages"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
 import { historyHref, retryHref, runHref } from "./route"
 import { RunClarification } from "./run-clarification"
@@ -17,7 +18,7 @@ import "./live-pipeline.css"
 const clock = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" })
 const number = new Intl.NumberFormat("ru-RU")
 const labels: Record<StageState, string> = {
-  pending: "Нет данных", active: "В работе", proposed: "Правка предложена", passed: "Подтверждён",
+  pending: "Нет данных", active: "В работе", paused: "На паузе", proposed: "Правка предложена", passed: "Подтверждён",
   waiting: "Ждёт решения", failed: "Ошибка", stopped: "Остановлен", "changes-requested": "На доработку",
 }
 
@@ -73,6 +74,7 @@ export function LivePipeline(props: { runId?: string }) {
     const previous = clarification()
     if (previous && previous.asOfSequence >= next.asOfSequence) return
     setClarification(next)
+    if (!previous?.checkpoint?.answer && next.checkpoint?.answer) setRefresh((value) => value + 1)
     const openQuestion = next.checkpoint && !next.checkpoint.answer ? next.checkpoint.checkpointId : undefined
     if (!previous && next.status === "awaiting-input") select("analysis")
     if (openQuestion && !seenQuestions.has(openQuestion) && clarificationNotice(previous?.status, next.status)) {
@@ -90,9 +92,18 @@ export function LivePipeline(props: { runId?: string }) {
     const receipt = execution()
     if (receipt?.humanReview?.decision === "accept") return "Правка принята вручную"
     if (receipt?.humanReview?.decision === "request-changes") return "Правка возвращена на доработку"
-    if (receipt?.status === "succeeded" && receipt.diff) return "Правка ждёт ручного ревью"
+    if (receipt?.verification?.status === "failed") return "Проверки не пройдены"
+    if (receipt?.verification?.status === "running") return "Идут проверки"
+    if (receipt?.audit?.status === "running") return "Идёт итоговое ревью"
+    if (receipt?.audit?.status === "rejected") return "Ревьюер запросил доработку"
+    if (receipt?.audit?.status === "failed") return "Итоговое ревью не завершено"
+    if (receipt?.profile === "opencode-v2" && receipt.verification?.status === "passed" && !receipt.audit)
+      return "Правка ждёт итогового ревью"
+    if (receipt?.status === "succeeded" && receipt.diff)
+      return receipt.verification?.status === "passed" ? "Правка ждёт ручного ревью" : "Правка ждёт проверки"
     if (receipt?.status === "succeeded") return receipt.review === "accepted" ? "Правка принята AI-ревью" : "Diff подготовлен"
-    if (receipt?.status === "running") return codePhaseLabel(receipt.phase)
+    if (receipt?.status === "running" || receipt?.status === "paused") return codeStatus(receipt)
+    if (receipt?.failure === "interrupted") return "Подготовка правки прервана"
     if (receipt?.status === "failed" && receipt.failure !== "unsupported-task") return "Ошибка исполнения"
     const info = run()
     return info ? workflowRunStatus(info.status) : "Запуск не выбран"
@@ -155,8 +166,18 @@ export function LivePipeline(props: { runId?: string }) {
   function receive(next: CodeExecution) {
     const previous = execution()
     if (previous?.humanReview && !next.humanReview) return
+    if (previous?.verification && !next.verification) return
+    if (previous?.audit && (!next.audit || (previous.audit.status !== "running" && next.audit.status === "running"))) return
+    if ((previous?.verification?.status === "passed" || previous?.verification?.status === "failed") &&
+      next.verification?.status === "running") return
     setExecution(next)
-    const failedStage = executionFailureStage(previous, next)
+    const failedStage = next.failure === "interrupted" ? undefined : executionFailureStage(previous, next)
+    if (previous?.status === "running" && next.failure === "interrupted") {
+      notices.add(showToast({
+        title: "Подготовка правки прервана",
+        actions: [{ label: "Открыть разработку", onClick: () => openStage("code") }],
+      }))
+    }
     if (failedStage) setFailedExecutionStage(failedStage)
     if (failedStage) {
       notices.add(showToast({
@@ -166,14 +187,37 @@ export function LivePipeline(props: { runId?: string }) {
         actions: [{ label: "Открыть этап", onClick: () => openStage(failedStage) }],
       }))
     }
-    if (previous?.status === "running" && reviewable()?.diff && !next.humanReview) {
+    if (previous?.verification?.status === "running" && next.verification?.status === "failed") {
       notices.add(showToast({
-        title: "Правка ждёт ручного ревью",
-        description: "Diff готов к просмотру.",
-        actions: [{ label: "Открыть решение", onClick: () => openStage("review") }],
+        variant: "error", title: "Тестирование завершилось ошибкой",
+        description: "Открой результат команды на этапе тестирования.",
+        actions: [{ label: "Открыть этап", onClick: () => openStage("tests") }],
       }))
     }
-    if ((previous?.status !== next.status || previous?.phase !== next.phase) && next.status !== "pending")
+    if (previous?.status === "running" && reviewable()?.diff && !next.humanReview) {
+      notices.add(showToast({
+        title: "Правка подготовлена",
+        description: "Проверь изменения перед приёмкой.",
+        actions: [{ label: "Открыть проверки", onClick: () => openStage("tests") }],
+      }))
+    }
+    if (previous?.verification?.status === "running" && next.verification?.status === "passed" && !next.humanReview && !next.audit) {
+      const needsAudit = next.profile === "opencode-v2"
+      notices.add(showToast({
+        title: needsAudit ? "Правка ждёт итогового ревью" : "Правка ждёт ручного ревью",
+        description: needsAudit ? "Проверки пройдены. Итоговое ревью запускается отдельно." : "Diff готов к просмотру.",
+        actions: [{ label: "Открыть ревью", onClick: () => openStage("review") }],
+      }))
+    }
+    if (previous?.audit?.status === "running" && next.audit && next.audit.status !== "running" && !next.humanReview) {
+      notices.add(showToast({
+        title: summary(),
+        actions: [{ label: "Открыть ревью", onClick: () => openStage("review") }],
+      }))
+    }
+    if ((previous?.status !== next.status || previous?.phase !== next.phase ||
+      previous?.completedSteps !== next.completedSteps || previous?.audit?.status !== next.audit?.status ||
+      previous?.verification?.status !== next.verification?.status) && next.status !== "pending")
       setEvidenceRefresh((value) => value + 1)
   }
 
@@ -281,7 +325,14 @@ export function LivePipeline(props: { runId?: string }) {
             <Show when={props.runId}>
               {(runId) => <Show when={reviewable()}>
                 {(receipt) => <div hidden={selection() !== "review"}>
-                  <HumanReviewPanel runId={runId()} receipt={receipt()} onReceipt={receive} />
+                  <HumanReviewPanel active={run()?.status === "accepted"} runId={runId()} receipt={receipt()} onReceipt={receive} />
+                </div>}
+              </Show>}
+            </Show>
+            <Show when={props.runId}>
+              {(runId) => <Show when={reviewable()}>
+                {(receipt) => <div hidden={selection() !== "tests"}>
+                  <VerificationPanel runId={runId()} receipt={receipt()} canStart={run()?.status === "accepted" && !receipt().humanReview} onReceipt={receive} />
                 </div>}
               </Show>}
             </Show>

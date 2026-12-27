@@ -63,6 +63,7 @@ export const SettingsProviders: Component<{
   const providerConnect = useProviderConnectController()
   const accountActions = useProviderAccountActions(() => props.directory)
 
+  const [showNative, setShowNative] = createSignal(false)
   const [consoleExpanded, setConsoleExpanded] = createSignal(false)
   const [pageState, setPageState] = createSignal(createSettingsProvidersState<ProviderItem>())
   const accountView = createMemo(() => providerAccountView(pageState()))
@@ -501,7 +502,17 @@ export const SettingsProviders: Component<{
             />
           )}
         </Show>
-        <div class="settings-section" data-component="connected-providers-section">
+        <Show when={platform.efpProvider}>
+          <div class="settings-section">
+            <Button type="button" variant="ghost" aria-expanded={showNative()} onClick={() => setShowNative(!showNative())}>
+              {language.t("settings.efpProvider.otherProviders")}
+            </Button>
+            <Show when={showNative()}>
+              <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.otherHint")}</p>
+            </Show>
+          </div>
+        </Show>
+        <div class="settings-section" data-component="connected-providers-section" style={{ display: platform.efpProvider && !showNative() ? "none" : undefined }}>
           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>
           <SettingsList variant="catalog">
             <Show
@@ -642,7 +653,7 @@ export const SettingsProviders: Component<{
           </SettingsList>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-section" style={{ display: platform.efpProvider && !showNative() ? "none" : undefined }}>
           <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
           <SettingsList variant="catalog">
             <For each={popular()}>

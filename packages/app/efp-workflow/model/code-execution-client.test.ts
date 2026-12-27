@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { Effect, Fiber } from "effect"
-import { CodeExecutionClient, codeExecutionHttpLayer } from "./code-execution-client"
+import { retryTask, CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution } from "./code-execution-client"
 
 const runId = "e57c752e-e312-436b-a0f3-12ad35d9d2f0"
 const requestUrl = `/api/efp/runs/${runId}/code-execution`
@@ -56,6 +56,26 @@ test("rejects malformed run identifiers without sending a network request", asyn
   }
 })
 
+test("starts configured checks explicitly and decodes recorded command outcomes", async () => {
+  const receipt: CodeExecution = {
+    status: "succeeded", changedPaths: ["src/view.tsx"], verificationConfigured: true,
+    verification: { status: "failed", failure: "test-failed", commands: [
+      { label: "Typecheck", status: "failed", exitCode: 1, output: "Type error" },
+    ] },
+  }
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+    async () => Response.json(receipt), { preconnect: globalThis.fetch.preconnect },
+  ))
+  try {
+    const result = await Effect.runPromise(Effect.flatMap(CodeExecutionClient, (client) => client.test(runId))
+      .pipe(Effect.provide(codeExecutionHttpLayer)))
+    expect(result).toEqual(receipt)
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe('{"action":"test"}')
+  } finally {
+    fetchMock.mockRestore()
+  }
+})
+
 test("interrupts a pending receipt read when the runtime disposes its request", async () => {
   const started = Promise.withResolvers<AbortSignal>()
   const fetchMock = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
@@ -79,4 +99,13 @@ test("interrupts a pending receipt read when the runtime disposes its request", 
   } finally {
     fetchMock.mockRestore()
   }
+})
+
+test("retry keeps an actionable clarification and carries the saved review within the request limit", () => {
+  const task = retryTask("уточни", "Обнови тему", "исправь контраст")
+  expect(task.startsWith("Обнови тему")).toBe(true)
+  expect(task).toContain("уточни")
+  expect(task).toContain("исправь контраст")
+  expect(retryTask("a".repeat(8000), "Fix it", "test it")).toContain("test it")
+  expect(retryTask("a".repeat(8000), undefined, "test it")).toHaveLength(8000)
 })

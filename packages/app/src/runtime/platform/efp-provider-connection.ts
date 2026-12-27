@@ -1,5 +1,5 @@
 import { createSignal, onCleanup } from "solid-js"
-import type { ProviderProfile } from "@opencode/schema/efp-desktop-provider"
+import { isLocalProviderUrl, type ProviderProfile } from "@opencode/schema/efp-desktop-provider"
 import type { Platform } from "./platform"
 
 /** Local credential availability for the desktop chat. */
@@ -35,7 +35,7 @@ export function transitionProviderConnection(state: ProviderConnectionState, eve
 
 /** Distinguishes a missing key from a connected API that needs a model assignment. */
 function connectionFromProfile(profile: ProviderProfile | null): ProviderConnectionState {
-  if (!profile?.hasKey) return "required"
+  if (!profile || (!profile.hasKey && !isLocalProviderUrl(profile.baseUrl))) return "required"
   return hasSelectableProviderModel(profile) ? "available" : "model-required"
 }
 

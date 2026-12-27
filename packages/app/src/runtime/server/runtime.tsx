@@ -39,6 +39,8 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { createDesktopData } from "./data"
 import { ModelState } from "./persistence"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
+import { createRegisteredProjects, resolveLocalProject } from "./global-sync/registration"
 import { showToast } from "@/shell/notifications/toast"
 import { formatServerError } from "./errors"
 import { useSettings } from "@/settings/model"
@@ -281,7 +283,17 @@ function createServerController(
     return { ...project, ...sync.child(project.worktree)[0].projectMeta }
   }
 
-  const list = createMemo(() => sync.data.project.map(withLocalMeta))
+  const desktop = !!usePlatform().efpProvider && conn.type === "sidecar" && conn.variant === "base"
+  const registration = createRegisteredProjects(() => sync.data.project)
+  if (desktop) {
+    onCleanup(sdk.event.listen((event) => {
+      if (event.type === "project.updated" && event.data.time.archived) {
+        const id = event.data.id
+        registration.forget((row) => row.id === id)
+      }
+    }))
+  }
+  const list = createMemo(() => registration.visible().map(withLocalMeta))
 
   // One directory can belong to several project IDs, for example a folder resolved before `.git` existed and again
   // after a remote was added. The list is most recent first, so the first project per path is the current one.
@@ -303,16 +315,15 @@ function createServerController(
     const ids = new Set(projects.used())
     const paths = new Set(list().flatMap((project) => (ids.has(project.id) ? [pathKey(project.worktree)] : [])))
 
-    return unique().filter((project) => paths.has(pathKey(project.worktree)))
+    return unique().filter((project) => paths.has(pathKey(project.worktree)) && (!desktop || registration.shown(project)))
   })
 
   const forDirectory = (directory: string): Project | undefined => {
     const key = pathKey(directory)
 
     return (
-      list().find(
-        (project) => pathKey(project.worktree) === key || project.sandboxes.some((sandbox) => pathKey(sandbox) === key),
-      ) ??
+      list().find((project) => pathKey(project.worktree) === key) ??
+      list().find((project) => project.sandboxes.some((sandbox) => pathKey(sandbox) === key)) ??
       list()
         .filter((project) => isProjectDirectory(project, directory))
         .toSorted((a, b) => b.worktree.length - a.worktree.length)[0]
@@ -327,26 +338,36 @@ function createServerController(
     untrack(() => projects.migrate(legacy.flatMap((directory) => forDirectory(directory)?.id ?? [])))
   })
 
-  // Resolving a directory registers its project on the server; the list then reloads to include it, and the
-  // project becomes this client's last used one.
-  function add(directory: string) {
-    return sdk.api.location
-      .get({ location: { directory } })
-      .then(async (location) => {
-        await sync.project.refresh()
-        projects.touch(location.project.id)
+  const reportFailure = (error: unknown) => {
+    showToast({
+      variant: "error",
+      title: language.t("common.requestFailed"),
+      description: formatServerError(error, language.t),
+    })
+  }
 
-        return list().find((project) => project.id === location.project.id)
-      })
-      .catch((error) => {
-        showToast({
-          variant: "error",
-          title: language.t("common.requestFailed"),
-          description: formatServerError(error, language.t),
-        })
-
-        return undefined
-      })
+  /** A local selection becomes visible as soon as the server confirms the directory. */
+  async function add(directory: string) {
+    try {
+      const lookup = () => sdk.api.location.get({ location: { directory } })
+      const location = await (desktop ? resolveLocalProject(lookup) : lookup())
+      if (desktop) {
+        const project = registration.register(
+          location.project,
+          () => sync.project.refresh({ afterRegistration: true }),
+          reportFailure,
+        )
+        registration.touch(project)
+        projects.touch(project.id)
+        return project
+      }
+      await sync.project.refresh()
+      projects.touch(location.project.id)
+      return list().find((project) => project.id === location.project.id)
+    } catch (error) {
+      reportFailure(error)
+      return undefined
+    }
   }
 
   return {
@@ -363,15 +384,21 @@ function createServerController(
       add,
       forDirectory,
       forSession: (session: SessionInfo): Project | undefined => projectForSession(session, list()),
-      last: () => list().find((project) => project.id === projects.last()),
+      last: () => {
+        if (!desktop) return list().find((project) => project.id === projects.last())
+        const latest = registration.last(projects.last())
+        return latest && withLocalMeta(latest)
+      },
       // Marks the project of a directory as used from this client, and as the last one.
       touch(directory: string) {
-        const id = forDirectory(directory)?.id
-
-        if (id) projects.touch(id)
+        const project = forDirectory(directory)
+        if (!project) return
+        if (desktop) registration.touch(project)
+        projects.touch(project.id)
       },
       // Removes a project from this client's used projects until it is used again; the server keeps it.
       hide(project: Pick<Project, "worktree">) {
+        if (desktop) return projects.hide(registration.hide(project.worktree))
         const key = pathKey(project.worktree)
         projects.hide(list().flatMap((item) => (pathKey(item.worktree) === key ? [item.id] : [])))
       },

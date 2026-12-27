@@ -2,11 +2,14 @@ import { createContext, useContext, type Accessor } from "solid-js"
 import type { Browser } from "@opencode/plugin/gui/browser"
 import type { Changes } from "@opencode/plugin/gui/review"
 import type { LineRange, Live, MountedSession, OpenOptions } from "@opencode/plugin/gui"
+import type { EditorDocuments } from "./editor-documents"
 import type { OpenApp } from "./apps"
 import type { PickerView } from "./picker-machine"
 
 /** Per-window file state that setup owns and its lazily loaded views share. */
 export interface FileShared {
+  /** Optional, window-owned source buffers for the managed desktop. */
+  readonly editors?: EditorDocuments
   readonly changes: Accessor<Live<Changes>>
   readonly browser: Accessor<Live<Browser>>
   /** The file browser's per-session filter state and its filter input's focus request. */

@@ -27,6 +27,12 @@ jobs:
             }
 
             const issues = []
+            if (pr.base.ref === "develop" && !/^feature\/[a-z0-9]+(?:_[a-z0-9]+)*$/.test(pr.head.ref)) {
+              issues.push("Open integration PRs from feature/<lowercase_snake_case> into develop.")
+            }
+            if (pr.base.ref === "main" && (pr.head.ref !== "develop" || pr.head.repo?.id !== pr.base.repo.id)) {
+              issues.push("Promote only this repository's develop branch into main.")
+            }
             if (!title) issues.push("Use a conventional PR title such as feat(efp): describe the change.")
 
             for (const heading of [

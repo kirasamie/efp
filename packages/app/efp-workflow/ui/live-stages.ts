@@ -1,5 +1,6 @@
 import type { WorkflowRun, WorkflowRunEvent } from "@opencode/schema/efp-workflow"
 import type { CodeExecution } from "../model/code-execution-client"
+import type { CodeOperation } from "./code-execution-machine"
 
 export const liveStageGroups = [
   { title: "Подготовка", stages: [
@@ -25,7 +26,7 @@ export const liveStageGroups = [
 
 type LiveStage = typeof liveStageGroups[number]["stages"][number]
 export type LiveStageId = LiveStage["id"]
-export type StageState = "pending" | "active" | "proposed" | "passed" | "waiting" | "failed" | "stopped" | "changes-requested"
+export type StageState = "pending" | "active" | "paused" | "proposed" | "passed" | "waiting" | "failed" | "stopped" | "changes-requested"
 
 const stages = liveStageGroups.flatMap((group) => [...group.stages])
 
@@ -44,6 +45,19 @@ export function codePhaseLabel(phase: CodeExecution["phase"]) {
   }
 }
 
+/** A pause request becomes a pause only when the server confirms the checkpoint. */
+export function codeStatus(receipt: CodeExecution, operation?: CodeOperation) {
+  if (operation === "stop") return "Останавливается подготовка правки…"
+  if (operation === "resume") return "Возобновляется подготовка правки…"
+  if (operation === "pause" || (receipt.status === "running" && receipt.pauseRequested)) return "Пауза после текущего шага"
+  if (receipt.status === "paused") return "Подготовка правки на паузе"
+  if (receipt.status === "running") return codePhaseLabel(receipt.phase)
+  if (receipt.status === "pending") return "Ожидает запуска"
+  if (receipt.status === "failed") return receipt.failure === "interrupted" ? "Подготовка правки прервана" : "Правка не подготовлена"
+  if (receipt.profile === "opencode-v2") return "Правка подготовлена"
+  return receipt.review === "accepted" ? "Правка принята AI-ревью" : "Diff подготовлен · соответствие задаче не проверено"
+}
+
 /** Projects verified facts only. A prepared diff does not imply tests, CI or release. */
 export function liveStageStates(
   run?: Pick<WorkflowRun, "status">,
@@ -54,25 +68,31 @@ export function liveStageStates(
   const code = execution?.failure === "unsupported-task" ? undefined : execution?.status
   const phase = code === "running" ? execution?.phase : undefined
   const reviewFailure = execution?.failure === "review-rejected" || execution?.failure === "review-unavailable"
-  const analysisFinished = phase === "editing" || phase === "reviewing" || phase === "verifying" ||
+  const analysisFinished = (execution?.completedSteps ?? 0) >= 2 || phase === "editing" || phase === "reviewing" || phase === "verifying" ||
     execution?.review === "accepted" || reviewFailure || analysis === "succeeded"
   const analysisFailed = execution?.failure === "analysis-unavailable" ||
     execution?.failure === "documentation-not-requested"
   const manual = execution?.humanReview?.decision
+  const audit = execution?.audit?.status
   const review = manual === "accept" ? "passed" : manual === "request-changes" ? "changes-requested" :
+    audit === "running" ? "active" : audit === "failed" || audit === "rejected" ? "failed" :
+    execution?.profile === "opencode-v2" && code === "succeeded" ?
+      execution.verification?.status === "passed" ? "waiting" : "pending" :
     execution?.review === "accepted" ? (code === "succeeded" && execution.diff ? "waiting" : "passed") :
       reviewFailure ? "failed" : phase === "reviewing" ? "active" : "pending"
   return {
     intake: run ? "passed" : "pending",
     analysis: run?.status === "awaiting-input" ? "waiting" : analysisFailed ? "failed" :
-      analysisFinished ? "passed" : phase === "analysing" || analysis === "started" ? "active" :
+      analysisFinished ? "passed" : code === "paused" ? "paused" : phase === "analysing" || analysis === "started" ? "active" :
         analysis === "failed" ? "failed" : analysis === "interrupted" ? "stopped" : "pending",
     design: "pending",
-    code: code === "succeeded" ? "passed" : phase === "reviewing" || reviewFailure ? "proposed" :
+    code: code === "paused" ? "paused" : code === "succeeded" ? "passed" : phase === "reviewing" || reviewFailure ? "proposed" :
       phase === "analysing" || analysisFailed ? "pending" : code === "running" ? "active" :
       execution?.failure === "interrupted" ? "stopped" : code === "failed" ? "failed" : "pending",
     review,
-    tests: "pending",
+    tests: execution?.verification?.status === "passed" ? "passed" :
+      execution?.verification?.status === "running" ? "active" :
+        execution?.verification?.status === "failed" ? "failed" : "pending",
     pr: "pending",
     deploy: "pending",
     regression: "pending",

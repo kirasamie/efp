@@ -1,4 +1,4 @@
-import type { ProviderModel } from "@opencode/schema/efp-desktop-provider"
+import { isLocalProviderUrl, type ProviderModel } from "@opencode/schema/efp-desktop-provider"
 import { efpDesktopEfforts, type EfpDesktopAutoModels } from "@opencode/schema/efp-desktop-runtime"
 import { Option, Schema } from "effect"
 
@@ -20,12 +20,15 @@ const PolicyConfig = Schema.fromJsonString(Schema.Struct({
   })),
 }))
 
-/** Accepts an explicit HTTPS API address and canonicalizes its trailing slash. */
+/** Limits HTTP to loopback and rejects resource URLs that would duplicate an API path. */
 export function normalizeBaseUrl(input: string) {
-  if (input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[?#\\]/.test(input)) return
+  if (input.length > 2048 || /[?#\\\u0000-\u0020]/.test(input.trim())) return
+  const local = isLocalProviderUrl(input)
+  if (!local && !/^https:\/\//i.test(input.trim())) return
   const url = URL.parse(input.trim())
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return
+  if (!url || (!local && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return
   const baseUrl = url.href.replace(/\/+$/, "")
+  if (/\/(?:chat\/completions|models)$/i.test(baseUrl)) return
   return baseUrl.length <= 2048 ? baseUrl : undefined
 }
 
@@ -50,7 +53,7 @@ function admittedModel(models: readonly ProviderModel[], id: string) {
     matches.length > 0 &&
     matches.every(
       (model) =>
-        model.type === "chat" &&
+        !model.conflicting && model.type === "chat" &&
         model.inputModalities?.includes("text") &&
         model.outputModalities?.includes("text") &&
         model.capabilities?.tools === "supported",

@@ -7,7 +7,7 @@ const maxTrackedCharacters = 2 * 1024 * 1024
  * Validates a bounded response before emitting bytes so a credential split across semantic SSE
  * deltas never leaks a prefix. Both JSON and SSE retain their original wire content on success.
  */
-export function protectCompletionResponse(response: Response, secret: string): Response {
+export function protectCompletionResponse(response: Response, secret: string | undefined): Response {
   if (!response.ok || !response.body) return response
   const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
   if (type !== "text/event-stream" && type !== "application/json") return response
@@ -38,14 +38,15 @@ export function protectCompletionResponse(response: Response, secret: string): R
 }
 
 /** Inspects decoded JSON values and matching field paths across SSE events. */
-function inspectCompletion(text: string, type: string, secret: string) {
+function inspectCompletion(text: string, type: string, secret: string | undefined) {
   const preceding = new Map<string, string>()
   let trackedCharacters = 0
-  if (text.includes(secret)) throw invalidCompletion()
+  if (secret && text.includes(secret)) throw invalidCompletion()
 
   const inspect = (value: unknown, path: string, depth: number) => {
     if (depth > maxDepth) throw invalidCompletion()
     if (typeof value === "string") {
+      if (!secret) return
       const joined = (preceding.get(path) ?? "") + value
       if (joined.includes(secret) || decodeEscapes(joined).includes(secret)) throw invalidCompletion()
       if (type === "text/event-stream") {
@@ -59,7 +60,7 @@ function inspectCompletion(text: string, type: string, secret: string) {
     }
     if (value === null || typeof value !== "object") return
     for (const [field, child] of Object.entries(value)) {
-      if (field.includes(secret)) throw invalidCompletion()
+      if (secret && field.includes(secret)) throw invalidCompletion()
       const index =
         Array.isArray(value) && child && typeof child === "object" && "index" in child ? child.index : undefined
       const segment =

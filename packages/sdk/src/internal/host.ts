@@ -114,8 +114,8 @@ function withPassword(fetch: typeof globalThis.fetch, password: string | undefin
   if (!password) return fetch
   const authorization = `Basic ${Base64.encode(`opencode:${password}`)}`
   return Object.assign(
-    (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init)
+    (input: Request | string | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
       request.headers.set("authorization", authorization)
       return fetch(request)
     },

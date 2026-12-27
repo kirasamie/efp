@@ -28,6 +28,7 @@ export function createRequestQueue(input: {
   fetch: typeof globalThis.fetch
   /** The server URL's path, such as `/opencode`, when the server sits under a prefix. */
   prefix?: () => string
+  workspace?: boolean
   limit?: number
   slowLimit?: number
   stallMs?: number
@@ -37,6 +38,7 @@ export function createRequestQueue(input: {
   now?: () => number
 }) {
   const config = {
+    workspace: input.workspace,
     limit: input.limit ?? REQUEST_QUEUE_LIMIT,
     slowLimit: input.slowLimit ?? REQUEST_QUEUE_SLOW_LIMIT,
     stallMs: input.stallMs ?? REQUEST_STALL_MS,
@@ -108,7 +110,7 @@ export function createRequestQueue(input: {
   const fetch: typeof globalThis.fetch = Object.assign(
     async (resource: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(resource, init)
-      const kind = classifyRequest(request.method, new URL(request.url), input.prefix?.())
+      const kind = classifyRequest(request.method, new URL(request.url), input.prefix?.(), input.workspace)
 
       if (kind.bypass) return base(request)
 

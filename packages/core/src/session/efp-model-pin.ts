@@ -55,6 +55,7 @@ export function sameEfpModelPin(first?: EfpModelPin, second?: EfpModelPin) {
     first?.revision === second?.revision &&
     first?.workerModelId === second?.workerModelId &&
     first?.autoWorker === second?.autoWorker &&
+    first?.manualWorker === second?.manualWorker &&
     first?.ref.providerID === second?.ref.providerID &&
     first?.ref.id === second?.ref.id &&
     first?.ref.variant === second?.ref.variant

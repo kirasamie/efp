@@ -1,6 +1,6 @@
 import type { WorkflowRoutingPreview, WorkflowRoutingProfile } from "@opencode/schema/efp-routing"
 import { expect, test } from "bun:test"
-import { previewWorkflowRouting } from "./routing-policy"
+import { previewWorkflowRouting, resolvedCodeTask } from "./routing-policy"
 
 const lightweight = { providerId: "fixture", modelId: "small" }
 const specialist = { providerId: "fixture", modelId: "medium" }
@@ -230,4 +230,13 @@ test("Manual keeps the selected provider and exact model in all roles, and verif
     reason: "model-unavailable",
     role: "decision",
   })
+})
+
+test("a clarification may complete a code request but cannot authorize publication or media generation", () => {
+  expect(resolvedCodeTask("Сделай с этим что-нибудь", "Обнови тему")).toContain("Обнови тему")
+  expect(resolvedCodeTask("Сделай с этим что-нибудь", "Обнови тему и опубликуй её")).toBeUndefined()
+  expect(resolvedCodeTask("Сделай что-нибудь и отправь, deploy now", "Fix the bug")).toBeUndefined()
+  expect(resolvedCodeTask("Поясни", "Создай видео")).toBeUndefined()
+  expect(resolvedCodeTask("Исследуй отмену", "Добавь пример отмены")).toBeUndefined()
+  expect(resolvedCodeTask("Поясни", "Что происходит?")).toBeUndefined()
 })

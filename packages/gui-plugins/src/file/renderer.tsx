@@ -84,7 +84,8 @@ import {
   type PickerEvent,
 } from "./picker-machine"
 import tabStyles from "./tabs.css?inline"
-import { onIdle, BuiltinPanel, BuiltinSlot, type BuiltinPanelTab } from "@opencode/plugin/gui/builtin"
+import { createEditorDocuments, documentKey } from "./editor-documents"
+import { builtinContext, onIdle, BuiltinPanel, BuiltinSlot, type BuiltinPanelTab } from "@opencode/plugin/gui/builtin"
 import { Browser } from "@opencode/plugin/gui/browser"
 import { Changes } from "@opencode/plugin/gui/review"
 
@@ -126,6 +127,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   const layout = ctx.layout
   const storage = ctx.storage
   const desktop = ctx.desktop
+  const editors = builtinContext(ctx).desktop?.workspaceEditor ? createEditorDocuments(ctx) : undefined
   const [handoff, setHandoff] = storage.memory<Handoff>("handoff", { initial: { sessions: {} } })
   const preference = desktop ? ctx.stores.app : undefined
   const [openInApp, setOpenInApp] = createSignal(createOpenInAppState())
@@ -360,6 +362,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   }
 
   const shared: FileShared = {
+    editors,
     changes: ctx.use(Changes),
     browser: ctx.use(Browser),
     filter: {
@@ -464,7 +467,8 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
     dom: { panel: TABPANEL },
   })
 
-  const fileTab = (files: Files, id: string): BuiltinPanelTab => {
+  const fileTab = (screen: SessionScreen, id: string): BuiltinPanelTab => {
+    const files = screen.file
     const path = () => fileTabPath(files, id)
     const missing = () => files.missing(path())
 
@@ -475,7 +479,11 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
 
         return missing() ? ctx.t("tab.notFound", { name }) : name
       },
+      beforeClose: (session) => editors?.beforeClose(session, screen, path()),
       label: (state) => <>
+        <Show when={editors?.dirty(documentKey(state.session, path()))}>
+          <span role="img" aria-label={ctx.t("editor.dirty")} class="me-1 size-2 shrink-0 rounded-full bg-v2-state-fg-info" />
+        </Show>
         <FileVisual path={path()} temporary={state.preview} notFound={missing()} />
         <Show when={unseen[`${state.session.key}\n${id}`]}>
           <span role="img" aria-label={ctx.t("tab.activity")} class="ms-1 size-1.5 shrink-0 rounded-full bg-v2-state-fg-info" />
@@ -498,6 +506,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
     id: "main",
     region: "side",
     legacy: { "open-file": OPEN },
+    workspaceTab: OPEN,
     // Older builds stored some files as absolute paths; one file is one tab once the workspace root is known.
     // Resolves the stored URL once and encodes the result, so an encoded name such as a%23b.txt stays one file.
     normalize: (input) =>
@@ -521,7 +530,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
 
         if (existing) return [existing]
 
-        const created = isLauncher(id) ? launcher(id) : fileTab(input.screen.file, id)
+        const created = isLauncher(id) ? launcher(id) : fileTab(input.screen, id)
 
         cache.set(id, created)
 
@@ -537,7 +546,11 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
       if (isLauncher(input.tab.id))
         dispatchPicker({ type: "launcher.closed", sessionKey: input.session.key, tabId: input.tab.id })
 
-      if (isFileTab(input.tab.id)) input.screen.file.unwatch(fileTabPath(input.screen.file, input.tab.id))
+      if (isFileTab(input.tab.id)) {
+        const path = fileTabPath(input.screen.file, input.tab.id)
+        editors?.release(documentKey(input.session, path))
+        input.screen.file.unwatch(path)
+      }
     },
     render: (props) => {
       const panel = usePanel()

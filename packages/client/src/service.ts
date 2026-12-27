@@ -30,6 +30,8 @@ export type EnsureOptions = DiscoverOptions & {
   readonly command?: ReadonlyArray<string>
   /** Environment variables added to the inherited service process environment. */
   readonly env?: Readonly<Record<string, string>>
+  /** Fixed-port launchers can prevent a second child from racing the first for the same socket. */
+  readonly maxContenders?: 1 | 2
   /** Called once before spawning a new service process. */
   readonly onStart?: (reason: EnsureReason, previousVersion?: string) => void
 }

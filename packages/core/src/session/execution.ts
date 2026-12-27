@@ -54,7 +54,7 @@ export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?:
 }
 
 /** Process-local execution: drains run in this process using the selected instance. */
-export const layer = Layer.effect(
+const executionLayer = (childReports: "parent" | "host") => Layer.effect(
   Service,
   Effect.gen(function* () {
     const store = yield* SessionStore.Service
@@ -92,6 +92,7 @@ export const layer = Layer.effect(
       Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
     const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, wake), scope)
     const subagentReport = SubagentReport.make({
+      childReports,
       store,
       jobs,
       inbox,
@@ -215,11 +216,16 @@ function publishTerminal(
   return bus.publish(SessionEvent.Execution.Failed, { sessionID, error: outcome.error }, { commit })
 }
 
-export const node = makeGlobalNode({
+export const layer = executionLayer("parent")
+
+/** Hosts that collect child results themselves must not also wake the parent with a synthetic report. */
+export const configured = (childReports: "parent" | "host") => makeGlobalNode({
   service: Service,
-  layer,
+  layer: childReports === "parent" ? layer : executionLayer(childReports),
   deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node, SessionInbox.node],
 })
+
+export const node = configured("parent")
 
 /** Low-level compatibility layer for callers that only need durable Session recording. */
 export const noopLayer = Layer.succeed(

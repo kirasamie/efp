@@ -1,6 +1,7 @@
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { lastUsedCheckout } from "@/runtime/server/global-sync/registration"
 import type { Project } from "@/runtime/server/types"
 import { canUseServer } from "@/runtime/server/health-machine"
 import { useSettingsSurface } from "@/settings/surface"
@@ -61,9 +62,7 @@ export function useProjectStart() {
 
     const selected = worktree && used.find((project) => pathKey(project.worktree) === pathKey(worktree))
 
-    const lastID = ctx.projects.last()?.id
-
-    const project = selected || used.find((project) => project.id === lastID) || used[0]
+    const project = selected || lastUsedCheckout(used, ctx.projects.last()) || used[0]
 
     if (project) return { type: "new", project, connection }
 

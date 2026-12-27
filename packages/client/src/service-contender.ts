@@ -58,7 +58,7 @@ export function spawnServiceContender(
  * The startup attempts of one `ensure()` call. It keeps at most two attempts alive, remembers
  * the first startup failure, and backs off when attempts exit cleanly because another one won.
  */
-export function contenderPool(timing: EnsureTiming) {
+export function contenderPool(timing: EnsureTiming, maximum: 1 | 2 = 2) {
   const contenders = new Set<ServiceContender>()
   let failure: Error | undefined
   let spawnDelay = timing.spawnDelay
@@ -103,9 +103,9 @@ export function contenderPool(timing: EnsureTiming) {
      */
     shouldRecruit(registered: boolean) {
       if (lastSpawn === 0 && registered) lastSpawn = Date.now()
-      // Keep one candidate plus one lock probe for pre-lock stalls. After a failure, let the
+      // Allow a lock probe for pre-lock stalls unless the launcher requires a single bind. After a failure, let the
       // survivors finish without recruiting replacements that could hide the error indefinitely.
-      return failure === undefined && contenders.size < 2 && Date.now() - lastSpawn >= spawnDelay
+      return failure === undefined && contenders.size < maximum && Date.now() - lastSpawn >= spawnDelay
     },
     add(contender: ServiceContender) {
       contenders.add(contender)

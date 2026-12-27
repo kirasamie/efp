@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
+import { OpenCode } from "@opencode/client"
 import { Effect, Schedule } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -406,6 +408,171 @@ it.live("opens no file for HEAD and closes it when a download is aborted", () =>
         Effect.timeout("5 seconds"),
       ),
     ).toBe(0)
+  }),
+)
+
+it.live("editor creates one local entry exclusively and rejects aliases and unsafe names", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const root = path.join(tmp.path, "project")
+    const outside = path.join(tmp.path, "outside")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(root)
+      await fs.mkdir(outside)
+      await fs.mkdir(path.join(root, ".git"))
+      await fs.symlink(outside, path.join(root, "alias"), "junction")
+      await fs.writeFile(path.join(outside, "existing.txt"), "preserve")
+      await fs.link(path.join(outside, "existing.txt"), path.join(root, "hard.txt"))
+    })
+    const server = yield* startServer(path.join(tmp.path, "config"))
+    const client = OpenCode.make({ baseUrl: server.base, headers: server.headers })
+    const create = async (target: string, kind = "file", directory = root) => {
+      const url = new URL("/api/experimental/fs/create", server.base)
+      if (directory) url.searchParams.set("location[directory]", directory)
+      url.searchParams.set("path", target)
+      const reply = await fetch(url, {
+        method: "POST",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ payload: { kind } }),
+      })
+      const body = await reply.text()
+      return reply.ok ? JSON.parse(body).data.status : reply.status
+    }
+    yield* Effect.promise(async () => {
+      expect(await create("src", "directory")).toBe("created")
+      expect(await create("src", "directory")).toBe("exists")
+      expect(await create("src")).toBe("exists")
+      const target = "src/привет.ts"
+      const result = await Promise.all([create(target), create(target)])
+      expect(result.sort()).toEqual(["created", "exists"])
+      const file = path.join(root, target)
+      expect((await fs.stat(file)).size).toBe(0)
+      await fs.writeFile(file, "keep")
+      expect(await create(target)).toBe("exists")
+      expect(await create(target, "directory")).toBe("exists")
+      expect(await fs.readFile(file, "utf8")).toBe("keep")
+      expect(await create("untitled", "file", "")).toBe(400)
+      expect(await create("invalid", "link")).toBe(400)
+      for (const name of [
+        "missing/nested.ts",
+        "../escape",
+        "/absolute",
+        "C:\\outside",
+        "src/../other",
+        "src//new",
+        ".git/config",
+        ".GiT/hooks",
+        "alias",
+        "alias/escaped",
+        "hard.txt",
+        "aux.log",
+        "CON .txt",
+        "COM¹",
+        "a:b",
+        "a*",
+        "a?",
+        "foo.",
+        "foo ",
+      ]) {
+        expect([name, await create(name)]).toEqual([name, 400])
+      }
+      expect(await fs.readdir(outside)).toEqual(["existing.txt"])
+      expect(await fs.readFile(path.join(outside, "existing.txt"), "utf8")).toBe("preserve")
+      expect(await fs.readdir(path.join(root, ".git"))).toEqual([])
+      const created = await client.experimental.file.create({
+        location: { directory: root },
+        path: "src/components",
+        payload: { kind: "directory" },
+      })
+      expect(created.data.status).toBe("created")
+      expect(await fs.readdir(path.join(root, "src", "components"))).toEqual([])
+    })
+  }),
+)
+
+it.live("conditional editor saves compare original bytes and reject unsafe targets over HTTP", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const root = path.join(tmp.path, "project")
+    const original = "\uFEFFconst title = 'Привет'\r\n"
+    const file = path.join(root, "src", "app.ts")
+    const digest = (data: string | Buffer) => createHash("sha256").update(data).digest("hex")
+    const outside = path.join(tmp.path, "outside.ts")
+    const limit = 2 * 1024 * 1024
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.mkdir(path.join(root, ".git"))
+      await fs.writeFile(file, original)
+      await fs.writeFile(outside, original)
+      await fs.writeFile(path.join(root, ".git", "config"), original)
+      await fs.link(outside, path.join(root, "hard.ts"))
+      await fs.symlink(tmp.path, path.join(root, "escape"), "junction")
+      await fs.symlink(path.dirname(file), path.join(root, "alias"), "junction")
+    })
+    const server = yield* startServer(path.join(tmp.path, "config"))
+    const client = OpenCode.make({ baseUrl: server.base, headers: server.headers })
+    const update = async (target: string, content: string, expectedSha256 = digest(original), directory = root) => {
+      const url = new URL("/api/experimental/fs/update", server.base)
+      url.searchParams.set("location[directory]", directory)
+      url.searchParams.set("path", target)
+      const reply = await fetch(url, {
+        method: "POST",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ payload: { expectedSha256, content } }),
+      })
+      const body = await reply.text()
+      return reply.ok ? JSON.parse(body).data.status : reply.status
+    }
+    yield* Effect.promise(async () => {
+      const target = "src/app.ts"
+      const stale = await client.experimental.file.update({
+        location: { directory: root },
+        path: target,
+        payload: { expectedSha256: digest(original.slice(1)), content: "stale" },
+      })
+      expect(stale.data).toEqual({ status: "conflict", content: original })
+      expect(await update(target, "malformed", "bad")).toBe(400)
+      expect(await update("config", "blocked", digest(original), path.join(root, ".git"))).toBe(400)
+      for (const name of [
+        "../outside.ts",
+        file,
+        "src/../src/app.ts",
+        ".git/config",
+        "escape/outside.ts",
+        "hard.ts",
+        "alias/app.ts",
+        "src/app.ts:ads",
+        "missing.ts",
+        "src",
+        "src/app.ts.",
+      ]) {
+        expect(await update(name, "blocked")).toBe(400)
+      }
+      expect(await fs.readFile(outside, "utf8")).toBe(original)
+      expect(await fs.readFile(path.join(root, ".git", "config"), "utf8")).toBe(original)
+      for (const bytes of [Buffer.from([0, 1]), Buffer.from([0xc3, 0x28]), Buffer.alloc(limit + 1, 65)]) {
+        const bad = path.join(root, "unsupported.ts")
+        await fs.writeFile(bad, bytes)
+        expect(await update("unsupported.ts", "blocked", digest(bytes))).toBe(400)
+        expect(digest(await fs.readFile(bad))).toBe(digest(bytes))
+      }
+      expect(await update(target, "nul\0")).toBe(400)
+      expect(await update(target, "Ж".repeat(limit / 2 + 1))).toBe(400)
+      expect(await fs.readFile(file, "utf8")).toBe(original)
+      const edits = ["\uFEFFone\r\n", "\uFEFFtwo\r\n"] as const
+      const results = await Promise.all(edits.map((edit) => update(target, edit)))
+      expect([...results].sort()).toEqual(["conflict", "saved"])
+      const saved = results[0] === "saved" ? edits[0] : edits[1]
+      expect(await fs.readFile(file, "utf8")).toBe(saved)
+      const empty = await client.experimental.file.update({
+        location: { directory: root },
+        path: target,
+        payload: { expectedSha256: digest(saved), content: "" },
+      })
+      expect(empty.data).toEqual({ status: "saved" })
+      expect((await fs.stat(file)).size).toBe(0)
+      expect(await fs.readdir(path.dirname(file))).toEqual(["app.ts"])
+    })
   }),
 )
 

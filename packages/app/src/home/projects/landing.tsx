@@ -4,6 +4,7 @@ import { uuid } from "@opencode/util/uuid"
 import { Navigate, useLocation } from "@solidjs/router"
 import { Show, untrack } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
+import { EfpSetupNotice } from "@/settings/providers/efp-setup-notice"
 import { useServers } from "@/runtime/server/registry"
 import { SessionPanelFrame, SessionRouteFrame } from "@/session/session-frame"
 import { tabHref, useTabs } from "@/shell/tabs/tabs"
@@ -41,6 +42,7 @@ function EmptyProjects() {
     <SessionRouteFrame padded>
       <SessionPanelFrame raised>
         <div class="m-auto flex max-w-full flex-col items-center gap-3 px-6 text-center">
+          <EfpSetupNotice />
           <Button
             size="large"
             variant="neutral"

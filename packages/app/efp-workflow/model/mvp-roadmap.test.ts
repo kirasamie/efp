@@ -32,7 +32,11 @@ test("schedules OpenCode Desktop after the Workflow backend and keeps its web cl
 
   expect(backend).toBeGreaterThanOrEqual(0)
   expect(local.slice(backend + 1)).toEqual([
+    "workflow-shared-runtime",
+    "workflow-delivery",
     "desktop-coder",
+    "desktop-editor",
+    "desktop-local-model",
     "desktop-provider",
     "desktop-modes",
     "desktop-agent-trace",

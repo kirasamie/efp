@@ -19,9 +19,10 @@ export type RequestQueueConfig = {
   readonly limit: number
   readonly slowLimit: number
   readonly stallMs: number
+  readonly workspace?: boolean
 }
 
-export type RequestPriority = 0 | 1 | 2
+export type RequestPriority = 0 | 1 | 2 | 3
 
 export type RequestEntry = {
   readonly id: number
@@ -151,13 +152,18 @@ export function isRequestInflight(state: RequestQueueState, id: number) {
  * navigation, so they go ahead of location reads. Older pages and filtered indexes keep background priority.
  * `prefix` is the server URL's path, such as `/opencode`, when the server sits under one.
  */
-export function classifyRequest(method: string, url: URL, prefix = ""): RequestClassification {
+export function classifyRequest(method: string, url: URL, prefix = "", workspace = false): RequestClassification {
   // A server behind a path prefix serves its API under it; classify the path the server sees.
   const pathname = prefix && url.pathname.startsWith(`${prefix}/`) ? url.pathname.slice(prefix.length) : url.pathname
 
   // The event stream is long-lived; never count it against the request budget.
   if (pathname === "/api/event") return bypass
 
+  // Directory resolution and explicit editor writes share one reserved slot in the local Desktop queue.
+  const foreground = workspace && (
+    (method === "GET" && pathname === "/api/location" && url.searchParams.has("location[directory]")) ||
+    (method === "POST" && (pathname === "/api/experimental/fs/update" || pathname === "/api/experimental/fs/create"))
+  )
   const initialMessages =
     /^\/api\/session\/[^/]+\/message$/.test(pathname) &&
     !url.searchParams.has("cursor") &&
@@ -169,7 +175,7 @@ export function classifyRequest(method: string, url: URL, prefix = ""): RequestC
     bypass: false,
     slow: slowRequestPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`)),
     setup: method === "POST" && pathname === "/api/worktree",
-    priority: method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0,
+    priority: foreground ? 3 : method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0,
   }
 }
 
@@ -191,7 +197,7 @@ function arrived(
 
   const nextId = entry.id + 1
 
-  if (canStart(state.inflight, entry.slow, config))
+  if (canStart(state.inflight, entry, config))
     return {
       state: { ...state, nextId, inflight: [...state.inflight, entry] },
       effects: [{ type: "request.start", id: entry.id }],
@@ -243,7 +249,7 @@ function left(
   if (state.status === "running") return { state: { ...state, inflight }, effects: none }
 
   // A slow request waits its turn behind faster ones while the slow slots are full.
-  const next = state.waiting.findIndex((entry) => canStart(inflight, entry.slow, config))
+  const next = state.waiting.findIndex((entry) => canStart(inflight, entry, config))
 
   if (next === -1) return { state: { ...state, inflight }, effects: none }
 
@@ -294,10 +300,13 @@ function running(state: OpenState, inflight: readonly RequestEntry[]): RequestQu
   return { status: "running", nextId: state.nextId, warnedAt: state.warnedAt, inflight }
 }
 
-function canStart(inflight: readonly RequestEntry[], slow: boolean, config: RequestQueueConfig) {
+/** Leave room for a workspace action without ever increasing the per-origin connection budget. */
+function canStart(inflight: readonly RequestEntry[], candidate: RequestEntry, config: RequestQueueConfig) {
   if (inflight.length >= config.limit) return false
 
-  if (!slow) return true
+  if (config.workspace && config.limit > 1 && candidate.priority !== 3 &&
+      inflight.length === config.limit - 1 && !inflight.some((entry) => entry.priority === 3)) return false
+  if (!candidate.slow) return true
 
   return inflight.reduce((count, entry) => (entry.slow ? count + 1 : count), 0) < config.slowLimit
 }

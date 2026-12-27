@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
-import { randomUUID, randomBytes } from "node:crypto"
+import { createHash, randomUUID, randomBytes } from "node:crypto"
 const bun = process.execPath
 const repo = fileURLToPath(new URL("../../", import.meta.url))
 const packaged = process.argv.includes("--packaged")
@@ -29,6 +29,7 @@ const token = randomBytes(32).toString("base64url"),
   revision = randomUUID()
 const basic = Buffer.from("opencode:" + password).toString("base64")
 const calls = []
+let manualStep = 0
 const codingCalls = []
 const delegationCalls = []
 const lowCalls = []
@@ -97,6 +98,27 @@ const server = createServer(async (req, res) => {
     if (hasInput("EFP low greeting fixture")) {
       lowCalls.push(input.model)
       return finish("Hello from the Low fixture", usage.low)
+    }
+    if (hasInput("Manual child fixture")) return finish("Manual review complete", usage.worker)
+    if (hasInput("Manual delegation fixture")) {
+      const step = manualStep++
+      if (step > 1) {
+        const reviewed = input.messages.some(
+          (part) => part.role === "tool" && JSON.stringify(part.content)?.includes("Manual review complete"),
+        )
+        return finish(reviewed ? "Manual handoff complete" : "Missing Manual result", usage.decision)
+      }
+      return tool(
+        "call_manual_" + step,
+        "subagent",
+        {
+          agent: "general",
+          description: "Manual review",
+          prompt: "Manual child fixture",
+          ...(step === 0 ? { model: model.providerID + "/" + model.id } : {}),
+        },
+        usage.handoff,
+      )
     }
     if (hasInput("EFP worker fixture")) {
       delegationCalls.push(input.model)
@@ -356,6 +378,36 @@ async function run() {
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
   if (info.status !== 200) throw Error("App did not boot: " + info.status)
+  // Probe the actual packaged server before asking a model to edit anything in the fixture.
+  if (!delegationOnly && !upgradeArg) {
+    const file = join(project, "workspace.ts")
+    const original = "\uFEFFconst workspace = 1\r\n"
+    const edited = "\uFEFFconst workspace = 2\r\n"
+    writeFileSync(file, original)
+    const query = new URLSearchParams({ "location[directory]": project, path: "workspace.ts" })
+    const update = (expected, content) => request("/api/experimental/fs/update?" + query, {
+      payload: { expectedSha256: createHash("sha256").update(expected).digest("hex"), content },
+    })
+    const saved = await update(original, edited)
+    assert.equal(saved.status, 200)
+    assert.equal(JSON.parse(saved.result).data.status, "saved")
+    assert.equal(readFileSync(file, "utf8"), edited)
+    const conflict = await update(original, original)
+    assert.equal(conflict.status, 200)
+    assert.deepEqual(JSON.parse(conflict.result).data, { status: "conflict", content: edited })
+    const create = async (path, kind) => {
+      const query = new URLSearchParams({ "location[directory]": project, path })
+      const response = await request("/api/experimental/fs/create?" + query, { payload: { kind } })
+      assert.equal(response.status, 200)
+      return JSON.parse(response.result).data.status
+    }
+    assert.equal(await create("examples", "directory"), "created")
+    assert.equal(await create("examples/hello.ts", "file"), "created")
+    assert.equal(readFileSync(join(project, "examples", "hello.ts"), "utf8"), "")
+    assert.equal(await create("workspace.ts", "file"), "exists")
+    assert.equal(readFileSync(file, "utf8"), edited)
+    console.log("PASS Workspace: exclusive folder/file creation, BOM and CRLF, conflict snapshot")
+  }
   let listed
   for (let i = 0; i < 20; i++) {
     listed = await request("/api/provider/efp-desktop")
@@ -524,6 +576,35 @@ async function run() {
     )
     assert.equal(readFileSync(previewFile, "utf8"), 'export const value = "before"\n')
   }
+
+  const manual = await request("/api/session", {
+    model,
+    title: "Manual fixture",
+    location: { directory: project },
+    permissions: [{ action: "subagent", resource: "general", effect: "allow" }],
+  })
+  assert.equal(manual.status, 200)
+  const manualId = JSON.parse(manual.result).data.id
+  const manualSession = "/api/session/" + manualId
+  const beforeManual = calls.length
+  const manualPrompt = await request(manualSession + "/prompt", {
+    text: "Manual delegation fixture",
+    efpModel: alternate,
+  })
+  assert.equal(manualPrompt.status, 200)
+  assert.deepEqual(JSON.parse(manualPrompt.result).data.payload.efpModelPin, { ref: alternate, revision })
+  await completedTrace(manualId)
+  const manualChildren = await children(manualId)
+  assert.equal(manualChildren.length, 1)
+  const review = await completedTrace(manualChildren[0].id)
+  assert.deepEqual(roleSteps(review), [
+    { agentId: "general", modelId: alternate.id, usage: { inputTokens: 7, outputTokens: 3 } },
+  ])
+  const manualMessages = await request(manualSession + "/message")
+  assert.equal(manualMessages.status, 200)
+  assert.match(manualMessages.result, /Omit the model argument/)
+  assert.match(manualMessages.result, /Manual handoff complete/)
+  assert.deepEqual(calls.slice(beforeManual), Array(4).fill(alternate.id))
 
   const greeting = await request("/api/session", {
     model,

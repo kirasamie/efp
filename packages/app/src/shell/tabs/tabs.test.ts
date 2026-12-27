@@ -12,6 +12,7 @@ import {
 } from "./closed"
 import {
   findSessionTab,
+  tabRegionOpened,
   sessionIDHasOpenTab,
   tabHref,
   tabKey,
@@ -31,6 +32,20 @@ const decodeTabs = Schema.decodeUnknownSync(Persistence.withInitial(TabStorage.T
 function sessionTab(sessionId: string): SessionTab {
   return { type: "session", server, sessionId }
 }
+
+test("only wide EFP session tabs default to an open workspace and a saved choice always wins", () => {
+  const tab = sessionTab("a")
+  const opened = (saved?: boolean, desktop = true) => tabRegionOpened(tab, "side", saved, desktop)
+  expect(opened()).toBe(true)
+  expect(opened(false)).toBe(false)
+  expect(opened(undefined, false)).toBe(false)
+  expect(opened(true, false)).toBe(true)
+  const draft: Tab = { type: "draft", draftID: "d", server, directory: "/project" }
+  expect(tabRegionOpened(draft, "side", undefined, true)).toBe(false)
+  expect(tabRegionOpened(undefined, "side", undefined, true)).toBe(false)
+  expect(tabRegionOpened(tab, "bottom", undefined, true)).toBe(false)
+  expect(tabRegionOpened(tab, "bottom", undefined, false, true)).toBe(true)
+})
 
 describe("tab migration", () => {
   test("round trips draft MCP choices without changing older drafts", () => {

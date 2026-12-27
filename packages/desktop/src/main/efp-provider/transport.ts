@@ -14,21 +14,17 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>
 const maxBodyBytes = 2 * 1024 * 1024
 const maxCatalogBytes = 4 * 1024 * 1024
 
-/** Validates the catalog envelope while tolerating provider-specific extra fields. */
-const CatalogReply = Schema.fromJsonString(
-  Schema.Struct({
-    data: Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        type: Schema.optionalKey(Schema.Unknown),
-        architecture: Schema.optionalKey(Schema.Unknown),
-        top_provider: Schema.optionalKey(Schema.Unknown),
-        pricing: Schema.optionalKey(Schema.Unknown),
-        supported_parameters: Schema.optionalKey(Schema.Unknown),
-      }),
-    ),
-  }),
-)
+/** Validate each catalog entry independently so one broken item cannot hide usable IDs. */
+const CatalogEntry = Schema.Struct({
+  id: Schema.String,
+  type: Schema.optionalKey(Schema.Unknown),
+  architecture: Schema.optionalKey(Schema.Unknown),
+  top_provider: Schema.optionalKey(Schema.Unknown),
+  pricing: Schema.optionalKey(Schema.Unknown),
+  supported_parameters: Schema.optionalKey(Schema.Unknown),
+})
+const decodeEntry = Schema.decodeUnknownOption(CatalogEntry)
+const CatalogReply = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Unknown) }))
 
 /** Validates only the completion response fields needed to identify a working key. */
 const ProbeReply = Schema.fromJsonString(
@@ -115,7 +111,7 @@ const decodeStatus = Schema.decodeUnknownOption(ProviderModelCapability)
 const decodeReasoningEffort = Schema.decodeUnknownOption(ProviderModelReasoningEffort)
 
 /** Normalizes catalog text pricing to a per-million-token representation. */
-function textPrice(item: (typeof CatalogReply.Type)["data"][number]): ProviderModel["textPrice"] {
+function textPrice(item: typeof CatalogEntry.Type): ProviderModel["textPrice"] {
   const top = Option.getOrUndefined(decodeRecord(item.top_provider))
   const perMillion = Option.getOrUndefined(decodeRecord(top?.pricing))
   const perToken = Option.getOrUndefined(decodeRecord(item.pricing))
@@ -145,7 +141,7 @@ function catalogValues<A>(value: unknown, decode: (input: unknown) => Option.Opt
 }
 
 /** Normalizes capability facts from nested and parameter-list catalog representations. */
-function catalogFacts(item: (typeof CatalogReply.Type)["data"][number]): ProviderModel {
+function catalogFacts(item: typeof CatalogEntry.Type): ProviderModel {
   const architecture = Option.getOrUndefined(decodeRecord(item.architecture))
   const inputModalities = catalogValues(architecture?.input_modalities, decodeModality)
   const outputModalities = catalogValues(architecture?.output_modalities, decodeModality)
@@ -208,27 +204,35 @@ export const catalogModels = Effect.fnUntraced(function* (
     Effect.mapError((): ProviderFailure => "catalog-unavailable"),
   )
   const models = new Map<string, ProviderModel>()
-  for (const item of reply.data) {
+  for (const raw of reply.data) {
+    const item = Option.getOrUndefined(decodeEntry(raw))
+    if (!item) continue
     if (!/^[!-~]{1,256}$/.test(item.id) || (secret !== undefined && item.id.includes(secret)))
       continue
     const facts = catalogFacts(item)
     const previous = models.get(item.id)
     // Keep a conflicted ID usable in Manual while withholding facts that could admit it to Auto.
-    models.set(item.id, previous && JSON.stringify(previous) !== JSON.stringify(facts) ? { id: item.id } : facts)
+    models.set(item.id, previous && JSON.stringify(previous) !== JSON.stringify(facts) ? { id: item.id, conflicting: true } : facts)
   }
+  if (reply.data.length && !models.size) return yield* Effect.fail<ProviderFailure>("catalog-unavailable")
   return Array.from(models.values())
 })
+
+/** A keyless local request must omit the Authorization header entirely. */
+export function completionHeaders(secret: string | undefined) {
+  return { "Content-Type": "application/json", ...(secret === undefined ? {} : { Authorization: "Bearer " + secret }) }
+}
 
 /** Checks a saved credential with one fixed message and a four-token output cap. */
 export const probeModel = Effect.fnUntraced(function* (
   fetch: Fetch,
   baseUrl: string,
-  key: Redacted.Redacted<string>,
+  key: Redacted.Redacted<string> | undefined,
   modelId: string,
 ) {
   const text = yield* request(fetch, baseUrl + "/chat/completions", "request-failed", {
     method: "POST",
-    headers: { Authorization: "Bearer " + Redacted.value(key), "Content-Type": "application/json" },
+    headers: completionHeaders(key && Redacted.value(key)),
     body: JSON.stringify({
       model: modelId,
       messages: [{ role: "user", content: "Reply OK." }],
@@ -243,15 +247,15 @@ export const probeModel = Effect.fnUntraced(function* (
 export const calibrateCatalogModel = Effect.fnUntraced(function* (
   fetch: Fetch,
   baseUrl: string,
-  key: Redacted.Redacted<string>,
+  key: Redacted.Redacted<string> | undefined,
   modelId: string,
 ) {
-  const secret = Redacted.value(key)
+  const secret = key && Redacted.value(key)
   /** Sends a probe through the same bounded transport used by the saved connection. */
   const send = Effect.fnUntraced(function* (probe: EffortProbeRequest) {
     const text = yield* request(fetch, baseUrl + "/chat/completions", "request-failed", {
       method: "POST",
-      headers: { Authorization: "Bearer " + secret, "Content-Type": "application/json" },
+      headers: completionHeaders(secret),
       body: JSON.stringify({ model: modelId, ...probe, stream: false }),
     }, maxBodyBytes, true).pipe(Effect.catchIf(
       (failure) => failure === "calibration-no-match",
@@ -261,5 +265,5 @@ export const calibrateCatalogModel = Effect.fnUntraced(function* (
     const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(CalibrationReply)(text))
     return decoded?.choices[0].message
   })
-  return yield* calibrateEffort(send, "high", (id) => !id.includes(secret))
+  return yield* calibrateEffort(send, "high", (id) => secret === undefined || !id.includes(secret))
 })

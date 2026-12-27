@@ -2,6 +2,7 @@ export * as DesktopProvider from "./service"
 
 import { randomUUID } from "node:crypto"
 import {
+  isLocalProviderUrl,
   ProviderAdditionalModels,
   ProviderAssignmentMode,
   ProviderKind,
@@ -17,7 +18,7 @@ import {
 import { EfpDesktopAutoModels, efpDesktopAutoEffort, efpDesktopEfforts } from "@opencode/schema/efp-desktop-runtime"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "effect"
 
-import { calibrateCatalogModel, catalogModels, probeModel } from "./transport"
+import { calibrateCatalogModel, catalogModels, completionHeaders, probeModel } from "./transport"
 import { selectVerifiedEfforts, type VerifiedEffortCandidate } from "./effort-selection"
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
@@ -25,7 +26,7 @@ import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
 
 const StoredCredential = Schema.fromJsonString(
   Schema.Struct({
-    key: Schema.String,
+    key: Schema.NullOr(Schema.String),
     kind: ProviderKind,
     baseUrl: Schema.String,
     modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -108,6 +109,13 @@ export const layer = Layer.effect(
       verified: readonly VerifiedEffortCandidate[]
     } | undefined
 
+    // An absent policy preserves calibration. An explicitly empty endpoint revokes every Auto route.
+    const revocation = (baseUrl: string) => {
+      const policy = deps.autoPolicy?.(baseUrl)
+      if (policy && efforts.every((effort) => policy.classes[effort].length === 0))
+        return resolveDesktopAutoProfile(policy, [])
+    }
+
     /** Seals assignments from either the user's manual profile or the verified server-side policy. */
     const save = Effect.fnUntraced(function* (
       input: ProviderSave,
@@ -136,14 +144,13 @@ export const layer = Layer.effect(
         return yield* Effect.fail<ProviderFailure>("stale-profile")
       const sameConnection = previous?.profile.baseUrl === baseUrl &&
         (previous.profile.kind === input.kind || input.kind === "custom")
-      if (key === undefined && !sameConnection) return yield* Effect.fail<ProviderFailure>("key-required")
-      const retained = key === undefined && previous ? yield* credential(previous) : undefined
-      const nextKey = key ?? (retained ? Redacted.value(retained.key) : undefined)
-      if (nextKey === undefined) return yield* Effect.fail<ProviderFailure>("key-required")
+      const retained = key === undefined && sameConnection && previous ? yield* credential(previous) : undefined
+      const nextKey = key ?? (retained?.key ? Redacted.value(retained.key) : null)
+      if (nextKey === null && !isLocalProviderUrl(baseUrl)) return yield* Effect.fail<ProviderFailure>("key-required")
 
       const previousProfile = sameConnection ? previous?.profile : undefined
       const preserved = automatic && retained?.assignmentMode === "automatic" ? retained : undefined
-      const catalogPolicy = resolved ?? preserved
+      const catalogPolicy = (automatic ? revocation(baseUrl) : undefined) ?? resolved ?? preserved
       const additional = catalogPolicy?.modelIds ?? input.modelIds?.map((id) => id.trim()) ?? []
       if (additional.length > 15 || additional.some((id) => !validModelId(id)))
         return yield* Effect.fail<ProviderFailure>("invalid-input")
@@ -217,7 +224,7 @@ export const layer = Layer.effect(
         ...(input.assignmentMode ? { assignmentMode: input.assignmentMode } : {}),
         ...(policyVersion ? { policyVersion } : {}),
         ...(manualDraft ? { manualDraft } : {}),
-        hasKey: true,
+        hasKey: nextKey !== null,
         revision,
       }
       yield* deps.write({ profile, encrypted })
@@ -244,11 +251,23 @@ export const layer = Layer.effect(
         value.assignmentMode !== record.profile.assignmentMode ||
         value.policyVersion !== record.profile.policyVersion ||
         (value.revision !== undefined && value.revision !== record.profile.revision) ||
-        !/^[!-~]{1,2048}$/.test(value.key)
+        (value.key === null
+          ? record.profile.hasKey || !isLocalProviderUrl(value.baseUrl)
+          : !record.profile.hasKey || !/^[!-~]{1,2048}$/.test(value.key))
       )
         return yield* Effect.fail<ProviderFailure>("storage-unavailable")
+      // Check the sealed routing data before calibration, duplicate repair or a completion can use public metadata.
+      const ids = record.profile.modelIds ?? []
+      if ((value.modelId ?? null) !== record.profile.modelId ||
+        (value.modelIds?.length ?? 0) !== ids.length ||
+        value.modelIds?.some((id, index) => id !== ids[index]) ||
+        efforts.some((effort) =>
+          value.autoModels?.[effort] !== record.profile.autoModels?.[effort] ||
+          value.autoWorkerModels?.[effort] !== record.profile.autoWorkerModels?.[effort],
+        )
+      ) return yield* Effect.fail<ProviderFailure>("invalid-input")
       return {
-        key: Redacted.make(value.key),
+        key: value.key === null ? undefined : Redacted.make(value.key),
         modelId: value.modelId,
         modelIds: value.modelIds ?? [],
         autoModels: value.autoModels,
@@ -291,14 +310,14 @@ export const layer = Layer.effect(
     const refreshCatalogIfDue = Effect.gen(function* () {
       if (!deps.catalogStore) return
       const current = yield* deps.read()
-      if (!current?.profile.hasKey) return
+      if (!current || (!current.profile.hasKey && !isLocalProviderUrl(current.profile.baseUrl))) return
       const revision = current.profile.revision
       yield* refreshCatalogSnapshot(revision, loadCatalog, deps.catalogStore)
     })
 
     /** Excludes catalog entries explicitly incompatible with a text and tool workflow. */
     const eligibleForCalibration = (model: ProviderModel) =>
-      validModelId(model.id) &&
+      !model.conflicting && validModelId(model.id) &&
       (model.type === undefined || model.type === "chat") &&
       (!model.inputModalities || model.inputModalities.includes("text")) &&
       (!model.outputModalities || model.outputModalities.includes("text")) &&
@@ -325,10 +344,13 @@ export const layer = Layer.effect(
       expectedRevision: profile.revision,
     }, resolved)
 
-    /** Repairs duplicate assignments written by older Auto versions before exposing their routes. */
+    /** Applies endpoint revocations and repairs older Auto profiles before exposing routes. */
     const readProfile = Effect.gen(function* () {
       const profile = (yield* deps.read())?.profile ?? null
       if (profile?.assignmentMode !== "automatic") return profile
+      const revoked = revocation(profile.baseUrl)
+      if (revoked && (profile.policyVersion !== revoked.policyVersion || profile.modelIds?.length))
+        return yield* saveAutomatic(profile, revoked)
       const assigned = Object.values(profile.autoModels ?? {})
       const policyVersion = profile.policyVersion
       if ((policyVersion !== calibrationVersion && policyVersion !== legacyCalibrationVersion) ||
@@ -395,6 +417,14 @@ export const layer = Layer.effect(
       configureAuto: (revision, calibrate = false) => catalogReads.withPermit(Effect.gen(function* () {
         const current = yield* configured(revision)
         if (current.profile.assignmentMode !== "automatic") return yield* Effect.fail<ProviderFailure>("invalid-input")
+        const revoked = revocation(current.profile.baseUrl)
+        if (revoked) {
+          // Revoke before any network call. The old revision also stays invalid if the catalog is unavailable.
+          const profile = yield* writes.withPermit(saveAutomatic(current.profile, revoked))
+          calibrationCursor = undefined
+          // There are no permitted Auto candidates. Manual catalog reads remain available separately.
+          return { profile, models: [], catalogSequence: null }
+        }
         const policy = deps.autoPolicy?.(current.profile.baseUrl)
         const models = yield* loadCatalog(revision)
         let resolved: ReturnType<typeof resolveDesktopAutoProfile> | undefined
@@ -439,30 +469,24 @@ export const layer = Layer.effect(
         requestSignal: AbortSignal,
       ) {
         const current = yield* configured(revision)
+        const revoked = current.profile.assignmentMode === "automatic" && revocation(current.profile.baseUrl)
+        if (revoked) {
+          yield* writes.withPermit(saveAutomatic(current.profile, revoked))
+          return yield* Effect.fail<ProviderFailure>("stale-profile")
+        }
         const additional = current.profile.modelIds ?? []
         if (!validModelId(modelId) || (current.profile.modelId !== modelId && !additional.includes(modelId)))
           return yield* Effect.fail<ProviderFailure>("invalid-input")
         const auth = yield* credential(current)
-        if (
-          auth.modelId !== current.profile.modelId ||
-          auth.revision !== revision ||
-          auth.modelIds.length !== additional.length ||
-          auth.modelIds.some((id, index) => id !== additional[index]) ||
-          efforts.some(
-            (effort) =>
-              auth.autoModels?.[effort] !== current.profile.autoModels?.[effort] ||
-              auth.autoWorkerModels?.[effort] !== current.profile.autoWorkerModels?.[effort],
-          )
-        )
-          return yield* Effect.fail<ProviderFailure>("invalid-input")
+        if (auth.revision !== revision) return yield* Effect.fail<ProviderFailure>("invalid-input")
         return yield* Effect.tryPromise({
           try: async (signal) => {
-            const key = Redacted.value(auth.key)
+            const key = auth.key && Redacted.value(auth.key)
             const response = await deps.fetch(current.profile.baseUrl + "/chat/completions", {
               method: "POST",
               redirect: "error",
               signal: AbortSignal.any([signal, requestSignal]),
-              headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+              headers: completionHeaders(key),
               body,
             })
             return protectCompletionResponse(response, key)

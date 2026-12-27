@@ -88,15 +88,24 @@ export const syncTextBom = Effect.fn("FileMutation.syncTextBom")(function* (
 })
 
 /** Share transaction locks across Location graphs within the same host. */
-class TransactionLocks extends Context.Service<TransactionLocks, KeyedMutex.KeyedMutex<string>>()(
+export class TransactionLocks extends Context.Service<TransactionLocks, KeyedMutex.KeyedMutex<string>>()(
   "@opencode/FileMutation.TransactionLocks",
 ) {}
 
-const transactionLocksNode = makeGlobalNode({
+/** Filesystem requests and agent tools share the same host's lock table. */
+export const transactionLocksNode = makeGlobalNode({
   service: TransactionLocks,
   layer: Layer.effect(TransactionLocks, KeyedMutex.make<string>()),
   deps: [],
 })
+
+/** Canonicalize aliases before acquiring a host-local transaction lock. */
+export function transactionKey(target: Environment.Place) {
+  return FileAccess.key({
+    absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
+    environment: target.environment,
+  })
+}
 
 /**
  * Mutation locking is host-local and serializes cooperating OpenCode
@@ -113,16 +122,7 @@ const layer = Layer.effect(
         const places = yield* Effect.forEach(targets, (target) =>
           typeof target === "string" ? access.locate(target) : Effect.succeed(target),
         )
-        return yield* [
-          ...new Set(
-            places.map((target) =>
-              FileAccess.key({
-                absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
-                environment: target.environment,
-              }),
-            ),
-          ),
-        ]
+        return yield* [...new Set(places.map(transactionKey))]
           .sort()
           .reduceRight((result, file) => transactionLocks.withLock(file)(result), effect)
       })

@@ -1,5 +1,7 @@
 import { NodeFileSystem, NodePath, NodeRuntime } from "@effect/platform-node"
 import { app } from "electron"
+import { existsSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { Effect, Layer } from "effect"
 import { Plugins } from "./plugin"
 import { Ipc } from "./ipc"
@@ -11,6 +13,9 @@ import { DesktopInitialization } from "./lifecycle/desktop-initialization"
 import { installContextMenu } from "./lifecycle/environment"
 import { ApplicationLifecycle } from "./lifecycle"
 import { runDemoUpdate } from "./lifecycle/demo-update"
+import { demoInstallMarker } from "../../script/efp-demo-release.mjs"
+import { runArchiveUpdate } from "./lifecycle/archive-update"
+import { archiveSource } from "./lifecycle/archive-source"
 import { DesktopLogging } from "./native/logging"
 import { BackgroundService } from "./service/background-service"
 import { DesktopCli } from "./service/desktop-cli"
@@ -32,7 +37,16 @@ const runIpc = Effect.fn("Desktop.runIpc")(function* () {
   if (IS_EFP_DESKTOP && process.platform === "win32") {
     const provider = yield* DesktopProvider.Service
     yield* Effect.forkScoped(runCatalogRefresh(provider.refreshCatalogIfDue))
-    if (app.isPackaged) yield* Effect.forkScoped(runDemoUpdate(process.env.EFP_DESKTOP_DEMO_RELEASES, lifecycle))
+    if (app.isPackaged) {
+      const channel = import.meta.env.EFP_DESKTOP_ARCHIVE_CHANNEL
+      const demo = process.env.EFP_DESKTOP_DEMO_RELEASES
+      if (channel && demo === undefined && !existsSync(join(dirname(process.execPath), demoInstallMarker.file))) {
+        const source = archiveSource(channel, app.getVersion(), process.arch, () => app.getPath("downloads"))
+        yield* Effect.forkScoped(runArchiveUpdate(lifecycle).pipe(Effect.provide(source)))
+      } else {
+        yield* Effect.forkScoped(runDemoUpdate(demo, lifecycle))
+      }
+    }
   }
 
   if (lifecycle.restoreWindows().length) ipc.installMenu()

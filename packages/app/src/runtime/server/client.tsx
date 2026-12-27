@@ -85,7 +85,11 @@ const unready = { url: "http://127.0.0.1:0" }
 
 function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerScope): ServerSDKBase {
   const platform = usePlatform()
-  const transport = createServerTransport({ http: ServerConnection.http(server) ?? unready, fetch: platform.fetch })
+  const transport = createServerTransport({
+    http: ServerConnection.http(server) ?? unready,
+    fetch: platform.fetch,
+    workspace: !!platform.efpProvider && server.type === "sidecar" && server.variant === "base",
+  })
   const media = createMediaCache(() => transport.api)
   const toolFiles = createToolFileCache(() => transport.api, media)
   const serverKey = ServerConnection.key(server)
@@ -239,8 +243,10 @@ export interface ServerTransport {
 export function createServerTransport(input: {
   http: ServerConnection.HttpBase
   fetch?: typeof globalThis.fetch
+  workspace?: boolean
 }): ServerTransport {
   const queue = createRequestQueue({
+    workspace: input.workspace,
     fetch: input.fetch ?? globalThis.fetch,
     prefix: () => serverPathPrefix(state.current.http.url),
   })

@@ -328,6 +328,15 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.efpDemoUpdate.detail": "Restart EFP Desktop to apply the update. You can also restart later.",
   "desktop.efpDemoUpdate.restart": "Restart Now",
   "desktop.efpDemoUpdate.later": "Later",
+  "desktop.efpArchive.detail":
+    "Download the unsigned Windows ZIP ({{size}} MB) to Downloads? EFP will check the SHA-256 checksum. Extract the ZIP to a new folder to install it manually.\n\n{{archive}}\nSHA-256 {{sha256}}",
+  "desktop.efpArchive.download": "Download ZIP",
+  "desktop.efpArchive.saved": "ZIP downloaded and verified",
+  "desktop.efpArchive.savedDetail":
+    "Close EFP and extract the ZIP to a new folder. Check the source before opening the unsigned app.\n\n{{path}}",
+  "desktop.efpArchive.show": "Show in Folder",
+  "desktop.efpArchive.failed": "EFP could not download and verify the update. Your current version is unchanged.",
+  "desktop.efpArchive.busy": "Too many requests. EFP will check for updates again later.",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

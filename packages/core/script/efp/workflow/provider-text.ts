@@ -58,11 +58,15 @@ export interface ProviderTextConnection {
 /** Adds the exact legacy probe model to the trusted connection. */
 export interface ProviderTextConfig extends ProviderTextConnection {
   readonly model: string
+  /** Only a catalog claim can select an optional response protocol. */
+  readonly responseFormat?: "json_schema" | "json_object"
 }
 
 /** Supplies trusted instructions and a bounded output for an exact role model. */
 export interface ProviderTextGeneration {
   readonly system?: string
+  /** The trusted role contract. Validate again locally even with constrained generation. */
+  readonly output?: Schema.Constraint
   readonly maxTokens?: number
   readonly reasoning?: "low" | "medium" | "high"
 }
@@ -163,6 +167,17 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
           ? { reasoning_effort: reasoning }
           : {}
 
+    const format = !generation.output || !config.responseFormat ? undefined
+      : config.responseFormat === "json_object" ? { type: "json_object" }
+      : {
+          type: "json_schema",
+          json_schema: {
+            name: "workflow_response", strict: true,
+            schema: Schema.toJsonSchemaDocument(generation.output, {
+              onExcessProperty: "error", referencePolicy: () => undefined,
+            }).schema,
+          },
+        }
     const response = yield* Effect.tryPromise({
       try: async (signal) => {
         const reply = await request(config.endpoint, {
@@ -182,6 +197,7 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
               ? { max_tokens: maxCompletionTokens }
               : { max_completion_tokens: generation.maxTokens }),
             ...reasoningParameters,
+            ...(format && { response_format: format }),
             stream: false,
           }),
           signal,

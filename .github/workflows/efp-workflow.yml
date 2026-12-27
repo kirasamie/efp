@@ -3,16 +3,29 @@ on:
   pull_request:
     branches: [develop, main]
   push:
-    branches: [develop, main, 'feature/workflow_*']
+    branches: [develop, main, 'feature/*']
   workflow_dispatch:
+    inputs:
+      archive_version:
+        description: 'Optional Windows release candidate version X.Y.Z (main only)'
+        type: string
+        required: false
+      archive_revision:
+        description: 'Full approved main commit SHA for the ZIP, required with archive_version'
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
   workflow:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Reject a release candidate outside main before filtering Windows jobs
+        if: github.event_name == 'workflow_dispatch' && (inputs.archive_version != '' || inputs.archive_revision != '') && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Windows release candidates require the main branch."
+          exit 1
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
@@ -39,7 +52,11 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused http://127.0.0.1:4318/health | jq -e --arg sha "$EFP_REVISION" '.status == "ok" and .revision == $sha'
   desktop:
-    if: ${{ github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')) }}
+    needs: workflow
+    # Manual rebuilds and release candidates must pass the checks on this same SHA.
+    if: >-
+      ${{ needs.workflow.result == 'success' &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -65,11 +82,43 @@ jobs:
       - name: Check native session recovery
         working-directory: packages/core
         run: bun test ./test/session-execution.test.ts ./test/session-prompt.test.ts ./test/session-projector.test.ts
+      - name: Validate Windows archive request
+        if: inputs.archive_version != '' || inputs.archive_revision != ''
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.archive_version }}
+          REVISION: ${{ inputs.archive_revision }}
+          CHANNEL: ${{ vars.EFP_DESKTOP_ARCHIVE_CHANNEL }}
+          UPLOAD: ${{ vars.EFP_UPLOAD_DESKTOP_ARTIFACT }}
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:UPLOAD -cne 'true' -or !$env:CHANNEL -or
+              $env:REVISION -cne $env:GITHUB_SHA -or $env:REVISION -cnotmatch '\A[a-f0-9]{40}\z' -or
+              $env:VERSION -cnotmatch '\A(?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2}\z') {
+            throw 'Windows archive requires main, its exact SHA, X.Y.Z, an HTTPS channel and enabled artifact uploads'
+          }
       - run: npm run build:efp:desktop
+        env:
+          EFP_DESKTOP_DEMO_VERSION: ${{ inputs.archive_version }}
+          EFP_DESKTOP_ARCHIVE_CHANNEL: ${{ github.event_name != 'pull_request' && vars.EFP_DESKTOP_ARCHIVE_CHANNEL || '' }}
       - name: Verify the packaged sidecar
         run: npm run test:efp:desktop-edit -- --packaged
+      - name: Stage a verified ZIP and the channel manifest
+        if: github.event_name == 'workflow_dispatch' && inputs.archive_version != '' && needs.workflow.result == 'success'
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.archive_version }}
+          REVISION: ${{ inputs.archive_revision }}
+        run: ./packages/desktop/script/efp-archive.ps1 -Version $env:VERSION -Revision $env:REVISION
+      - name: Attach the candidate for separate publication approval
+        if: github.event_name == 'workflow_dispatch' && inputs.archive_version != '' && needs.workflow.result == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: EFP-Channel-${{ runner.arch }}-${{ github.sha }}
+          path: dist/desktop/archive/
+          compression-level: 0
+          if-no-files-found: error
       - name: Attach the rebuild for manual download
-        if: github.event_name != 'pull_request' && vars.EFP_UPLOAD_DESKTOP_ARTIFACT == 'true'
+        if: github.event_name != 'pull_request' && inputs.archive_version == '' && vars.EFP_UPLOAD_DESKTOP_ARTIFACT == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: EFP-Windows-${{ runner.arch }}-${{ github.sha }}

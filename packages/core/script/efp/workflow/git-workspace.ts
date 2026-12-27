@@ -31,6 +31,14 @@ const gitDeadline = "5 seconds"
 const branchPrefix = "refs/heads/"
 const isCommitId = Schema.is(Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)))
 
+/** Reconstructs the exact branch reserved at admission, independently of server settings after a restart. */
+export function reservedWorkflowBranch(input: { repoId: string; requestId: string; task: string; baseRevision: string }) {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([input.repoId, input.requestId, input.task, input.baseRevision]))
+    .digest("hex")
+  return "feature/workflow_" + digest
+}
+
 /** Supplies a bounded, read-only view over a worktree selected in server configuration. */
 export function gitWorkspaceLayer(root: string | undefined, baseBranch?: string): Layer.Layer<GitWorkspace> {
   return Layer.effect(
@@ -65,7 +73,11 @@ export function gitWorkspaceLayer(root: string | undefined, baseBranch?: string)
           const handle = yield* spawner.spawn(
             ChildProcess.make(
               "git",
-              ["--no-pager", "--no-optional-locks", "--no-replace-objects", "-C", workspace, ...args],
+              ["--no-pager", "--no-optional-locks", "--no-replace-objects", "-C", workspace,
+                // The operator may explicitly pin a workspace owned by another local account.
+                "-c", "safe.directory=" + workspace.replaceAll("\\", "/"),
+                "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+                ...args],
               {
                 env,
                 stdin: input === undefined ? "ignore" : Stream.make(new TextEncoder().encode(input)),
@@ -144,10 +156,7 @@ export function gitWorkspaceLayer(root: string | undefined, baseBranch?: string)
           if (repoId(workspace) !== input.repoId || !isCommitId(input.baseRevision))
             return yield* new GitWorkspaceError({ code: "git-failed" })
 
-          const digest = createHash("sha256")
-            .update(JSON.stringify([input.repoId, input.requestId, input.task, input.baseRevision]))
-            .digest("hex")
-          const branch = "feature/workflow_" + digest
+          const branch = reservedWorkflowBranch(input)
           const ref = branchPrefix + branch
           const prior = yield* git(workspace, ["show-ref", "--hash", "--verify", ref])
           const expected = input.baseRevision

@@ -36,3 +36,13 @@ test("an unchanged refresh retries failure but leaves an active service alone", 
   expect(shouldActivateProviderConnection(configured, { ...profile, revision: "next" }, false)).toBe(true)
   expect(shouldActivateProviderConnection(null, profile, false)).toBe(false)
 })
+
+test("manual loopback without credentials can send, while a remote API still needs its key", () => {
+  const local = { ...profile, baseUrl: "http://localhost:1234/v1", hasKey: false }
+  expect(transitionProviderConnection("checking", { type: "read", profile: local })).toBe("model-required")
+  const configured = { ...local, modelId: "fixture/chat" }
+  expect(transitionProviderConnection("checking", { type: "read", profile: configured })).toBe("available")
+  expect(transitionProviderConnection("checking", {
+    type: "read", profile: { ...configured, baseUrl: "https://example.test/v1" },
+  })).toBe("required")
+})

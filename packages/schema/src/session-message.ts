@@ -83,6 +83,8 @@ export const EfpModelPin = Schema.Struct({
   workerModelId: Schema.optionalKey(EfpDesktopModelId),
   /** Tells restart recovery that this route has a synchronous Decision waiting for it. */
   autoWorker: Schema.optionalKey(Schema.Literal(true)),
+  /** Manual calls have no durable job to resume on behalf of the waiting parent. */
+  manualWorker: Schema.optionalKey(Schema.Literal(true)),
 })
 
 export type EfpModelPin = typeof EfpModelPin.Type

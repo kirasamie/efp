@@ -1,14 +1,20 @@
 import { execFile } from "node:child_process"
 import { lstat, mkdtemp, readFile, realpath, rmdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, relative, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
-import { maxCodeReviewDiffBytes } from "./code-receipt"
+import type { WorkflowRun } from "@opencode/schema/efp-workflow"
+import { maxCodeReviewDiffBytes, type CodeReceipt } from "./code-receipt"
 
 const exec = promisify(execFile)
 const maxFileBytes = 96 * 1024
 const gitObjectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const safeDiffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--no-renames", "--ignore-submodules=none"]
+const patchOptions = ["--patch", "--unified=3", "--word-diff=none", "--src-prefix=a/", "--dst-prefix=b/"]
+const codeRunId = /^[0-9a-z-]{1,80}$/i
+const worktreePrefix = (runId: string) => "efp-code-" + runId + "-"
+const preparedBranch = /^feature\/workflow_[0-9a-f]{64}$/
+const branchFor = (runId: string) => "feature/workflow_code_" + runId.toLowerCase().replaceAll("-", "_")
 const sourceExtension = /\.(?:[cm]?[jt]sx?|css|scss|html|vue|svelte|json|md|txt|py|rs|go|java|kt|sql)$/i
 const privatePath = /(?:^|\/)(?:node_modules|vendor|dist|build|coverage|fixtures?|migrations?|credentials?|secrets?)(?:\/|\.|$)/i
 const executableConfig = /(?:^|\/)(?:package\.json|tsconfig(?:\.[^.]+)?\.json|[^/]*\.config\.[^/]+|[^/]*lock\.[^/]+)$/i
@@ -49,46 +55,100 @@ function gitEnvironment() {
   }
 }
 
-/** Opens a pinned run-owned worktree and retains successful output outside the working checkout. */
+/** Runs a fixed internal Git operation with hooks, filesystem monitor and remote protocols disabled. */
+const runGit = async (directory: string, args: readonly string[], signal: AbortSignal, maxBuffer = 8 * 1024 * 1024) =>
+  (await exec("git", [
+    "--no-pager", "--no-replace-objects", "--no-optional-locks", "-C", directory,
+    "-c", "safe.directory=" + directory.replaceAll("\\", "/"),
+    "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
+    "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+    ...args,
+  ], { env: gitEnvironment(), signal, timeout: 10_000, maxBuffer, windowsHide: true })).stdout
+
+/** Checks a real run-owned temporary worktree against the retained patch before and after tests. */
+export async function verifySavedCodeWorkspace(
+  repoRoot: string,
+  run: WorkflowRun,
+  receipt: CodeReceipt,
+  signal: AbortSignal,
+) {
+  if (!codeRunId.test(run.runId) || !receipt.worktree || !receipt.diff || !gitObjectId.test(run.baseRevision) ||
+      receipt.revision !== run.baseRevision ||
+      (receipt.branch !== branchFor(run.runId) &&
+        (!run.branch || !preparedBranch.test(run.branch) || receipt.branch !== run.branch))) {
+    throw new Error("Missing verified patch evidence")
+  }
+
+  const [directory, temporary, root] = await Promise.all([realpath(receipt.worktree), realpath(tmpdir()), realpath(repoRoot)])
+  if (directory !== receipt.worktree || dirname(directory) !== temporary || !basename(directory).startsWith(worktreePrefix(run.runId)) ||
+      !(await lstat(receipt.worktree)).isDirectory()) throw new Error("Invalid retained worktree")
+
+  const git = (path: string, args: readonly string[], maxBuffer?: number) => runGit(path, args, signal, maxBuffer)
+  const commonDirectory = async (path: string) =>
+    realpath(resolve(path, (await git(path, ["rev-parse", "--git-common-dir"])).trim()))
+  const [rootGit, worktreeGit, head, branch, difference, unstaged, untracked] = await Promise.all([
+    commonDirectory(root),
+    commonDirectory(directory),
+    git(directory, ["rev-parse", "--verify", "HEAD"]),
+    git(directory, ["symbolic-ref", "--short", "HEAD"]),
+    git(directory, ["diff", ...safeDiffOptions, "--cached", ...patchOptions, run.baseRevision, "--"], maxCodeReviewDiffBytes),
+    git(directory, ["diff", ...safeDiffOptions, "--name-only", "-z", "--"]),
+    git(directory, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ])
+  if (rootGit !== worktreeGit || directory === root || head.trim() !== run.baseRevision || branch.trim() !== receipt.branch ||
+      difference !== receipt.diff || unstaged !== "" || untracked !== "") throw new Error("Retained worktree has changed")
+  return directory
+}
+
+/** Reuses a run reservation when present. Only a branch created here may be removed on failure. */
 export async function withCodeWorkspace<A>(
   repoRoot: string,
   baseRevision: string,
   runId: string,
   use: (workspace: CodeWorkspace) => Promise<A>,
   signal: AbortSignal,
+  reservedBranch?: string,
+  recoveryDirectory?: string,
 ): Promise<A> {
-  if (!gitObjectId.test(baseRevision) || !/^[0-9a-z-]{1,80}$/i.test(runId))
-    throw new Error("Invalid worktree identity")
+  if (!gitObjectId.test(baseRevision) || !codeRunId.test(runId)) throw new Error("Invalid worktree identity")
 
+  if (reservedBranch !== undefined && !preparedBranch.test(reservedBranch)) throw new Error("Invalid branch reservation")
   const root = await realpath(repoRoot)
-  const env = gitEnvironment()
-
-  /** Runs one internal Git operation with hooks, filesystem monitor and remote protocols disabled. */
-  const git = async (
-    directory: string,
-    args: readonly string[],
-    activeSignal: AbortSignal = signal,
-    maxBuffer = 8 * 1024 * 1024,
-  ) =>
-    (await exec("git", [
-      "--no-pager", "--no-replace-objects", "-C", directory,
-      "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
-      "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
-      ...args,
-    ], { env, signal: activeSignal, timeout: 10_000, maxBuffer, windowsHide: true })).stdout
+  const git = (directory: string, args: readonly string[], activeSignal = signal, maxBuffer?: number) =>
+    runGit(directory, args, activeSignal, maxBuffer)
 
   const config = await git(root, ["config", "--list", "--name-only"])
   if (config.split(/\r?\n/).some((key) => /^filter\..+\.(?:clean|smudge|process)$/i.test(key)))
     throw new Error("Git repository config enables an external checkout filter")
-  const directory = await realpath(await mkdtemp(join(await realpath(tmpdir()), "efp-code-" + runId + "-")))
-  const branch = "feature/workflow_code_" + runId.toLowerCase().replaceAll("-", "_")
+  const branch = reservedBranch ?? branchFor(runId)
   const branchRef = "refs/heads/" + branch
+  const temporary = await realpath(tmpdir())
+  // An abrupt process exit can leave a clean linked checkout. Never remove modified or unrelated files.
+  if (recoveryDirectory && await lstat(recoveryDirectory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })) {
+    const path = await realpath(recoveryDirectory)
+    if (path !== recoveryDirectory || dirname(path) !== temporary || !basename(path).startsWith(worktreePrefix(runId)) ||
+        path === root || (await git(path, ["symbolic-ref", "HEAD"])).trim() !== branchRef ||
+        (await git(path, ["rev-parse", "--verify", "HEAD"])).trim() !== baseRevision ||
+        (await git(path, ["status", "--porcelain", "--ignored", "--untracked-files=all"])).length)
+      throw new Error("Uncertain previous checkout")
+    await git(root, ["worktree", "remove", path])
+    if (reservedBranch === undefined) await git(root, ["update-ref", "-d", branchRef, baseRevision])
+  }
+  const directory = await realpath(await mkdtemp(join(temporary, worktreePrefix(runId))))
   let created = false
+  let attached = false
   let retained = false
   try {
-    await git(root, ["update-ref", branchRef, baseRevision, "0".repeat(baseRevision.length)])
-    created = true
+    if (reservedBranch === undefined) {
+      await git(root, ["update-ref", branchRef, baseRevision, "0".repeat(baseRevision.length)])
+      created = true
+    } else if ((await git(root, ["rev-parse", "--verify", branchRef])).trim() !== baseRevision) {
+      throw new Error("Reserved branch has moved")
+    }
     await git(root, ["worktree", "add", directory, branch])
+    attached = true
     if ((await git(directory, ["rev-parse", "--verify", "HEAD"])).trim() !== baseRevision)
       throw new Error("Worktree checkout does not match the admitted revision")
     const tree = (await git(directory, ["ls-files", "-z"])).split("\0").filter(sourcePath)
@@ -160,10 +220,8 @@ export async function withCodeWorkspace<A>(
         await git(directory, ["diff", ...safeDiffOptions, "--check", "--"])
 
         // A missing full preview remains unavailable; never expose truncated or binary output.
-        const diff = await git(directory, [
-          "diff", ...safeDiffOptions, "--patch", "--unified=3", "--word-diff=none",
-          "--src-prefix=a/", "--dst-prefix=b/", ...comparison,
-        ], signal, maxCodeReviewDiffBytes).catch(() => undefined)
+        const diff = await git(directory, ["diff", ...safeDiffOptions, ...patchOptions, ...comparison],
+          signal, maxCodeReviewDiffBytes).catch(() => undefined)
         signal.throwIfAborted()
         if (!diff || Buffer.byteLength(diff) > maxCodeReviewDiffBytes || /^(?:Binary files .* differ|GIT binary patch)$/m.test(diff)) {
           return { changedPaths: paths }
@@ -171,12 +229,15 @@ export async function withCodeWorkspace<A>(
         return { changedPaths: paths, diff }
       },
     })
+    signal.throwIfAborted()
     retained = true
     return value
   } finally {
     if (!retained) {
-      if (created) {
+      if (attached) {
         await git(root, ["worktree", "remove", "--force", directory], AbortSignal.timeout(10_000)).catch(() => undefined)
+      }
+      if (created) {
         await git(root, ["update-ref", "-d", branchRef, baseRevision], AbortSignal.timeout(10_000)).catch(() => undefined)
       }
       await rmdir(directory).catch(() => undefined)

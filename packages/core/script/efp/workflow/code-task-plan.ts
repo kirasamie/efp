@@ -4,16 +4,16 @@ const Term = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(48))
 const Criterion = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 
 /** Describes the requested change and the vocabulary to find its implementation. */
-export const CodeTaskPlan = Schema.fromJsonString(Schema.Struct({
+export const CodeTaskPlan = Schema.Struct({
   target: Schema.Literals(["implementation", "documentation"]),
   search: Schema.Array(Term).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
   criteria: Schema.Array(Criterion).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
-}))
+})
 
 /** Returns the result of checking the proposed changes against the original request. */
-export const CodeTaskReview = Schema.fromJsonString(Schema.Struct({
+export const CodeTaskReview = Schema.Struct({
   verdict: Schema.Literals(["accept", "reject"]),
-}))
+})
 
 /** Identifies example text files separately from executable source and assets. */
 export function isDocumentation(path: string) {

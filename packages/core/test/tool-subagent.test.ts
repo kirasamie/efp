@@ -538,6 +538,98 @@ describe("SubagentTool", () => {
     ),
   )
 
+  completionIt.live("preserves the Manual model and variant when continuing a child with another model", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({ location, model: parentModel })
+      yield* withSubagent(parent.location)
+      const child = yield* sessions.create({ parentID: parent.id, title: "prior", model: childModel })
+      const pin = { ref: overrideModel, revision: null }
+      const prompt = yield* sessions.prompt({ sessionID: parent.id, text: "Review", efpDelegation: pin, resume: false })
+      const bus = yield* Bus.Service
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID: parent.id, inboxID: prompt.id })
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const call = (id: string, model?: string) =>
+        executeTool(registry, {
+          sessionID: parent.id,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id,
+            name: SubagentTool.name,
+            input: {
+              agent: "reviewer",
+              description: "review",
+              prompt: "continue",
+              sessionID: child.id,
+              ...(model === undefined ? {} : { model }),
+            },
+          },
+        })
+      expect(yield* call("override", "test/plain")).toMatchObject({ status: "error" })
+      expect(yield* sessions.inbox(child.id)).toHaveLength(0)
+      expect((yield* sessions.get(child.id)).model).toMatchObject(childModel)
+      const jobs = yield* Job.Service
+      yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+      expect(yield* call("busy")).toMatchObject({ status: "error" })
+      expect(yield* sessions.inbox(child.id)).toHaveLength(0)
+      expect((yield* sessions.get(child.id)).model).toMatchObject(childModel)
+      yield* jobs.cancel(child.id)
+      expect(yield* call("continue")).toMatchObject({
+        status: "completed",
+        metadata: { sessionID: child.id, status: "completed" },
+        output: { output: childText },
+      })
+      expect((yield* sessions.get(child.id)).model).toEqual(overrideModel)
+      expect(yield* sessions.efpModelPin(child.id, "latest")).toEqual({ ...pin, manualWorker: true })
+    }),
+  )
+
+  completionIt.live("cancels a suspended Manual handoff after its waiting parent disappears on restart", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+      const sessions = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const parent = yield* sessions.create({ location, model: parentModel })
+      const child = yield* sessions.create({ parentID: parent.id, title: "interrupted", model: childModel })
+      yield* sessions.prompt({
+        sessionID: child.id,
+        text: "pending review",
+        efpDelegation: { ref: overrideModel, revision: null, manualWorker: true },
+        resume: false,
+      })
+      // Also simulate a crash between durable admission and the start of the second drain.
+      const queued = yield* sessions.create({ parentID: parent.id, title: "before resume", model: childModel })
+      yield* sessions.prompt({
+        sessionID: queued.id,
+        text: "pending before resume",
+        efpDelegation: { ref: overrideModel, revision: null, manualWorker: true },
+        resume: false,
+      })
+      const regular = yield* sessions.create({ parentID: parent.id, title: "regular", model: childModel })
+      yield* sessions.prompt({
+        sessionID: regular.id,
+        text: "keep me",
+        efpDelegation: { ref: overrideModel, revision: null },
+        resume: false,
+      })
+      yield* store.claim(child.id)
+      expect(yield* store.listSuspended()).toContain(child.id)
+      expect(yield* store.listSuspended()).not.toContain(queued.id)
+      const restart = yield* SessionRestart.Service
+      yield* restart.resumeSuspendedSessions
+      expect(yield* store.listSuspended()).not.toContain(child.id)
+      expect(yield* sessions.inbox(child.id)).toHaveLength(0)
+      expect((yield* sessions.messages({ sessionID: child.id, type: "assistant" }))).toHaveLength(0)
+      expect(yield* sessions.inbox(queued.id)).toHaveLength(0)
+      expect(yield* sessions.inbox(regular.id)).toHaveLength(1)
+    }),
+  )
+
   it.live("steers a running child session in the background", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>

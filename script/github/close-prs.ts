@@ -2,7 +2,6 @@
 
 import { parseArgs } from "util"
 
-const defaultRepo = "anomalyco/opencode"
 const defaultAgeMonths = 1
 const defaultThreshold = 2
 const defaultSleepMs = 20_000
@@ -15,7 +14,7 @@ const { values } = parseArgs({
   options: {
     execute: { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
-    repo: { type: "string", default: defaultRepo },
+    repo: { type: "string" },
     threshold: { type: "string", default: String(defaultThreshold) },
     "age-months": { type: "string", default: String(defaultAgeMonths) },
     "max-close": { type: "string" },
@@ -39,7 +38,7 @@ Criteria:
 Options:
   --execute              Comment and close matching PRs
   --dry-run              Explicitly run without changing anything
-  --repo <owner/repo>    Repository to clean up (default: ${defaultRepo})
+  --repo <owner/repo>    Repository to clean up (defaults to GITHUB_REPOSITORY)
   --threshold <n>        Positive reaction threshold (default: ${defaultThreshold})
   --age-months <n>       Age cutoff in months (default: ${defaultAgeMonths})
   --max-close <n>        Maximum matching PRs to process
@@ -48,9 +47,9 @@ Options:
   -h, --help             Show this help message
 
 Examples:
-  bun script/github/close-prs.ts
-  bun script/github/close-prs.ts --threshold 2 --print-limit 100
-  bun script/github/close-prs.ts --execute --threshold 2 --max-close 25
+  bun script/github/close-prs.ts --repo owner/repo
+  bun script/github/close-prs.ts --repo owner/repo --threshold 2 --print-limit 100
+  bun script/github/close-prs.ts --repo owner/repo --execute --threshold 2 --max-close 25
 `)
   process.exit(0)
 }
@@ -60,8 +59,12 @@ if (values.execute && values["dry-run"]) {
   process.exit(1)
 }
 
-const token = await requireToken()
-const repo = requireRepo(values.repo)
+const repo = requireRepo(values.repo ?? process.env.GITHUB_REPOSITORY)
+if (process.env.GITHUB_ACTIONS === "true" && values.execute) {
+  if (process.env.GITHUB_EVENT_NAME !== "workflow_dispatch" || process.env.GITHUB_REF !== "refs/heads/main") {
+    throw new Error("PR cleanup in Actions requires a manual dispatch on main")
+  }
+}
 const threshold = requirePositiveInteger("threshold", values.threshold)
 const ageMonths = requirePositiveInteger("age-months", values["age-months"])
 const maxClose =
@@ -69,6 +72,7 @@ const maxClose =
 const sleepMs = requireNonNegativeInteger("sleep-ms", values["sleep-ms"])
 const printLimit = requireNonNegativeInteger("print-limit", values["print-limit"])
 const cutoff = subtractMonths(new Date(), ageMonths)
+const token = await requireToken()
 
 const headers = {
   Authorization: `Bearer ${token}`,
@@ -78,8 +82,10 @@ const headers = {
 }
 
 type PullRequest = {
+  id: string
   number: number
-  title: string
+  state: string
+  headRefOid: string
   url: string
   createdAt: string
   reactionGroups: Array<{
@@ -89,41 +95,46 @@ type PullRequest = {
     }
   }>
   labels: {
+    pageInfo: { hasNextPage: boolean }
     nodes: Array<{
       name: string
     }>
   }
 }
 
-type GraphqlResponse = {
-  data?: {
-    rateLimit: {
-      cost: number
-      remaining: number
-      resetAt: string
-    }
-    repository: {
-      pullRequests: {
-        pageInfo: {
-          hasNextPage: boolean
-          endCursor: string | null
-        }
-        nodes: PullRequest[]
+type PullPage = {
+  rateLimit: {
+    cost: number
+    remaining: number
+    resetAt: string
+  }
+  repository: {
+    pullRequests: {
+      pageInfo: {
+        hasNextPage: boolean
+        endCursor: string | null
       }
+      nodes: PullRequest[]
     }
   }
+}
+
+type GraphqlResponse<Data> = {
+  data?: Data
   errors?: Array<{
     message: string
   }>
 }
 
-type CleanupCandidate = PullRequest & {
-  positiveReactions: number
-}
+const pullFields = `
+  id number state headRefOid url createdAt
+  reactionGroups { content users { totalCount } }
+  labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
+`
 
 const message = `Automated PR Cleanup
 
-Thank you for contributing to opencode.
+Thank you for contributing to ${repo.owner}/${repo.name}.
 
 Due to the high volume of PRs from users and AI agents, we periodically close older PRs using automated criteria so maintainers can focus review time on the most active and community-supported contributions.
 
@@ -146,15 +157,13 @@ async function main() {
 
   const prs = await fetchOpenPullRequests()
   const recentCount = prs.filter((pr) => new Date(pr.createdAt) >= cutoff).length
-  const matching = prs
-    .map((pr) => ({ ...pr, positiveReactions: positiveReactionCount(pr) }))
-    .filter((pr) => new Date(pr.createdAt) < cutoff && pr.positiveReactions < threshold)
-  const candidates = matching.filter((pr) => !hasPriorCleanup(pr))
+  const matching = prs.filter(matchesCriteria)
+  const candidates = matching.filter(hasClearLabels)
   const selected = maxClose === undefined ? candidates : candidates.slice(0, maxClose)
 
   console.log(`Fetched ${prs.length} open PRs`)
   console.log(`Matching cleanup criteria: ${matching.length}`)
-  console.log(`Skipped previously cleaned PRs: ${matching.length - candidates.length}`)
+  console.log(`Skipped prior cleanup or incomplete label lists: ${matching.length - candidates.length}`)
   console.log(`Recent PRs untouched: ${recentCount}`)
   console.log(
     `Older PRs with at least ${threshold} positive reactions untouched: ${prs.length - matching.length - recentCount}`,
@@ -166,7 +175,7 @@ async function main() {
     console.log(`\nDry-run only. Re-run with --execute to comment and close matching PRs.`)
     console.log(`Showing ${Math.min(printLimit, selected.length)} of ${selected.length} matching PRs:\n`)
     for (const pr of selected.slice(0, printLimit)) {
-      console.log(`#${pr.number} ${pr.createdAt} positive=${pr.positiveReactions} ${pr.url}`)
+      console.log(`#${pr.number} ${pr.createdAt} positive=${positiveReactionCount(pr)} ${pr.url}`)
     }
     if (selected.length > printLimit) console.log(`... ${selected.length - printLimit} more not shown`)
     return
@@ -174,12 +183,17 @@ async function main() {
 
   await ensureCleanupLabel()
 
-  console.log(`\nCommenting and closing ${selected.length} PRs...`)
+  console.log(`\nRechecking ${selected.length} PRs before closing...`)
+  let closed = 0
   for (const pr of selected) {
-    await closePullRequest(pr)
+    if (!(await closePullRequest(pr))) {
+      console.log(`Skipped #${pr.number}: changed or no longer eligible`)
+      continue
+    }
+    closed++
     if (sleepMs > 0) await sleep(sleepMs)
   }
-  console.log(`Closed ${selected.length} PRs`)
+  console.log(`Closed ${closed} PRs`)
 }
 
 async function fetchOpenPullRequests() {
@@ -187,7 +201,7 @@ async function fetchOpenPullRequests() {
   let endCursor: string | null = null
 
   while (true) {
-    const page = await graphql({
+    const page: PullPage = await graphql({
       query: `query($owner: String!, $name: String!, $endCursor: String) {
         rateLimit {
           cost
@@ -200,23 +214,7 @@ async function fetchOpenPullRequests() {
               hasNextPage
               endCursor
             }
-            nodes {
-              number
-              title
-              url
-              createdAt
-              reactionGroups {
-                content
-                users {
-                  totalCount
-                }
-              }
-              labels(first: 100) {
-                nodes {
-                  name
-                }
-              }
-            }
+            nodes { ${pullFields} }
           }
         }
       }`,
@@ -243,32 +241,55 @@ async function fetchOpenPullRequests() {
   }
 }
 
-async function graphql(input: { query: string; variables: Record<string, string | null> }) {
+async function graphql<Data>(input: { query: string; variables: Record<string, string | number | null> }): Promise<Data> {
   const response = await githubRequest("/graphql", {
     method: "POST",
     body: JSON.stringify(input),
   })
-  const body = (await response.json()) as GraphqlResponse
+  const body = (await response.json()) as GraphqlResponse<Data>
   if (body.errors?.length)
     throw new Error(`GitHub GraphQL error: ${body.errors.map((error) => error.message).join(", ")}`)
   if (!body.data) throw new Error("GitHub GraphQL response did not include data")
   return body.data
 }
 
-async function closePullRequest(pr: CleanupCandidate) {
-  await githubRequest(`/repos/${repo.owner}/${repo.name}/issues/${pr.number}/comments`, {
-    method: "POST",
-    body: JSON.stringify({ body: message }),
+/** Revalidate the exact PR immediately before its first write, including after any queue or rate-limit delay. */
+async function closePullRequest(selected: PullRequest) {
+  const data = await graphql<{ repository: { pullRequest: PullRequest | null } }>({
+    query: `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) { ${pullFields} }
+      }
+    }`,
+    variables: { owner: repo.owner, name: repo.name, number: selected.number },
   })
-  await githubRequest(`/repos/${repo.owner}/${repo.name}/pulls/${pr.number}`, {
+  const pr = data.repository.pullRequest
+  if (
+    !pr ||
+    pr.id !== selected.id ||
+    pr.number !== selected.number ||
+    pr.headRefOid !== selected.headRefOid ||
+    !matchesCriteria(pr) ||
+    !hasClearLabels(pr)
+  ) return false
+
+  const response = await githubRequest(`/repos/${repo.owner}/${repo.name}/pulls/${pr.number}`, {
     method: "PATCH",
     body: JSON.stringify({ state: "closed" }),
   })
+  const result = (await response.json()) as { number: number; state: string; merged: boolean }
+  if (result.number !== pr.number || result.state !== "closed" || result.merged !== false)
+    throw new Error(`Could not verify closure of #${pr.number}`)
   await githubRequest(`/repos/${repo.owner}/${repo.name}/issues/${pr.number}/labels`, {
     method: "POST",
     body: JSON.stringify({ labels: [cleanupLabel] }),
   })
-  console.log(`Closed #${pr.number} positive=${pr.positiveReactions} ${pr.url}`)
+  await githubRequest(`/repos/${repo.owner}/${repo.name}/issues/${pr.number}/comments`, {
+    method: "POST",
+    body: JSON.stringify({ body: message }),
+  })
+  console.log(`Closed #${pr.number} positive=${positiveReactionCount(pr)} ${pr.url}`)
+  return true
 }
 
 async function ensureCleanupLabel() {
@@ -316,7 +337,13 @@ async function githubRequest(path: string, init: RequestInit, attempt = 0): Prom
           ? Math.min(300_000, 10_000 * 2 ** attempt)
           : 0
 
-  if ((response.status === 403 || response.status === 429 || response.status >= 500) && retryMs > 0 && attempt < 10) {
+  // Only retry reads. A delayed or ambiguous write must never replay a stale closure or duplicate a comment.
+  if (
+    path === "/graphql" &&
+    (response.status === 403 || response.status === 429 || response.status >= 500) &&
+    retryMs > 0 &&
+    attempt < 10
+  ) {
     console.warn(`GitHub request failed; sleeping ${Math.ceil(retryMs / 1000)}s before retry ${attempt + 1}`)
     await sleep(retryMs)
     return githubRequest(path, init, attempt + 1)
@@ -331,14 +358,29 @@ function positiveReactionCount(pr: PullRequest) {
     .reduce((total, group) => total + group.users.totalCount, 0)
 }
 
-function hasPriorCleanup(pr: PullRequest) {
-  return pr.labels.nodes.some((label) => label.name === cleanupLabel)
+/** Use the same age and reaction gate for initial selection and the final read. */
+function matchesCriteria(pr: PullRequest) {
+  return pr.state === "OPEN" && new Date(pr.createdAt) < cutoff && positiveReactionCount(pr) < threshold
 }
 
+/** Skip truncated lists because they cannot prove the cleanup label is absent. */
+function hasClearLabels(pr: PullRequest) {
+  return (
+    pr.labels.pageInfo.hasNextPage === false &&
+    !pr.labels.nodes.some((label) => label.name.toLowerCase() === cleanupLabel)
+  )
+}
+
+/** Rejects ambiguous targets and keeps the Actions token scoped to the current repository. */
 function requireRepo(value: string | undefined) {
-  if (!value) throw new Error("repo is required")
+  if (!value || !/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(value)) {
+    throw new Error("Specify --repo owner/name or set GITHUB_REPOSITORY")
+  }
+  if (process.env.GITHUB_ACTIONS === "true" && value !== process.env.GITHUB_REPOSITORY) {
+    throw new Error("PR cleanup can only target the current Actions repository")
+  }
   const [owner, name] = value.split("/")
-  if (!owner || !name) throw new Error(`Invalid repo ${value}; expected owner/name`)
+  if (!owner || !name || name === "." || name === "..") throw new Error("Invalid repository name")
   return { owner, name }
 }
 

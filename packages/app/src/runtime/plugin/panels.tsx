@@ -399,6 +399,11 @@ export function createRegion(input: {
   return {
     /** Whether a key event belongs to the side region rather than the session around it. */
     focus: createSideFocus(),
+    /** Only an enabled panel can supply a workspace launcher. */
+    workspaceTab: createMemo(() => {
+      const item = providers().find((item) => item.value.workspaceTab)
+      return item?.value.workspaceTab ? panelKey(item.plugin, item.value.workspaceTab) : undefined
+    }),
     entries,
     /** The drawn strip of the pane that holds the selected tab, by key. */
     keys: () => panes[activePane()].keys(),
@@ -495,8 +500,18 @@ export function createRegion(input: {
         root.focus({ preventScroll: true, focusVisible: false })
       })
     },
-    close(key: string) {
+    async close(key: string) {
       const entry = byKey().get(key)
+      const session = input.view()
+      const decision = entry?.tab.beforeClose?.(session)
+      if (decision) {
+        const directory = session.directory
+        const client = session.server.client
+        if (!(await decision)) return
+        const current = input.view()
+        if (session.visit !== current.visit || directory !== current.directory ||
+          client !== current.server.client || byKey().get(key)?.tab !== entry?.tab) return
+      }
       const last = stored().length === 1 && stored()[0] === key
       const closed = entry && closedEntry(key, entry.provider, panelInput(input.view, input.screen, { tab: entry.tab }))
       const index = stored().indexOf(key)

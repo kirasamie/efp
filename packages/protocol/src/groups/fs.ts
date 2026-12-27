@@ -3,7 +3,7 @@ import { Location } from "@opencode/schema/location"
 import { PositiveInt } from "@opencode/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { FileNotFoundError, ServiceUnavailableError } from "../errors.js"
+import { FileNotFoundError, InvalidRequestError, ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
 const ListQuery = Schema.Struct({
@@ -19,6 +19,12 @@ const WriteQuery = Schema.Struct({
     description:
       "An absolute path or a path relative to the requested location. Missing parent directories are created.",
   }),
+})
+
+/** Both editor operations require a path within the explicitly supplied location. */
+const EditorQuery = Schema.Struct({
+  ...LocationQuery.fields,
+  path: Schema.NonEmptyString,
 })
 
 const WatchPayload = Schema.Struct({
@@ -94,6 +100,40 @@ export const FileSystemGroup = HttpApiGroup.make("server.fs")
           summary: "Write file",
           description:
             "Write the raw request body to an absolute path or a path relative to the requested location, creating parent directories, and return the resolved absolute path. Unlike read, the target is not confined to the location. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("fs.create", "/api/experimental/fs/create", {
+      query: EditorQuery,
+      payload: Schema.Struct({ payload: FileSystem.CreateInput }),
+      success: Location.response(FileSystem.Create),
+      error: [InvalidRequestError, ServiceUnavailableError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.fs.create",
+          summary: "Create an empty local file or directory",
+          description:
+            "Create one entry inside an existing directory without overwriting another entry. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("fs.update", "/api/experimental/fs/update", {
+      query: EditorQuery,
+      payload: Schema.Struct({ payload: FileSystem.UpdateInput }),
+      success: Location.response(FileSystem.Update),
+      error: [InvalidRequestError, ServiceUnavailableError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.fs.update",
+          summary: "Conditionally save a text file",
+          description:
+            "Replace an existing local UTF-8 file of up to 2 MiB inside the requested directory if its byte digest matches. Experimental: may change without compatibility guarantees.",
         }),
       ),
   )

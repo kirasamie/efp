@@ -2,6 +2,7 @@ import { defineConfig } from "electron-vite"
 import type { Plugin } from "vite"
 import { pickerPlugin } from "./script/picker"
 import { nodePtyPackage } from "./script/utils"
+import { archiveChannel } from "./src/main/lifecycle/archive-channel"
 
 function resolveChannel() {
   const raw = process.env.OPENCODE_CHANNEL
@@ -45,6 +46,9 @@ export default defineConfig(({ command }) => {
       define: {
         // Local renderer/server mode still uses the dev application identity and updater policy.
         "import.meta.env.OPENCODE_CHANNEL": JSON.stringify(channel === "local" ? "dev" : channel),
+        "import.meta.env.EFP_DESKTOP_ARCHIVE_CHANNEL": JSON.stringify(
+          process.env.OPENCODE_EFP_DESKTOP === "1" ? archiveChannel(process.env.EFP_DESKTOP_ARCHIVE_CHANNEL) : "",
+        ),
         "import.meta.env.OPENCODE_EFP_DESKTOP": JSON.stringify(process.env.OPENCODE_EFP_DESKTOP === "1"),
       },
       build: {

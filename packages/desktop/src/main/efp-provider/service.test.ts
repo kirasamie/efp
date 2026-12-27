@@ -72,6 +72,10 @@ function fixture(
       if (!stored) throw new Error("Missing fixture profile")
       stored = { ...stored, profile: { ...stored.profile, baseUrl } }
     },
+    replacePublicAssignments: (id: string) => {
+      if (!stored) throw new Error("Missing fixture profile")
+      stored = { ...stored, profile: { ...stored.profile, autoModels: { low: id, high: id }, modelIds: [id] } }
+    },
     replaceAssignments: (assignments: Pick<ProviderRecord["profile"], "autoModels" | "modelIds" | "policyVersion">) => {
       if (!stored) throw new Error("Missing fixture profile")
       const credential = JSON.parse(new TextDecoder().decode(stored.encrypted))
@@ -335,7 +339,7 @@ test.each([
       modelIds: [usable.id],
       autoModels: { standard: usable.id },
     })
-    expect(result.models.find((model) => model.id === conflicted.id)).toEqual({ id: conflicted.id })
+    expect(result.models.find((model) => model.id === conflicted.id)).toEqual({ id: conflicted.id, conflicting: true })
     expect(yield* service.read()).toEqual(result.profile)
     expect(yield* Effect.flip(service.configureAuto(saved.revision))).toBe("stale-profile")
     expect(calls).toEqual(["GET"])
@@ -344,19 +348,24 @@ test.each([
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
 })
 
-test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable"] as const)(
+test.each(["tool-round-trip", "loopback-round-trip", "revoke", "revoke-read", "revoke-probe", "text-only", "unauthorized", "upstream-unavailable"] as const)(
   "calibrates an unknown catalog ID through the saved API: %s",
   async (scenario) => {
     let completions = 0
     let supportsTools = true
+    let policy: DesktopAutoPolicy | undefined
+    const connection = scenario === "loopback-round-trip"
+      ? { ...custom, key: null, baseUrl: "http://localhost:1234/v1" }
+      : custom
     const { layer } = fixture(async (url, init) => {
-      expect(init.headers).toMatchObject({ Authorization: "Bearer " + custom.key })
+      expect(new Headers(init.headers).get("authorization")).toBe(connection.key ? "Bearer " + connection.key : null)
+      if (policy && url.endsWith("/models")) return new Response(null, { status: 503 })
       if (url.endsWith("/models")) return Response.json({
         data: [supportsTools ? { id: "team-coder" } : {
           id: "team-coder", top_provider: { capabilities: { tools: { status: "rejected" } } },
         }],
       })
-      expect(url).toBe(custom.baseUrl + "/chat/completions")
+      expect(url).toBe(connection.baseUrl + "/chat/completions")
       completions++
       const body = JSON.parse(String(init.body))
       expect(body.model).toBe("team-coder")
@@ -387,14 +396,14 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
         ? JSON.stringify({ recordId, total: base + adjustment })
         : JSON.stringify({ recordId, action: "ask_approval" })
       return Response.json({ choices: [{ message: { role: "assistant", content } }] })
-    }, () => undefined)
+    }, () => policy)
     await Effect.runPromise(Effect.gen(function* () {
       const service = yield* DesktopProvider.Service
-      const initial = yield* service.save({ ...custom, assignmentMode: "automatic" })
+      const initial = yield* service.save({ ...connection, assignmentMode: "automatic" })
       expect((yield* service.configureAuto(initial.revision)).models).toEqual([{ id: "team-coder" }])
       expect(completions).toBe(0)
       const calibration = service.configureAuto(initial.revision, true)
-      if (scenario !== "tool-round-trip") {
+      if (scenario === "text-only" || scenario === "unauthorized" || scenario === "upstream-unavailable") {
         const failure = {
           unauthorized: "unauthorized",
           "text-only": "calibration-no-match",
@@ -409,6 +418,22 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
       expect(profile.autoModels).toEqual({ high: "team-coder" })
       expect(profile.modelIds).toEqual(["team-coder"])
       expect((yield* service.configureAuto(profile.revision)).profile).toEqual(profile)
+      if (scenario === "revoke" || scenario === "revoke-read" || scenario === "revoke-probe") {
+        policy = { version: "revoked", classes: { low: [], standard: [], high: [] } }
+        const updated = scenario === "revoke-read"
+          ? yield* service.read()
+          : (yield* service.configureAuto(profile.revision, scenario === "revoke-probe")).profile
+        expect(updated?.policyVersion).toBe("revoked")
+        expect(updated?.revision).not.toBe(profile.revision)
+        expect(updated?.modelIds).toBeUndefined()
+        expect(updated?.autoModels).toBeUndefined()
+        expect(updated?.autoWorkerModels).toBeUndefined()
+        expect(yield* service.read()).toEqual(updated)
+        expect(yield* Effect.flip(service.complete(profile.revision, "team-coder", "{}", new AbortController().signal)))
+          .toBe("stale-profile")
+        expect(completions).toBe(4)
+        return
+      }
       supportsTools = false
       const { profile: refreshed } = yield* service.configureAuto(profile.revision)
       expect(refreshed.autoModels).toBeUndefined()
@@ -417,6 +442,49 @@ test.each(["tool-round-trip", "text-only", "unauthorized", "upstream-unavailable
     }).pipe(Effect.provide(layer)))
   },
 )
+
+test("revoked completion invalidates the worker permanently without affecting Manual", async () => {
+  let policy: DesktopAutoPolicy | undefined = {
+    version: "allowed",
+    classes: { low: ["worker"], standard: ["decision"], high: [] },
+  }
+  const revoked = { version: "revoked", classes: { low: [], standard: [], high: [] } }
+  const sent: string[] = []
+  const local = fixture(async (url, init) => {
+    if (url.endsWith("/models")) return Response.json({
+      data: ["worker", "decision"].map((id) => ({
+        id,
+        architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+        supported_parameters: ["tools"],
+      })),
+    })
+    sent.push(JSON.parse(String(init.body)).model)
+    return Response.json({ choices: [] })
+  }, () => policy)
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    const { profile } = yield* service.configureAuto(saved.revision)
+    expect(profile.autoWorkerModels).toEqual({ standard: "worker" })
+    const call = (revision: string) =>
+      service.complete(revision, "worker", JSON.stringify({ model: "worker" }), new AbortController().signal)
+    policy = revoked
+    expect(yield* Effect.flip(call(profile.revision))).toBe("stale-profile")
+    policy = undefined
+    expect(yield* Effect.flip(call(profile.revision))).toBe("stale-profile")
+    expect(sent).toEqual([])
+    const cleared = yield* service.read()
+    if (!cleared) return yield* Effect.die("Missing revoked profile")
+    expect(cleared.autoWorkerModels).toBeUndefined()
+    expect(cleared.policyVersion).toBe("revoked")
+    policy = revoked
+    const manual = yield* service.save({
+      ...custom, assignmentMode: "manual", modelId: "worker", expectedRevision: cleared.revision,
+    })
+    expect((yield* call(manual.revision)).ok).toBe(true)
+    expect(sent).toEqual(["worker"])
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
 
 test("repeating setup tries the next batch without exceeding the per-attempt limit", async () => {
   const queried: string[] = []
@@ -821,4 +889,113 @@ test.each([
     expect(yield* Effect.flip(service.probe(saved.revision, "vendor/chat"))).toBe(row.error)
   }).pipe(Effect.provide(local.layer), Effect.runPromise)
   expect(requests).toBe(0)
+})
+
+test("loads a mixed catalog without losing valid IDs or trusting malformed entries", async () => {
+  const local = fixture(async () => Response.json({
+    data: [null, { id: 8 }, {}, { id: "fixture/one" }, { id: "not valid" }, { id: "fixture/two" }],
+  }))
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save(custom)
+    expect((yield* service.catalog(saved.revision)).models).toEqual([{ id: "fixture/one" }, { id: "fixture/two" }])
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("manual loopback remains usable without a catalog or credential and never inherits an external bearer", async () => {
+  const requests: string[] = []
+  const baseUrl = "http://127.0.0.1:1234/v1"
+  const id = "fixture/local"
+  const local = fixture(async (url, init) => {
+    requests.push(url)
+    expect(new Headers(init.headers).has("authorization")).toBe(false)
+    expect(init.redirect).toBe("error")
+    if (url.endsWith("/models")) return new Response(null, { status: 404 })
+    expect(JSON.parse(String(init.body)).model).toBe(id)
+    return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] })
+  })
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const remote = yield* service.save(custom)
+    const saved = yield* service.save({ ...custom, baseUrl, key: null, modelId: id, expectedRevision: remote.revision })
+    expect(saved.hasKey).toBe(false)
+    expect(yield* service.read()).toEqual(saved)
+    expect(yield* Effect.flip(service.catalog(saved.revision))).toBeDefined()
+    yield* service.probe(saved.revision, id)
+    const body = JSON.stringify({ model: id, messages: [{ role: "user", content: "hi" }] })
+    const response = yield* service.complete(saved.revision, id, body, new AbortController().signal)
+    expect(yield* Effect.promise(() => response.text())).toContain('"ok"')
+    expect(yield* Effect.flip(service.save({ ...custom, key: null, expectedRevision: saved.revision }))).toBe("key-required")
+    local.retarget(custom.baseUrl)
+    expect(yield* Effect.flip(service.probe(saved.revision, id))).toBe("storage-unavailable")
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+  expect(requests).toEqual([baseUrl + "/models", baseUrl + "/chat/completions", baseUrl + "/chat/completions"])
+})
+
+test("conflicting duplicate IDs remain available manually but cannot trigger a paid Auto probe", async () => {
+  const calls: string[] = []
+  const local = fixture(async (_url, init) => {
+    calls.push(init.method ?? "")
+    return Response.json({ data: [
+      { id: "fixture/disputed", top_provider: { capabilities: { tools: { status: "rejected" } } } },
+      { id: "fixture/disputed" },
+    ] })
+  })
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("calibration-no-match")
+    expect(calls).toEqual(["GET"])
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("Auto refuses public-only model changes before repair, reuse or calibration", async () => {
+  let calls = 0
+  const local = fixture(async () => {
+    calls++
+    return Response.json({ data: [{ id: "other" }] })
+  })
+  await Effect.gen(function* () {
+    const service = yield* DesktopProvider.Service
+    const saved = yield* service.save({ ...custom, assignmentMode: "automatic" })
+    local.replaceAssignments({ modelIds: ["approved"], autoModels: { high: "approved" }, policyVersion: "calibration:efforts-v2" })
+    const sealed = local.encrypted()
+    local.replacePublicAssignments("other")
+    expect(yield* Effect.flip(service.read())).toBe("invalid-input")
+    expect(yield* Effect.flip(service.configureAuto(saved.revision, true))).toBe("invalid-input")
+    expect(local.encrypted()).toEqual(sealed)
+    expect(calls).toBe(0)
+  }).pipe(Effect.provide(local.layer), Effect.runPromise)
+})
+
+test("sends a first Manual message to a local HTTP server without authentication or discovery", async () => {
+  const calls: { path: string; auth: boolean; body: string }[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      calls.push({
+        path: new URL(request.url).pathname,
+        auth: request.headers.has("authorization"),
+        body: await request.text(),
+      })
+      return Response.json({ choices: [{ message: { role: "assistant", content: "local answer" } }] })
+    },
+  })
+  try {
+    const model = "fixture/standalone"
+    const body = JSON.stringify({ model, messages: [{ role: "user", content: "hello" }] })
+    const local = fixture((url, init) => fetch(url, init))
+    await Effect.gen(function* () {
+      const service = yield* DesktopProvider.Service
+      const saved = yield* service.save({
+        ...custom, baseUrl: server.url.origin + "/v1", key: null, assignmentMode: "manual", modelId: model,
+      })
+      const response = yield* service.complete(saved.revision, model, body, AbortSignal.timeout(5_000))
+      expect(yield* Effect.promise(() => response.text())).toContain("local answer")
+    }).pipe(Effect.provide(local.layer), Effect.runPromise)
+    expect(calls).toEqual([{ path: "/v1/chat/completions", auth: false, body }])
+  } finally {
+    await server.stop(true)
+  }
 })

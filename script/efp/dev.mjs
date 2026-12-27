@@ -33,6 +33,17 @@ if (localBun) {
 }
 
 const envFile = resolve(workspace, ".local/provider.env")
+// The EFP wrapper owns this checkout. Respect explicit operator settings, including an intentionally empty path.
+if (process.argv[2] === "server" && workspace !== repo) {
+  const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
+  if ((env.EFP_WORKFLOW_REPO ?? local.EFP_WORKFLOW_REPO) === undefined) env.EFP_WORKFLOW_REPO = resolve(repo)
+  if (env.EFP_WORKFLOW_REPO === resolve(repo) &&
+      (env.EFP_WORKFLOW_TEST_COMMANDS_JSON ?? local.EFP_WORKFLOW_TEST_COMMANDS_JSON) === undefined) {
+    env.EFP_WORKFLOW_TEST_COMMANDS_JSON = JSON.stringify([{
+      label: "Syntax of staged JS, TS and JSON", command: process.execPath, args: [resolve(repo, "script/efp/verify-staged.mjs")],
+    }])
+  }
+}
 const args = process.argv.slice(3)
 const caller = process.env.INIT_CWD || process.cwd()
 const modes = {
@@ -47,6 +58,7 @@ const modes = {
     ...args,
   ],
   workflow: ["run", "--cwd", "packages/app", "dev:workflow", ...args],
+  "workflow-pr": ["--no-env-file", "--no-install", "packages/core/script/efp/workflow-pr.ts", ...args],
   "workflow-build": ["run", "--cwd", "packages/app", "build:workflow", ...args],
   test: [
     "--cwd",
@@ -65,6 +77,7 @@ const modes = {
     "./script/efp/workflow/provider-text.test.ts",
     "./script/efp/workflow/provider-flow.test.ts",
     "./script/efp/workflow/code-execution-flow.test.ts",
+    "./script/efp/workflow/code-verification-flow.test.ts",
     "./script/efp/workflow/code-workspace.test.ts",
     "./script/efp/workflow/provider-observation.test.ts",
     "./script/efp/workflow/routing-policy.test.ts",
@@ -78,6 +91,7 @@ const modes = {
     "../app/efp-workflow/ui/workflow-notices.test.ts",
     "../app/efp-workflow/ui/live-stages.test.ts",
     "../app/efp-workflow/model/mvp-roadmap.test.ts",
+    "../app/efp-workflow/model/code-execution-client.test.ts",
     ...args,
   ],
 }
@@ -198,6 +212,6 @@ else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
 else {
   const cmd = modes[mode]
-  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-demo, desktop-build, server, workflow, workflow-build or test")
+  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-demo, desktop-build, server, workflow, workflow-pr, workflow-build or test")
   process.exitCode = runBun(cmd)
 }

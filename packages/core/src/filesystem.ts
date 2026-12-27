@@ -6,9 +6,12 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Context, Effect, Layer, Option, PlatformError, Schema, Stream } from "effect"
 import { Environment } from "./environment/index.js"
 import { UnavailableError } from "./filesystem/error.js"
+import { UpdateRejected } from "./environment/local-update.js"
+import { FileMutation } from "./file-mutation.js"
 import { FileSystemSearch } from "./filesystem/search.js"
 import { Location } from "./location.js"
 import { AbsolutePath, PositiveInt, RelativePath } from "./schema.js"
+export { UpdateRejected }
 export { Entry, Match, Submatch } from "@opencode/schema/filesystem"
 export { UnavailableError } from "./filesystem/error.js"
 
@@ -97,12 +100,20 @@ export interface File {
 }
 
 export interface Interface {
+  /** Creates one empty entry in an existing local directory, without overwriting a name. */
+  readonly create: (
+    input: FileSystem.CreateInput & { readonly path: string },
+  ) => Effect.Effect<FileSystem.Create, UpdateRejected | UnavailableError>
   readonly read: (input: ReadInput) => Effect.Effect<File, NotFoundError | UnavailableError>
   /** Fails with `NotFoundError` when the path is missing or is not a directory. */
   readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | UnavailableError>
   readonly find: (input: FindInput) => Effect.Effect<Entry[], UnavailableError>
   /** Writes a file at an absolute path or one relative to the location; not confined to it. */
   readonly write: (input: WriteInput) => Effect.Effect<Write, UnavailableError>
+  /** Replaces an existing local text file only when the editor's byte digest is still current. */
+  readonly update: (
+    input: FileSystem.UpdateInput & { readonly path: string },
+  ) => Effect.Effect<FileSystem.Update, UpdateRejected | UnavailableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem") {}
@@ -142,6 +153,9 @@ const baseLayer = Layer.effect(
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
     const search = yield* FileSystemSearch.Service
+    const transactions = yield* FileMutation.TransactionLocks
+    const lock = (target: string) =>
+      transactions.withLock(FileMutation.transactionKey({ absolute: AbsolutePath.make(target), environment }))
     const envPath = environment.path
     // A location with no execution plane cannot serve files; every other environment reports real
     // I/O failures through Environment.Failed, which stays a defect instead of a retryable 503.
@@ -211,12 +225,29 @@ const baseLayer = Layer.effect(
           })
           .sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "directory" ? -1 : 1))
       }),
+      create: Effect.fn("FileSystem.create")(function* (input) {
+        if (unavailable || !environment.local || !environment.files.create)
+          return yield* new UnavailableError({ message: "Editor creation requires a local filesystem" })
+        const target = envPath.resolve(root, input.path)
+        if (input.path.includes("\0") || !FSUtil.contains(root, target, envPath))
+          return yield* new UpdateRejected({ message: "Invalid editor path" })
+        return yield* environment.files.create(location.directory, root, input).pipe(lock(target))
+      }),
+      update: Effect.fn("FileSystem.update")(function* (input) {
+        if (unavailable || !environment.local || !environment.files.update)
+          return yield* new UnavailableError({ message: "Editor updates require a local filesystem" })
+        const target = envPath.resolve(root, input.path)
+        if (input.path.includes("\0") || !FSUtil.contains(root, target, envPath))
+          return yield* new UpdateRejected({ message: "Invalid editor path" })
+        return yield* environment.files.update(location.directory, root, input).pipe(lock(target))
+      }),
       // Unlike read, write is not confined to the location so clients can stage files in the
       // environment's temp directory (e.g. /tmp) for tools to reference.
       write: Effect.fn("FileSystem.write")(function* (input) {
         if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
         const target = envPath.resolve(location.directory, input.path)
-        yield* environment.files.write(target, input.data).pipe(Effect.orDie)
+        const write = environment.files.write(target, input.data).pipe(Effect.orDie)
+        yield* environment.local ? lock(target)(Effect.uninterruptible(write)) : write
         return Write.make({ path: AbsolutePath.make(target) })
       }),
     })
@@ -226,5 +257,5 @@ const baseLayer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer: baseLayer,
-  deps: [Environment.node, FSUtil.node, Location.node, FileSystemSearch.node],
+  deps: [Environment.node, FSUtil.node, Location.node, FileSystemSearch.node, FileMutation.transactionLocksNode],
 })

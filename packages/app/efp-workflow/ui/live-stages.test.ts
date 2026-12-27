@@ -59,3 +59,13 @@ test("uses the last analyst event and gives pending clarification precedence", (
   expect(liveStageStates({ status: "awaiting-input" }, undefined, events).analysis).toBe("waiting")
   expect(Object.values(liveStageStates())).toEqual(Array(11).fill("pending"))
 })
+
+test("projects test evidence without marking integration or deployment successful", () => {
+  const run = { status: "accepted" } as const
+  const receipt = { status: "succeeded", changedPaths: ["theme.ts"], check: "passed", review: "accepted" } as const
+  for (const [status, expected] of [["running", "active"], ["passed", "passed"], ["failed", "failed"]] as const) {
+    expect(liveStageStates(run, { ...receipt, verification: { status, commands: [] } })).toMatchObject({
+      tests: expected, pr: "pending", release: "pending",
+    })
+  }
+})

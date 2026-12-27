@@ -22,6 +22,8 @@ export type Period = {
 }
 
 export type Deps = {
+  /** Does not suppress explicitly bound jobs. Defaults to normal parent notification. */
+  readonly childReports?: "parent" | "host"
   readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
@@ -139,7 +141,8 @@ export const make = (deps: Deps) => {
     const initial = yield* deps.store.get(sessionID)
     // An automation run's child or a Code Mode agent() child finishes quietly; only a follow-up the parent sent through a Job reports back.
     if (
-      (!initial?.parentID ||
+      (deps.childReports === "host" ||
+        !initial?.parentID ||
         Automation.isRunSession(sessionID) ||
         CodeModeAgents.sessionMarker(sessionID, initial.metadata) !== undefined) &&
       jobState.mode === "none"
