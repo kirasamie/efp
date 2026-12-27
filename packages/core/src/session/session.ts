@@ -21,6 +21,7 @@ import {
   PromptConflictError,
   ShellStartError,
 } from "./error.js"
+import { isEfpReviewRequest } from "./efp-review.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
@@ -207,6 +208,11 @@ export const make = Effect.fn("Session.make")(function* () {
                   (item.delivery === "queue" || !(yield* execution.isActive(sessionID))))
               const effort = ref && managed?.autoEffort(ref.id)
               const route = effort === undefined ? undefined : managed?.connection?.route(effort)
+              // Only explicit Desktop submissions select a task role, never injected prompts or delegated work.
+              const decision =
+                requested && route?.review && isEfpReviewRequest(input.text, input.metadata?.displayText)
+                  ? route.review
+                  : route?.decision
               const efpModelPin =
                 input.efpDelegation ??
                 (!startsTurn
@@ -214,9 +220,9 @@ export const make = Effect.fn("Session.make")(function* () {
                   : ref && managed
                     ? {
                         ref:
-                          route?.decision === undefined
+                          decision === undefined
                             ? ref
-                            : Model.Ref.make({ providerID: ref.providerID, id: Model.ID.make(route.decision) }),
+                            : Model.Ref.make({ providerID: ref.providerID, id: Model.ID.make(decision) }),
                         revision: managed.connection?.revision ?? null,
                         ...(effort === undefined ? {} : { autoEffort: effort }),
                         ...(route?.worker === undefined ? {} : { workerModelId: route.worker }),

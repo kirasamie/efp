@@ -6,6 +6,7 @@ import { app, safeStorage } from "electron"
 import { Effect, Layer, Redacted, Schema } from "effect"
 
 import { DesktopProvider, type ProviderRecord } from "./service"
+import { makePool, type RoutingStore } from "./pool"
 import { readDesktopAutoPolicy } from "./model-policy"
 import { readCatalogSnapshot, replaceCatalogSnapshot } from "./catalog-store"
 
@@ -14,8 +15,8 @@ const ProfileJson = Schema.fromJsonString(ProviderProfile)
 const decodeProfile = Schema.decodeUnknownSync(ProfileJson)
 
 /** Keeps SQLite open only for the synchronous statement that needs it. */
-function withDatabase<A>(use: (db: DatabaseSync) => A, readOnly = false) {
-  const file = path.join(app.getPath("userData"), "efp-provider.sqlite")
+function withDatabase<A>(slot: number, use: (db: DatabaseSync) => A, readOnly = false) {
+  const file = path.join(app.getPath("userData"), slot === 0 ? "efp-provider.sqlite" : `efp-provider-${slot + 1}.sqlite`)
   if (readOnly && !existsSync(file)) return null
   const db = new DatabaseSync(file, { readOnly })
   try {
@@ -26,10 +27,11 @@ function withDatabase<A>(use: (db: DatabaseSync) => A, readOnly = false) {
 }
 
 /** Loads public metadata and ciphertext from SQLite without opening the OS vault. */
-function read() {
+function read(slot: number) {
   return Effect.try({
     try: () =>
-      withDatabase((db): ProviderRecord | null => {
+      withDatabase(slot, (db): ProviderRecord | null => {
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'provider_profile' AND type = 'table'").get()) return null
         const row = db.prepare("SELECT profile, encrypted FROM provider_profile WHERE id = 1").get()
         if (!row) return null
         if (!(row.encrypted instanceof Uint8Array) || row.encrypted.byteLength === 0)
@@ -41,10 +43,10 @@ function read() {
 }
 
 /** Updates encrypted bytes and metadata atomically in one SQLite statement. */
-function write(record: ProviderRecord) {
+function write(slot: number, record: ProviderRecord) {
   return Effect.try({
     try: () => {
-      withDatabase((db) => {
+      withDatabase(slot, (db) => {
         db.exec(
           "CREATE TABLE IF NOT EXISTS provider_profile (id INTEGER PRIMARY KEY CHECK (id = 1), profile TEXT NOT NULL, encrypted BLOB NOT NULL)",
         )
@@ -57,19 +59,19 @@ function write(record: ProviderRecord) {
   })
 }
 
-/** Reads the singleton snapshot for the current profile, including pre-snapshot database versions. */
-const catalogStore: NonNullable<DesktopProvider.Dependencies["Service"]["catalogStore"]> = {
+/** Each connection keeps its own snapshot, sequence and retry history. */
+const catalogStore = (slot: number): NonNullable<DesktopProvider.Dependencies["Service"]["catalogStore"]> => ({
   read: (revision) => Effect.try({
-    try: () => withDatabase((db) => readCatalogSnapshot(db, revision), true),
+    try: () => withDatabase(slot, (db) => readCatalogSnapshot(db, revision), true),
     catch: (): ProviderFailure => "storage-unavailable",
   }),
   replace: (snapshot) => Effect.try({
     try: () => {
-      withDatabase((db) => replaceCatalogSnapshot(db, snapshot))
+      withDatabase(slot, (db) => replaceCatalogSnapshot(db, snapshot))
     },
     catch: (): ProviderFailure => "storage-unavailable",
   }),
-}
+})
 
 /** Requires a supported Windows vault; never substitutes plaintext storage. */
 async function requireVault() {
@@ -79,11 +81,10 @@ async function requireVault() {
 
 const policies = readDesktopAutoPolicy(process.env.EFP_DESKTOP_AUTO_POLICY)
 
-const dependencies = Layer.succeed(
-  DesktopProvider.Dependencies,
-  DesktopProvider.Dependencies.of({
-    read,
-    write,
+/** Reuse the original provider and credential verification boundary independently per slot. */
+const dependencies = (slot: number) => DesktopProvider.Dependencies.of({
+    read: () => read(slot),
+    write: record => write(slot, record),
     encrypt: (key) =>
       Effect.tryPromise({
         try: async () => {
@@ -104,9 +105,34 @@ const dependencies = Layer.succeed(
       }),
     fetch: (url, init) => fetch(url, init),
     autoPolicy: (baseUrl) => policies.get(baseUrl),
-    catalogStore,
-  }),
-)
+    catalogStore: catalogStore(slot),
+  })
+
+/** Route choices are sealed separately so a database edit cannot redirect a role. */
+function routingStore(vault: DesktopProvider.Dependencies["Service"]): RoutingStore {
+  return {
+    read: () => Effect.try({
+      try: () => withDatabase(0, db => {
+        if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'provider_routing' AND type = 'table'").get()) return null
+        const row = db.prepare("SELECT encrypted FROM provider_routing WHERE id = 1").get()
+        if (!(row?.encrypted instanceof Uint8Array)) throw new Error("Missing sealed routes")
+        return row.encrypted
+      }, true),
+      catch: (): ProviderFailure => "storage-unavailable",
+    }).pipe(Effect.flatMap(value => value ? vault.decrypt(value) : Effect.succeed(null))),
+    write: data => vault.encrypt(data).pipe(Effect.flatMap(encrypted => Effect.try({
+      try: () => withDatabase(0, db => {
+        db.exec("CREATE TABLE IF NOT EXISTS provider_routing (id INTEGER PRIMARY KEY CHECK(id=1), encrypted BLOB NOT NULL)")
+        db.prepare("INSERT INTO provider_routing VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET encrypted=excluded.encrypted").run(encrypted)
+      }),
+      catch: (): ProviderFailure => "storage-unavailable",
+    }))),
+  }
+}
 
 /** Provides live Windows vault storage and HTTPS requests to the Desktop RPC layer. */
-export const DesktopProviderLive = DesktopProvider.layer.pipe(Layer.provide(dependencies))
+export const DesktopProviderLive = Layer.effect(DesktopProvider.Service, Effect.gen(function* () {
+  const slots = yield* Effect.forEach([0, 1, 2, 3], slot =>
+    DesktopProvider.make.pipe(Effect.provideService(DesktopProvider.Dependencies, dependencies(slot))))
+  return yield* makePool(slots, routingStore(dependencies(0)))
+}))

@@ -3,6 +3,8 @@ import type {
   ProviderAutoConfiguration,
   ProviderCatalogResult,
   ProviderCatalogSnapshot,
+  ProviderDirectory,
+  ProviderRoutingSave,
   ProviderProfile,
   ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
@@ -46,6 +48,8 @@ type PlatformBase = {
   setVoiceCallActive?(active: boolean): Promise<void>
   /** Local AI API settings, available in the EFP desktop only. */
   efpProvider?: {
+    directory?(): Promise<ProviderDirectory>
+    saveRouting?(input: ProviderRoutingSave): Promise<ProviderDirectory>
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>

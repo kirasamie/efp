@@ -70,6 +70,7 @@ export const layer = Layer.effect(
           modelIds: profile.modelId === null ? modelIds.slice(1) : modelIds,
           autoModels: profile.autoModels,
           autoWorkerModels: profile.autoWorkerModels,
+          autoReviewModels: profile.autoReviewModels,
         }).pipe(
           Scope.provide(current),
           Effect.onExit((exit) => (Exit.isFailure(exit) ? closeLease : Effect.void)),

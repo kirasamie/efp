@@ -21,6 +21,7 @@ test("reads a fragmented Desktop capability and leaves the ownership pipe open",
   expect(result.revision).toBe(revision)
   expect(result.modelId).toBe(modelId)
   expect(result.autoWorkerModels).toBeUndefined()
+  expect(result.autoReviewModels).toBeUndefined()
   expect(Redacted.value(result.token)).toBe(token)
   expect(String(result.token)).not.toContain(token)
   expect(input.listenerCount("data")).toBe(0)
@@ -39,7 +40,7 @@ test.each([
   JSON.stringify({ url, token, revision, modelId: " " }) + "\n",
   JSON.stringify({ url, token, revision, modelId: "x".repeat(257) }) + "\n",
   frame + frame,
-  "X".repeat(12 * 1024 + 1),
+  "X".repeat(40 * 1024 + 1),
   JSON.stringify({ url, token, revision, modelId, autoModels: { standard: "unapproved" } }) + "\n",
   JSON.stringify({ url, token, revision, modelId: "efp-auto:standard" }) + "\n",
   JSON.stringify({ url, token, revision, modelId, autoModels: { turbo: modelId } }) + "\n",
@@ -60,13 +61,21 @@ test.each([
     autoModels: { standard: modelId },
     autoWorkerModels: { standard: "unapproved" },
   }) + "\n",
+  JSON.stringify({
+    url,
+    token,
+    revision,
+    modelId,
+    autoModels: { standard: modelId },
+    autoReviewModels: { standard: "unapproved" },
+  }) + "\n",
   JSON.stringify({ url, token, revision, modelId, modelIds: [modelId] }) + "\n",
   JSON.stringify({
     url,
     token,
     revision,
     modelId,
-    modelIds: Array.from({ length: 16 }, (_, index) => "vendor/" + index),
+    modelIds: Array.from({ length: 64 }, (_, index) => "vendor/" + index),
   }) + "\n",
   JSON.stringify({ url, token, revision, modelId, modelIds: ["vendor/a", "vendor/a"] }) + "\n",
 ])("rejects malformed, oversized or non-loopback bootstrap frames", async (message) => {
@@ -80,22 +89,33 @@ test.each([
   input.destroy()
 })
 
-test("admits a maximally escaped frame with up to 15 additional models", async () => {
+test("admits a maximally escaped frame with up to 63 additional models", async () => {
   const input = new PassThrough()
   const reading = Effect.runPromise(readEfpBrokerBootstrap(input))
-  const escaped = "\\".repeat(255)
-  const modelIds = Array.from({ length: 15 }, (_, index) => escaped + String.fromCharCode(65 + index))
-  const primary = escaped + "Z"
+  const escaped = "\\".repeat(254)
+  const modelIds = Array.from({ length: 63 }, (_, index) => escaped + String(index).padStart(2, "0"))
+  const primary = escaped + "ZZ"
   const autoModels = { low: modelIds[0], standard: primary, high: modelIds[14] }
   const autoWorkerModels = { low: modelIds[1], standard: modelIds[2], high: modelIds[3] }
+  const autoReviewModels = { low: modelIds[60], standard: modelIds[61], high: modelIds[62] }
   const payload =
-    JSON.stringify({ url, token, revision, modelId: primary, modelIds, autoModels, autoWorkerModels }) + "\n"
+    JSON.stringify({
+      url,
+      token,
+      revision,
+      modelId: primary,
+      modelIds,
+      autoModels,
+      autoWorkerModels,
+      autoReviewModels,
+    }) + "\n"
   input.write(payload)
   const result = await reading
   expect(result.modelId).toBe(primary)
   expect(result.modelIds).toEqual(modelIds)
   expect(result.autoModels).toEqual(autoModels)
   expect(result.autoWorkerModels).toEqual(autoWorkerModels)
+  expect(result.autoReviewModels).toEqual(autoReviewModels)
   input.destroy()
 })
 

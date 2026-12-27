@@ -16,6 +16,7 @@ type Bootstrap = {
   readonly modelIds?: ReadonlyArray<string>
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
+  readonly autoReviewModels?: EfpDesktopAutoModels
 }
 
 /** Sends only the native chat request to the authenticated broker, preserving cancellation and streaming. */
@@ -35,6 +36,7 @@ export function createEfpDesktopModel(
     modelIds: bootstrap.modelIds ?? [],
     autoModels: bootstrap.autoModels,
     autoWorkerModels: bootstrap.autoWorkerModels,
+    autoReviewModels: bootstrap.autoReviewModels,
     fetch: Object.assign(
       async (input: string | URL | Request, init?: RequestInit) => {
         const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)

@@ -1,5 +1,6 @@
 import type {
   ProviderAutoConfiguration, ProviderCatalogResult, ProviderCatalogSnapshot, ProviderProfile, ProviderSave,
+  ProviderDirectory, ProviderRoutingSave,
 } from "@opencode/schema/efp-desktop-provider"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@opencode/app/desktop-menu"
 import type { DesktopNativeBundle } from "@opencode/app/i18n/desktop-native"
@@ -20,6 +21,8 @@ import type {
 export type ElectronAPI = {
   /** Accesses the EFP provider profile through trusted Desktop IPC. */
   efpProvider: {
+    directory(): Promise<ProviderDirectory>
+    saveRouting(input: ProviderRoutingSave): Promise<ProviderDirectory>
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     activate(revision: string): Promise<void>

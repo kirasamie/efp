@@ -38,6 +38,8 @@ export const AppOptions = Schema.Struct({
       modelId: EfpDesktopModelId,
       modelIds: Schema.optional(EfpDesktopAdditionalModels),
       autoModels: Schema.optional(EfpDesktopAutoModels),
+      autoWorkerModels: Schema.optional(EfpDesktopAutoModels),
+      autoReviewModels: Schema.optional(EfpDesktopAutoModels),
       fetch: Schema.declare((input): input is typeof globalThis.fetch => typeof input === "function"),
     }),
   ),

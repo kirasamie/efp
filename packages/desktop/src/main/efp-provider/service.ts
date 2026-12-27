@@ -10,6 +10,8 @@ import {
   type ProviderCatalogResult,
   type ProviderCatalogSnapshot,
   type ProviderCatalogSnapshotData,
+  type ProviderDirectory,
+  type ProviderRoutingSave,
   type ProviderFailure,
   type ProviderModel,
   type ProviderProfile,
@@ -68,12 +70,18 @@ export class Dependencies extends Context.Service<
   }
 >()("EFP/DesktopProviderDependencies") {}
 
-/** Manages one provider profile and runs only explicitly requested network operations. */
+/** Runs approved operations for a standalone connection or the Desktop connection pool. */
 export class Service extends Context.Service<
   Service,
   {
-    /** Reads the saved profile without decrypting its key. */
-    readonly read: () => Effect.Effect<ProviderProfile | null, ProviderFailure>
+    /** Reads one profile or the runtime selection for the entire pool. */
+    readonly read: () => Effect.Effect<(ProviderProfile & { readonly autoReviewModels?: EfpDesktopAutoModels }) | null, ProviderFailure>
+    /** Lists editable public profiles separately from the active broker configuration. */
+    readonly directory?: () => Effect.Effect<ProviderDirectory, ProviderFailure>
+    /** Saves only approved routes against the expected aggregate revision. */
+    readonly saveRouting?: (input: ProviderRoutingSave) => Effect.Effect<ProviderDirectory, ProviderFailure>
+    /** Checks sealed provider metadata before it can affect a cross-connection assignment. */
+    readonly verify?: (revision: string) => Effect.Effect<void, ProviderFailure>
     /** Replaces a profile and checks that a retained key stays at its saved destination. */
     readonly save: (input: ProviderSave) => Effect.Effect<ProviderProfile, ProviderFailure>
     /** Loads selectable model IDs from the saved API. */
@@ -96,10 +104,8 @@ export class Service extends Context.Service<
   }
 >()("EFP/DesktopProvider") {}
 
-/** Composes persistence and bounded transport behind the Desktop provider contract. */
-export const layer = Layer.effect(
-  Service,
-  Effect.gen(function* () {
+/** Creates independent write locks and calibration state for one connection. */
+export const make = Effect.gen(function* () {
     const deps = yield* Dependencies
     const writes = yield* Semaphore.make(1)
     const catalogReads = yield* Semaphore.make(1)
@@ -405,6 +411,7 @@ export const layer = Layer.effect(
     })
 
     return Service.of({
+      verify: (revision) => configured(revision).pipe(Effect.flatMap(credential), Effect.asVoid),
       read: () => writes.withPermit(readProfile),
       save: (input) => writes.withPermit(save(input)),
       catalog: (revision) => catalogReads.withPermit(Effect.gen(function* () {
@@ -495,8 +502,10 @@ export const layer = Layer.effect(
         })
       }),
     })
-  }),
-)
+  })
+
+/** Provides one isolated connection to consumers without multi-provider settings. */
+export const layer = Layer.effect(Service, make)
 
 /** Allows API model identifiers without control characters or header-sensitive whitespace. */
 function validModelId(value: string) {

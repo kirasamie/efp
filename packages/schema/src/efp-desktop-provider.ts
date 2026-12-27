@@ -45,6 +45,33 @@ export const ProviderProfile = Schema.Struct({
 
 export type ProviderProfile = typeof ProviderProfile.Type
 
+/** Explicit cross-connection overrides. Empty fields inherit a provider's approved Auto choices. */
+export const ProviderRouting = Schema.Struct({
+  decision: EfpDesktopAutoModels,
+  worker: EfpDesktopAutoModels,
+  review: EfpDesktopAutoModels,
+})
+export type ProviderRouting = typeof ProviderRouting.Type
+
+/** Public references for the trusted settings form. Only the broker resolves the physical model and key. */
+export const ProviderDirectory = Schema.Struct({
+  profiles: Schema.Array(ProviderProfile).check(Schema.isMaxLength(4)),
+  models: Schema.Array(Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    modelId: Schema.String,
+    revision: Schema.String,
+  })).check(Schema.isMaxLength(64)),
+  routing: ProviderRouting,
+  defaults: ProviderRouting,
+  revision: Schema.String,
+})
+export type ProviderDirectory = typeof ProviderDirectory.Type
+
+/** Reject a routing edit from a window that no longer sees the current connections. */
+export const ProviderRoutingSave = Schema.Struct({ expectedRevision: Schema.String, routing: ProviderRouting })
+export type ProviderRoutingSave = typeof ProviderRoutingSave.Type
+
 /** Null keeps a same-endpoint key or opens a new keyless loopback connection. */
 export const ProviderSave = Schema.Struct({
   kind: ProviderKind,

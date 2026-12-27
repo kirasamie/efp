@@ -2,7 +2,9 @@ import {
   isLocalProviderUrl,
   ProviderFailure,
   type ProviderCatalogSnapshot,
+  type ProviderDirectory,
   type ProviderProfile,
+  type ProviderRouting,
 } from "@opencode/schema/efp-desktop-provider"
 import {
   EfpDesktopModelId,
@@ -14,7 +16,7 @@ import { Option, Schema } from "effect"
 import { Button } from "@opencode/ui/button"
 import { Loader } from "@opencode/ui/loader"
 import { TextField } from "@opencode/ui/text-field"
-import { createEffect, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
+import { batch, createEffect, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { Platform } from "@/runtime/platform/platform"
 import {
@@ -25,6 +27,8 @@ import {
 import { transitionProviderSettings, type ProviderSettingsState } from "./efp-provider-machine"
 import { acceptProviderCatalogSnapshot, selectProviderCatalogModels, type LiveProviderCatalog } from "./efp-catalog-view"
 import { initializeAutoSettings } from "./efp-auto-setup"
+import { venice } from "./efp-provider-presets"
+import { EfpProviderRouting } from "./efp-provider-routing"
 
 const errorKeys = {
   "invalid-input": "settings.efpProvider.error.invalid",
@@ -45,21 +49,12 @@ const isModelId = Schema.is(EfpDesktopModelId)
 const decodeFailure = Schema.decodeUnknownOption(ProviderFailure)
 const decodeFailureEnvelope = Schema.decodeUnknownOption(Schema.Struct({ code: ProviderFailure }))
 
-// Explicit opt-in assignments. Never make these candidates for calibration on other endpoints.
-const venice = {
-  endpoint: "https://api.venice.ai/api/v1",
-  name: "Venice · Uncensored",
-  low: "venice-uncensored-1-2",
-  standard: "glm-5-3-flash-uncensored",
-  high: "deepseek-v4-1-flash-1017-uncensored",
-} as const
-
 /** Reads the typed failure sent across provider IPC. */
 function providerFailure(error: unknown) {
   return Option.getOrUndefined(decodeFailure(error)) ?? Option.getOrUndefined(decodeFailureEnvelope(error))?.code
 }
 
-/** Saves the local API profile and calibrates Auto when the connection is first applied. */
+/** Edits one connection at a time while activating the combined runtime for chat. */
 export function EfpProviderSettings(props: {
   api: NonNullable<Platform["efpProvider"]>
   onConnectionChange?: (event: ProviderConnectionEvent) => void
@@ -68,6 +63,8 @@ export function EfpProviderSettings(props: {
   const language = useLanguage()
   const heading = createUniqueId()
   const catalogList = createUniqueId()
+  const [directory, setDirectory] = createSignal<ProviderDirectory>()
+  let runtime: ProviderProfile | null = null
   const [profile, setProfile] = createSignal<ProviderProfile | null>(null)
   const [name, setName] = createSignal("")
   const [baseUrl, setBaseUrl] = createSignal("")
@@ -214,13 +211,26 @@ export function EfpProviderSettings(props: {
     }
   }
 
+  /** Clear all connection-scoped inputs together before exposing a different profile. */
+  function selectProfile(value: ProviderProfile | null) {
+    batch(() => {
+      setKey("")
+      setLiveCatalog(undefined)
+      setSnapshot(undefined)
+      setSnapshotCheckedAt(0)
+      setInvalidRevision(undefined)
+      applyProfile(value)
+      dispatch({ type: "reset" })
+    })
+  }
+
   /** Updates only public profile fields in the settings UI. */
-  function applyProfile(value: ProviderProfile) {
+  function applyProfile(value: ProviderProfile | null) {
     setProfile(value)
-    setName(value.name)
-    setBaseUrl(value.baseUrl)
-    setAssignmentMode(value.assignmentMode ?? "manual")
-    const editable = value.assignmentMode === "automatic" ? value.manualDraft : value
+    setName(value?.name ?? "")
+    setBaseUrl(value?.baseUrl ?? "")
+    setAssignmentMode(value ? value.assignmentMode ?? "manual" : "automatic")
+    const editable = value?.assignmentMode === "automatic" ? value.manualDraft : value
     setModel(editable?.modelId ?? "")
     setApprovedModels((editable?.modelIds ?? []).join("\n"))
     setAutoModels(editable?.autoModels ?? {})
@@ -255,26 +265,47 @@ export function EfpProviderSettings(props: {
     return result.profile
   }
 
-  /** Refreshes the service snapshot after a saved route changed or was removed. */
-  async function activateConnection(before: ProviderProfile | null, after: ProviderProfile, retry: boolean) {
-    if (shouldActivateProviderConnection(before, after, retry)) {
-      props.onConnectionChange?.({ type: "activating" })
-      try {
-        await props.api.activate?.(after.revision)
-      } catch (error) {
-        props.onConnectionChange?.({ type: "failed" })
-        throw error
+  /** The edited connection revision is not the revision of the combined service snapshot. */
+  async function activateConnection(current: ProviderProfile | null, retry: boolean, updated?: ProviderDirectory) {
+    try {
+      const after = props.api.directory ? await props.api.read() : current
+      if (!after) throw { code: "not-configured" }
+      if (props.api.directory && !lifetime.signal.aborted) {
+        const fresh = updated ?? await props.api.directory()
+        if (!lifetime.signal.aborted) setDirectory(fresh)
       }
+      if (shouldActivateProviderConnection(runtime, after, retry)) {
+        props.onConnectionChange?.({ type: "activating" })
+        await props.api.activate?.(after.revision)
+      }
+      runtime = after
+      props.onConnectionChange?.({ type: "applied", profile: after })
+    } catch (error) {
+      props.onConnectionChange?.({ type: "failed" })
+      throw error
     }
-    props.onConnectionChange?.({ type: "applied", profile: after })
+  }
+
+  /** Only the explicit routing action persists overrides, independently of connection drafts. */
+  function applyRouting(expectedRevision: string, routing: ProviderRouting) {
+    void perform(async (attempt) => {
+      if (!props.api.saveRouting) return
+      const retry = props.connectionState?.() === "failed"
+      const updated = await props.api.saveRouting({ expectedRevision, routing })
+      props.onConnectionChange?.({ type: "activating" })
+      await activateConnection(null, retry, updated)
+      dispatch({ type: "report", attempt, status: "saved" })
+    })
   }
 
   onMount(
     () =>
       void perform(async () => {
-        const current = await props.api.read()
-
-        if (current && !lifetime.signal.aborted) applyProfile(current)
+        const [current, saved] = await Promise.all([props.api.read(), props.api.directory?.()])
+        if (lifetime.signal.aborted) return
+        runtime = current
+        setDirectory(saved)
+        selectProfile(saved ? saved.profiles[0] ?? null : current)
       }),
   )
   onCleanup(() => {
@@ -291,7 +322,7 @@ export function EfpProviderSettings(props: {
         aria-busy={busy()}
         onSubmit={(event) => {
           event.preventDefault()
-          if (busy() || invalidated()) return
+          if (busy() || invalidated() || (props.api.directory && !directory())) return
           const submittedKey = key().trim()
           setKey("")
           const mode = assignmentMode()
@@ -333,12 +364,48 @@ export function EfpProviderSettings(props: {
               } else if (mode === "automatic") current = await configureAutomatic(saved.revision, attempt)
               else if (discover && !saved.modelId) await loadCatalog(saved.revision, attempt)
             } finally {
-              await activateConnection(previous, current, retry)
+              await activateConnection(current, retry)
             }
           })
         }}
       >
-        <fieldset class="flex min-w-0 flex-col gap-3" disabled={busy()}>
+        <fieldset class="flex min-w-0 flex-col gap-3" disabled={busy() || (!!props.api.directory && !directory())}>
+          <Show when={directory()}>
+            {(saved) => (
+              <div class="flex flex-wrap items-end gap-2">
+                <label class="flex min-w-0 flex-1 flex-col gap-1 text-12-medium text-v2-text-text-base">
+                  {language.t("settings.efpProvider.connection")}
+                  <select
+                    class="min-h-8 truncate rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
+                    data-action="efp-provider-select"
+                    disabled={!saved().profiles.length}
+                    onChange={(event) => {
+                      const revision = event.currentTarget.value
+                      const selected = saved().profiles.find((item) => item.revision === revision)
+                      if (selected) selectProfile(selected)
+                    }}
+                  >
+                    <option value="" disabled selected={!profile()}>{language.t("settings.efpProvider.newConnection")}</option>
+                    <For each={saved().profiles}>
+                      {(item, index) => (
+                        <option value={item.revision} selected={profile()?.revision === item.revision}>
+                          {index() + 1} · {item.name} · {URL.parse(item.baseUrl)?.host}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </label>
+                <Button
+                  type="button"
+                  data-action="efp-provider-add"
+                  disabled={!profile() || saved().profiles.length >= 4}
+                  onClick={() => selectProfile(null)}
+                >
+                  {language.t("settings.efpProvider.addConnection")}
+                </Button>
+              </div>
+            )}
+          </Show>
           <Show when={!invalidated() && (!profile() || profile()?.baseUrl === venice.endpoint)}>
             <div class="flex flex-col items-start gap-1">
               <Button type="button" data-action="efp-provider-venice" onClick={fillVenice}>
@@ -516,11 +583,11 @@ export function EfpProviderSettings(props: {
 
                   if (manual()) {
                     await loadCatalog(previous.revision, attempt)
-                    if (retry) await activateConnection(previous, previous, true)
+                    if (retry) await activateConnection(previous, true)
                     return
                   }
                   const current = await configureAutomatic(previous.revision, attempt)
-                  if (previous.revision !== current.revision || retry) await activateConnection(previous, current, retry)
+                  if (previous.revision !== current.revision || retry) await activateConnection(current, retry)
                 })
               }
             >
@@ -536,7 +603,7 @@ export function EfpProviderSettings(props: {
                   if (!previous) return
                   const current = await configureAutomatic(previous.revision, attempt, true)
                   if (previous.revision !== current.revision || props.connectionState?.() === "failed")
-                    await activateConnection(previous, current, props.connectionState?.() === "failed")
+                    await activateConnection(current, props.connectionState?.() === "failed")
                 })}
               >
                 {language.t("settings.efpProvider.calibrate")}
@@ -564,6 +631,17 @@ export function EfpProviderSettings(props: {
             {language.t(manual() ? "settings.efpProvider.probeNotice" : "settings.efpProvider.calibrateNotice")}
           </p>
         </fieldset>
+        <Show when={props.api.saveRouting && directory()} keyed>
+          {(saved) => (
+            <EfpProviderRouting
+              directory={saved}
+              selected={savedEndpoint() && !invalidated() ? profile() : null}
+              disabled={busy() || invalidated()}
+              onEdit={() => dispatch({ type: "reset" })}
+              onApply={(routing) => applyRouting(saved.revision, routing)}
+            />
+          )}
+        </Show>
         <Show when={busy()}>
           <div class="mt-2 flex items-center gap-2 text-11-regular text-v2-text-text-muted" role="status">
             <Loader class="size-4 shrink-0" />

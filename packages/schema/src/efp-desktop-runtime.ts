@@ -3,8 +3,8 @@ import { Schema } from "effect"
 /** A bounded model identifier proposed by the approved Desktop profile. */
 export const EfpDesktopModelId = Schema.String.check(Schema.isPattern(/^[!-~]{1,256}$/))
 
-/** At most 15 additional model IDs may share one primary model’s connection. */
-export const EfpDesktopAdditionalModels = Schema.Array(EfpDesktopModelId).check(Schema.isMaxLength(15))
+/** Four Desktop connections allow at most 64 distinct physical model IDs including the primary. */
+export const EfpDesktopAdditionalModels = Schema.Array(EfpDesktopModelId).check(Schema.isMaxLength(63))
 
 /** One explicit text-chat assignment per effort. Missing levels are unavailable. */
 export const EfpDesktopAutoModels = Schema.Struct({
@@ -41,5 +41,6 @@ export interface EfpDesktopModel {
   readonly modelIds?: ReadonlyArray<string>
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
+  readonly autoReviewModels?: EfpDesktopAutoModels
   readonly fetch: typeof globalThis.fetch
 }

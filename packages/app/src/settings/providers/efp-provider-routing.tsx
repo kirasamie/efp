@@ -1,0 +1,158 @@
+import type { ProviderDirectory, ProviderProfile, ProviderRouting } from "@opencode/schema/efp-desktop-provider"
+import { efpDesktopEfforts, type EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
+import { Button } from "@opencode/ui/button"
+import { createMemo, createSignal, For, Show } from "solid-js"
+import { useLanguage } from "@/runtime/i18n/language"
+
+const roles = ["decision", "worker", "review"] as const
+type Role = (typeof roles)[number]
+
+/** Resolve only model IDs belonging to the exact saved profile, even when API catalogs overlap. */
+function assignments(directory: ProviderDirectory, profile: ProviderProfile | null) {
+  const models = directory.models.filter((model) => model.revision === profile?.revision)
+  const map = (field: "autoModels" | "autoWorkerModels") =>
+    Object.fromEntries(efpDesktopEfforts.flatMap((effort) => {
+      const match = models.find((model) => model.modelId === profile?.[field]?.[effort])
+      return match ? [[effort, match.id]] : []
+    }))
+  return { decision: map("autoModels"), worker: map("autoWorkerModels") }
+}
+
+/** Preview inherited roles without implicitly delegating to a different API after switching Decision. */
+function inherited(directory: ProviderDirectory, draft: ProviderRouting, role: Role, effort: EfpDesktopEffort) {
+  const original = directory.defaults.decision[effort]
+  if (role === "decision") return original
+  const decision = draft.decision[effort] ?? original
+  if (role === "review") return directory.defaults.review[effort] ?? decision
+  if (decision === original) return directory.defaults.worker[effort]
+  const model = directory.models.find((item) => item.id === decision)
+  const profile = directory.profiles.find((item) => item.revision === model?.revision)
+  if (!profile || profile.autoModels?.[effort] !== model?.modelId) return
+  return directory.models.find((item) =>
+    item.revision === profile.revision && item.modelId === profile.autoWorkerModels?.[effort]
+  )?.id
+}
+
+/** A directory revision owns a routing draft. Editing a connection never applies this draft. */
+export function EfpProviderRouting(props: {
+  directory: ProviderDirectory
+  selected: ProviderProfile | null
+  disabled: boolean
+  onEdit: () => void
+  onApply: (routing: ProviderRouting) => void
+}) {
+  const language = useLanguage()
+  const directory = props.directory
+  const [draft, setDraft] = createSignal(directory.routing)
+  const saved = createMemo(() => assignments(directory, props.selected))
+  const models = new Map(directory.models.map((item) => {
+    const index = directory.profiles.findIndex((profile) => profile.revision === item.revision)
+    return [item.id, `${index + 1} · ${item.name} · ${item.modelId}`] as const
+  }))
+  const configured = roles.some((role) => Object.keys(directory.routing[role]).length > 0)
+  const missing = (id?: string) => !!id && !models.has(id)
+  const stale = () => roles.some((role) => efpDesktopEfforts.some((effort) => missing(draft()[role][effort])))
+  const orphan = () => efpDesktopEfforts.some((effort) =>
+    !draft().decision[effort] && !directory.defaults.decision[effort] && (draft().worker[effort] || draft().review[effort])
+  )
+
+  function edit(value: ProviderRouting) {
+    props.onEdit()
+    setDraft(value)
+  }
+
+  function change(role: Role, effort: EfpDesktopEffort, id: string) {
+    const values = { ...draft()[role] }
+    if (id) values[effort] = id
+    else delete values[effort]
+    edit({ ...draft(), [role]: values })
+  }
+
+  function fallback(role: Role, effort: EfpDesktopEffort) {
+    const id = inherited(directory, draft(), role, effort)
+    const model = id && models.get(id)
+    if (model) return language.t("settings.efpProvider.routeDefault", { model })
+    return language.t(role === "worker" ? "settings.efpProvider.autoWorkerNone" : "settings.efpProvider.autoUnavailable")
+  }
+
+  return (
+    <Show when={directory.models.length || configured}>
+      <fieldset
+        class="mt-4 flex min-w-0 flex-col gap-3 border-t border-v2-border-border-base pt-4"
+        disabled={props.disabled}
+        data-component="efp-provider-routing"
+      >
+        <legend class="text-12-medium text-v2-text-text-base">{language.t("settings.efpProvider.routing")}</legend>
+        <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.routingHint")}</p>
+        <div class="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            data-action="efp-routing-from-connection"
+            disabled={!Object.keys(saved().decision).length}
+            onClick={() => edit({ ...saved(), review: {} })}
+          >
+            {language.t("settings.efpProvider.routeFromConnection")}
+          </Button>
+          <Button
+            type="button"
+            data-action="efp-routing-reset"
+            onClick={() => edit({ decision: {}, worker: {}, review: {} })}
+          >
+            {language.t("settings.efpProvider.routeReset")}
+          </Button>
+        </div>
+        <For each={efpDesktopEfforts}>
+          {(effort) => (
+            <div class="grid gap-2 sm:grid-cols-3">
+              <For each={roles}>
+                {(role) => {
+                  const value = () => draft()[role][effort]
+                  const caption = () => models.get(value() ?? inherited(directory, draft(), role, effort) ?? "")
+                  return (
+                    <label class="flex min-w-0 flex-col gap-1 text-12-medium text-v2-text-text-base">
+                      {language.t(`settings.efpProvider.autoEffort.${effort}`)} · {language.t(`settings.efpProvider.role.${role}`)}
+                      <select
+                        class="min-h-8 truncate rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
+                        data-action={`efp-routing-${role}-${effort}`}
+                        title={caption()}
+                        aria-invalid={missing(value())}
+                        onChange={(event) => change(role, effort, event.currentTarget.value)}
+                      >
+                        <option value="" selected={!value()}>{fallback(role, effort)}</option>
+                        <Show when={missing(value())}>
+                          <option disabled selected value={value()}>{language.t("settings.efpProvider.routeMissing")}</option>
+                        </Show>
+                        <For each={directory.models}>
+                          {(model) => <option value={model.id} selected={model.id === value()}>{models.get(model.id)}</option>}
+                        </For>
+                      </select>
+                      <Show when={caption()}>
+                        {(model) => <span class="break-all text-11-regular text-v2-text-text-weak">{model()}</span>}
+                      </Show>
+                    </label>
+                  )
+                }}
+              </For>
+            </div>
+          )}
+        </For>
+        <Show when={stale() || orphan()}>
+          <p role="alert" class="text-11-regular text-v2-state-fg-danger">
+            {language.t(stale() ? "settings.efpProvider.routeStale" : "settings.efpProvider.routeRequiresDecision")}
+          </p>
+        </Show>
+        <p class="text-11-regular text-v2-text-text-weak">{language.t("settings.efpProvider.routingNotice")}</p>
+        <div>
+          <Button
+            type="button"
+            data-action="efp-routing-apply"
+            disabled={stale() || orphan()}
+            onClick={() => props.onApply(draft())}
+          >
+            {language.t("settings.efpProvider.routeApply")}
+          </Button>
+        </div>
+      </fieldset>
+    </Show>
+  )
+}
