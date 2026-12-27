@@ -98,10 +98,16 @@ export function LivePipeline(props: { runId?: string }) {
   /** Prefers a recorded execution outcome over the run's intake status. */
   function summary() {
     const receipt = execution()
+
     if (receipt?.publication && receipt.humanReview?.decision === "accept") {
       const pr = "PR №" + receipt.publication.pullNumber
+
       if (states().pr === "passed") return pr + " · проверки пройдены"
-      if (states().pr === "failed") return pr + " · нужны исправления"
+
+      if (states().pr === "active") return pr + " · идут проверки"
+
+      if (states().pr === "failed") return pr + " · нужна проверка"
+
       return pr + " · нет подтверждения"
     }
     if (receipt?.humanReview?.decision === "accept") return "Правка принята вручную"
@@ -179,12 +185,14 @@ export function LivePipeline(props: { runId?: string }) {
   /** Re-reads the journal and token counts on receipt transitions without restarting execution. */
   function receive(next: CodeExecution) {
     const previous = execution()
+
     if (previous?.publication && (!next.publication || previous.publication.snapshot.checkedAt > next.publication.snapshot.checkedAt)) return
     if (previous?.humanReview && !next.humanReview) return
     if (previous?.verification && !next.verification) return
     if (previous?.audit && (!next.audit || (previous.audit.status !== "running" && next.audit.status === "running"))) return
     if ((previous?.verification?.status === "passed" || previous?.verification?.status === "failed") &&
       next.verification?.status === "running") return
+
     if (!previous && next.publication && selection() === "code") select("pr")
     setExecution(next)
     const failedStage = next.failure === "interrupted" ? undefined : executionFailureStage(previous, next)

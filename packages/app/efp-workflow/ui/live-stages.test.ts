@@ -82,12 +82,15 @@ test("confirms only a human-accepted PR with matching stored head and a direct G
   const headSha = "a".repeat(40)
   const snapshot = { pullUrl: "https://github.com/example/project/pull/42", headSha, checkedAt: 123, state: "passed", findings: [] } as const
   const publication = { pullNumber: 42, headSha, snapshot }
+
   const receipt = {
     status: "succeeded", changedPaths: ["src/view.ts"], humanReview: { decision: "accept", decidedAt: 12 }, publication,
   } as const
+
   expect(liveStageStates(run, receipt)).toMatchObject({ pr: "passed", deploy: "pending", regression: "pending", approval: "pending", release: "pending" })
   expect(liveStageStates(run, { ...receipt, humanReview: undefined }).pr).toBe("pending")
   expect(liveStageStates(run, { ...receipt, humanReview: { decision: "request-changes", decidedAt: 1 } }).pr).toBe("pending")
+
   for (const patch of [
     { headSha: "b".repeat(40) }, { headSha: null }, { pullUrl: null },
     { pullUrl: "https://github.com/example/project/pull/41" },
@@ -99,6 +102,7 @@ test("confirms only a human-accepted PR with matching stored head and a direct G
     expect(liveStageStates(run, { ...receipt, publication: { ...publication, snapshot: { ...snapshot, ...patch } } }).pr)
       .not.toBe("passed")
   }
+
   for (const [state, expected] of [["pending", "active"], ["blocked", "failed"], ["stale", "failed"], ["unavailable", "pending"]] as const) {
     expect(liveStageStates(run, { ...receipt, publication: { ...publication, snapshot: { ...snapshot, state } } }).pr).toBe(expected)
   }

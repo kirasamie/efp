@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { Option, Schema } from "effect"
+import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
 import { WorkflowRun } from "@opencode/schema/efp-workflow"
 import { CodeReceipt, completeCodeSessions, validCodeAssignments } from "./workflow/code-receipt"
 import { verifySavedCodeWorkspace } from "./workflow/code-workspace"
@@ -15,6 +16,7 @@ const reserved = /^feature\/workflow_[0-9a-f]{64}$/
 const strict = { onExcessProperty: "error" } as const
 const decodeRun = Schema.decodeUnknownOption(WorkflowRun, strict)
 const decodeReceipt = Schema.decodeUnknownOption(CodeReceipt, strict)
+const decodeSnapshot = Schema.decodeUnknownOption(WorkflowGithubPrSnapshot, strict)
 const decodePulls = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Struct({
   number: Schema.Int.check(Schema.isGreaterThan(0)),
   state: Schema.String,
@@ -148,6 +150,34 @@ async function inspect(root: string, runId: string, port: number, scratch: strin
 
 type Candidate = Awaited<ReturnType<typeof inspect>>
 
+/** Reconstruct the accepted head locally. The server verifies both refs and records the observation. */
+async function checkPull(candidate: Candidate, port: number, runId: string, pullNumber: number) {
+  const origin = process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176"
+  const headSha = reviewedCommit(candidate.base, candidate.tree, candidate.approved).head
+  const input = { pullNumber, headSha }
+  if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/.test(origin) ||
+      !Schema.is(WorkflowGithubPrRequest)(input)) throw new Blocked("Проверьте адрес Workflow и номер PR.")
+
+  const url = "http://127.0.0.1:" + port + "/api/efp/runs/" + runId
+  const response = await fetch(url + "/github-pr", {
+    method: "POST", headers: { "x-efp-client": "workflow", "content-type": "application/json", origin },
+    body: JSON.stringify(input), redirect: "error", signal: AbortSignal.timeout(40_000),
+  })
+  if (!response.ok) throw new Blocked("Workflow не смог проверить PR.")
+  const snapshot = Option.getOrUndefined(decodeSnapshot(await response.json()))
+  const link = "https://github.com/" + candidate.repo.toLowerCase() + "/pull/" + pullNumber
+  if (!snapshot || snapshot.pullUrl !== link || snapshot.headSha !== headSha)
+    throw new Blocked("Не подтверждены адрес PR и ожидаемый SHA. Проверьте отчёт запуска.")
+  if (snapshot.state !== "passed") throw new Blocked("Проверки PR ещё не подтверждены (" + snapshot.state + "). Сверьте результат в Workflow.")
+  const receipt = Option.getOrUndefined(decodeReceipt(await readWorkflow(url + "/code-execution")))
+  const saved = receipt?.publication
+  if (receipt?.attemptId !== runId || receipt.tree !== candidate.tree || saved?.pullNumber !== pullNumber ||
+      saved.headSha !== headSha || saved.snapshot.headSha !== headSha || saved.snapshot.pullUrl !== link ||
+      saved.snapshot.checkedAt !== snapshot.checkedAt || saved.snapshot.state !== "passed")
+    throw new Blocked("Нет совпадающей сохранённой проверки принятого дерева.")
+  console.log(link, headSha, snapshot.state)
+}
+
 /** Only a single matching, open, same-repository PR makes a retry idempotent. */
 async function existingPull(gh: (...args: string[]) => Promise<string>, candidate: Candidate, head: string) {
   const output = await gh("pr", "list", "--repo", candidate.repo, "--head", candidate.branch, "--state", "all",
@@ -238,10 +268,11 @@ async function publish(candidate: Candidate, recheck: () => Promise<void>) {
 /** Preview by default. Both the exact destination and tree must be explicitly supplied to publish. */
 async function main() {
   const args = Bun.argv.slice(2)
-  const [runId, action, repo, tree] = args
+  const [runId, action, target, tree] = args
   if (!runId || !/^[0-9a-z-]{1,80}$/i.test(runId) ||
-      !(args.length === 1 || (args.length === 4 && action === "--publish" && repo && repository.test(repo) && tree && objectId.test(tree)))) {
-    throw new Blocked("node script/efp/dev.mjs workflow-pr <runId> [--publish <owner/repo> <treeSHA>]")
+      !(args.length === 1 || (args.length === 3 && action === "--check" && target && /^[1-9]\d{0,9}$/.test(target)) ||
+        (args.length === 4 && action === "--publish" && target && repository.test(target) && tree && objectId.test(tree)))) {
+    throw new Blocked("node script/efp/dev.mjs workflow-pr <runId> [--publish <owner/repo> <treeSHA> | --check <number>]")
   }
   const port = Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Blocked("Недопустимый EFP_WORKFLOW_PORT.")
@@ -255,7 +286,8 @@ async function main() {
     console.log("Tree SHA", candidate.tree)
     console.log(candidate.branch + " → develop")
     if (!action) return
-    if (repo !== candidate.repo || tree !== candidate.tree) throw new Blocked("Подтверждённые репозиторий или дерево изменились.")
+    if (action === "--check") return await checkPull(candidate, port, runId, Number(target))
+    if (target !== candidate.repo || tree !== candidate.tree) throw new Blocked("Подтверждённые репозиторий или дерево изменились.")
     const link = await publish(candidate, async () => {
       const current = await inspect(root, runId, port, scratch)
       if (JSON.stringify(current) !== JSON.stringify(candidate)) throw new Blocked("Контекст запуска изменился.")

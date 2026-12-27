@@ -231,27 +231,34 @@ export function PublicationPanel(props: {
   /** Reuse the expected PR head, even when GitHub reported a different head on the last check. */
   async function refresh() {
     const current = publication()
+
     if (!current || view().pending || controller.signal.aborted) return
     const id = uuid()
     const runId = props.runId
     const input = { pullNumber: current.pullNumber, headSha: current.headSha }
     setState((prior) => transitionRoutingRequest(prior, { type: "start", id }))
+
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const snapshot = yield* inspectGithubPr(runId, input)
         const client = yield* CodeExecutionClient
         const receipt = yield* client.read(runId)
+
         return { receipt, snapshot }
       }).pipe(Effect.provide(githubPrHttpLayer), Effect.provide(codeExecutionHttpLayer), Effect.timeout("40 seconds")),
       { signal: controller.signal },
     ).catch(() => undefined)
+
     if (controller.signal.aborted || runId !== props.runId) return
     const saved = result?.receipt.publication
+
     if (!result || !saved || saved.headSha !== input.headSha || saved.pullNumber !== input.pullNumber ||
         saved.snapshot.checkedAt < result.snapshot.checkedAt) {
       setState((prior) => transitionRoutingRequest(prior, { type: "failure", id }))
+
       return
     }
+
     setState((prior) => transitionRoutingRequest(prior, { type: "success", id, value: saved.snapshot.checkedAt }))
     props.onReceipt(result.receipt)
   }

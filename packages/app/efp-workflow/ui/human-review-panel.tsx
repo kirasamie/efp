@@ -117,7 +117,11 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
       <Show when={props.receipt.profile === "opencode-v2" && props.receipt.humanReview?.decision === "accept"}>
         <p>Проверь дерево Git из корня репозитория. Команда покажет SHA и целевую ветку без отправки.</p>
         <pre class="workflow-review-diff" tabindex="0">node script/efp/dev.mjs workflow-pr {props.runId}</pre>
-        <p>Публикация в develop требует отдельного подтверждения в терминале. После отправки укажи номер PR и SHA коммита в панели GitHub.</p>
+        <p>Для отправки PR в develop подтверди публикацию в терминале. Проверить PR можно в отчёте по номеру и SHA коммита.</p>
+        <Show when={props.receipt.batch}>
+          <p>После перевода PR в режим ревью проверь его по номеру. Workflow вычислит ожидаемый коммит и сверит CI.</p>
+          <pre class="workflow-review-diff" tabindex="0">node script/efp/dev.mjs workflow-pr {props.runId} --check &lt;номер-PR&gt;</pre>
+        </Show>
       </Show>
       <Show when={props.receipt.diff && !props.receipt.humanReview}>
         <Show when={!view().tested}>
