@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite"
 import { BrowserWindow, dialog, nativeImage } from "electron"
 import { nativeT } from "../native/translations"
+import { getMainWindows } from "../windows"
 import type { MediaHost, MediaProposal } from "./media"
 import { veniceOrigin } from "./media-venice-policy"
 
@@ -12,7 +13,11 @@ const captions = {
 
 /** Show the exact outgoing description, charge estimate, model and optional local attachment before dispatch. */
 async function confirm({ input, usd, model, settings }: MediaProposal, signal: AbortSignal) {
-  const parent = BrowserWindow.getFocusedWindow()
+  // The provider lookup can finish while the user is in another app. Only an unambiguous,
+  // visible editor can host consent. Never use a popup or pick between background editors.
+  const windows = getMainWindows().filter((win) => win.isVisible() && !win.isMinimized())
+  const focused = BrowserWindow.getFocusedWindow()
+  const parent = focused ? windows.find((win) => win === focused) : windows.length === 1 ? windows[0] : undefined
 
   if (!parent || parent.isDestroyed() || !parent.isVisible() || signal.aborted) return false
   const source = input.image ? nativeImage.createFromBuffer(Buffer.from(input.image, "base64")) : undefined

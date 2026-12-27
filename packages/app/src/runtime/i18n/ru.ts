@@ -584,7 +584,7 @@ export const dict = {
   "settings.efpProvider.mediaConsent": "Перед отправкой в Venice вы подтверждаете описание, цену и исходный файл, если он нужен.",
   "settings.efpProvider.veniceOverride": "Заменить все назначения Auto на Venice",
   "settings.efpProvider.veniceOverrideHint": "Кнопка сразу заменит текущие назначения и черновик на всех уровнях. Decision и Worker возьмутся из сохранённого шаблона, ревью выполнит Decision. Ручной выбор кодера сохранится.",
-  "settings.efpProvider.veniceApplied": "В Auto для всех уровней сохранён шаблон Venice. Ручной выбор кодера имеет приоритет.",
+  "settings.efpProvider.veniceApplied": "Все уровни Auto настроены на Venice. Новый чат без собственного выбора начнёт с Auto · Standard. Ручной выбор кодера сохранится.",
   "settings.efpProvider.otherProviders": "Другие подключения OpenCode",
   "settings.efpProvider.otherHint": "Эти подключения доступны отдельно. Для отправки сообщений в EFP сначала настройте AI API выше.",
   "settings.efpProvider.saveAndTest": "Подключить и проверить модели",

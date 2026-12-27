@@ -1488,7 +1488,7 @@ export const dict = {
   "settings.efpProvider.mediaConsent": "Before sending to Venice, you confirm the description, price and source file if required.",
   "settings.efpProvider.veniceOverride": "Replace all Auto assignments with Venice",
   "settings.efpProvider.veniceOverrideHint": "This immediately replaces saved assignments and drafts at every effort. The saved preset supplies Decision and Worker, and Decision handles reviews. Your manual coding model stays selected.",
-  "settings.efpProvider.veniceApplied": "The Venice preset is saved for all Auto levels. A manually selected coding model still takes priority.",
+  "settings.efpProvider.veniceApplied": "All Auto levels use Venice. New chats default to Auto · Standard unless you or the project have selected a model.",
   "settings.efpProvider.otherProviders": "Other OpenCode connections",
   "settings.efpProvider.otherHint": "These connections are separate. To send messages in EFP, set up the AI API above first.",
   "settings.efpProvider.saveAndTest": "Connect and test models",

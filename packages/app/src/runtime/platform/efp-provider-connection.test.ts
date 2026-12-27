@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ProviderProfile } from "@opencode/schema/efp-desktop-provider"
-import { shouldActivateProviderConnection, transitionProviderConnection } from "./efp-provider-connection"
+import { desktopChatDefault, shouldActivateProviderConnection, transitionProviderConnection } from "./efp-provider-connection"
 
 const profile = {
   kind: "custom",
@@ -10,6 +10,17 @@ const profile = {
   hasKey: true,
   modelId: null,
 } satisfies ProviderProfile
+
+test("a fresh local chat picks the activated EFP profile before unrelated free models", () => {
+  const active = { ...profile, modelId: "manual", autoModels: { low: "l", standard: "s", high: "h" } }
+  const local = (modelID: string) => ({ providerID: "efp-desktop", modelID })
+  expect(desktopChatDefault(active)).toEqual(local("efp-auto:standard"))
+  expect(desktopChatDefault({ ...active, autoModels: { low: "l", high: "h" } })).toEqual(local("efp-auto:low"))
+  expect(desktopChatDefault({ ...active, autoModels: { high: "h" } })).toEqual(local("efp-auto:high"))
+  expect(desktopChatDefault({ ...active, autoModels: {} })).toEqual(local("manual"))
+  expect(desktopChatDefault({ ...active, hasKey: false })).toBeUndefined()
+  expect(desktopChatDefault(null)).toBeUndefined()
+})
 
 test("first launch waits for a key and a selectable model", () => {
   expect(transitionProviderConnection("checking", { type: "read", profile: null })).toBe("required")

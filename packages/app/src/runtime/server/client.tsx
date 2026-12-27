@@ -162,7 +162,10 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
           const http = ServerConnection.http(server)
 
           // A plugin server that stops being ready keeps its last endpoint until the plugin reports it ready again.
-          if (http) dispatchEndpoint({ type: "endpoint.reported", http })
+          if (http) {
+            if (ServerConnection.builtin(server)) platform.efpProviderConnection?.refresh()
+            dispatchEndpoint({ type: "endpoint.reported", http })
+          }
         },
         { defer: true },
       ),

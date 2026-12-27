@@ -182,6 +182,9 @@ export function createComposerModelSelection(input: {
   const key = () => {
     if (!configuredModel.ready()) return
 
+    const managed = configuredModel.desktop()
+    if (managed) return prompt.model.current() ?? input.agent()?.model ?? configuredModel() ?? managed
+
     return [prompt.model.current(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
       (item): item is ModelKey => !!item && valid(item),
     )
