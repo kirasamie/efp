@@ -2,7 +2,7 @@ import { spawn, execFileSync } from "node:child_process"
 import { createServer } from "node:http"
 import { createInterface } from "node:readline"
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
@@ -11,13 +11,16 @@ const bun = process.execPath
 const repo = fileURLToPath(new URL("../../", import.meta.url))
 const packaged = process.argv.includes("--packaged")
 const delegationOnly = process.argv.includes("--delegation-only")
-const cli = packaged ? join(repo, "dist", "desktop", "app", "resources", "opencode-cli.exe") : bun
+const bundle = process.argv.find((arg) => arg.startsWith("--package-dir="))
+const packagedDirectory = bundle ? resolve(bundle.slice("--package-dir=".length)) : join(repo, "dist", "desktop", "app")
+const cli = packaged ? join(packagedDirectory, "resources", "opencode-cli.exe") : bun
 if (packaged && !existsSync(cli)) throw Error("Build EFP Desktop before running the packaged sidecar smoke.")
 const upgradeArg = process.argv.find((arg) => arg.startsWith("--upgrade-from="))
 const previousCli = upgradeArg ? join(resolve(upgradeArg.slice("--upgrade-from=".length)), "resources", "opencode-cli.exe") : cli
 if (upgradeArg && (!packaged || !existsSync(previousCli)))
   throw Error("Pass --packaged and the previous unpacked Desktop release directory for an upgrade smoke.")
-const home = mkdtempSync(join(tmpdir(), "efp-desktop-edit-"))
+// Hosted Windows runners can provide an 8.3 TEMP alias. The editor accepts only canonical roots.
+const home = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "efp-desktop-edit-")))
 const project = join(home, "project")
 mkdirSync(project)
 const model = { id: "fixture/chat", providerID: "efp-desktop" }
@@ -389,16 +392,16 @@ async function run() {
       payload: { expectedSha256: createHash("sha256").update(expected).digest("hex"), content },
     })
     const saved = await update(original, edited)
-    assert.equal(saved.status, 200)
+    assert.equal(saved.status, 200, "Workspace update returned HTTP " + saved.status)
     assert.equal(JSON.parse(saved.result).data.status, "saved")
     assert.equal(readFileSync(file, "utf8"), edited)
     const conflict = await update(original, original)
-    assert.equal(conflict.status, 200)
+    assert.equal(conflict.status, 200, "Workspace conflict returned HTTP " + conflict.status)
     assert.deepEqual(JSON.parse(conflict.result).data, { status: "conflict", content: edited })
     const create = async (path, kind) => {
       const query = new URLSearchParams({ "location[directory]": project, path })
       const response = await request("/api/experimental/fs/create?" + query, { payload: { kind } })
-      assert.equal(response.status, 200)
+      assert.equal(response.status, 200, "Workspace create " + kind + " returned HTTP " + response.status)
       return JSON.parse(response.result).data.status
     }
     assert.equal(await create("examples", "directory"), "created")
