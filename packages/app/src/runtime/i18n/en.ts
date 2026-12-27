@@ -1456,6 +1456,8 @@ export const dict = {
   "settings.efpProvider.address": "API base URL",
   "settings.efpProvider.addressHint": "Use HTTPS for servers. On this device you can use http://127.0.0.1:1234/v1 without a key. EFP adds /chat/completions automatically.",
   "settings.efpProvider.advanced": "Additional models and Auto assignments",
+  "settings.efpProvider.venicePreset": "Fill in Venice · Uncensored",
+  "settings.efpProvider.veniceHint": "Preselects three chat models and two Auto workers. First time here? Enter your Venice key after choosing the preset. Apply saves without paid probes. Delegated calls are billed separately.",
   "settings.efpProvider.otherProviders": "Other OpenCode connections",
   "settings.efpProvider.otherHint": "These connections are separate. To send messages in EFP, set up the AI API above first.",
   "settings.efpProvider.saveAndTest": "Connect and test models",

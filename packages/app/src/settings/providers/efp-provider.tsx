@@ -45,6 +45,15 @@ const isModelId = Schema.is(EfpDesktopModelId)
 const decodeFailure = Schema.decodeUnknownOption(ProviderFailure)
 const decodeFailureEnvelope = Schema.decodeUnknownOption(Schema.Struct({ code: ProviderFailure }))
 
+// Explicit opt-in assignments. Never make these candidates for calibration on other endpoints.
+const venice = {
+  endpoint: "https://api.venice.ai/api/v1",
+  name: "Venice · Uncensored",
+  low: "venice-uncensored-1-2",
+  standard: "glm-5-3-flash-uncensored",
+  high: "deepseek-v4-1-flash-1017-uncensored",
+} as const
+
 /** Reads the typed failure sent across provider IPC. */
 function providerFailure(error: unknown) {
   return Option.getOrUndefined(decodeFailure(error)) ?? Option.getOrUndefined(decodeFailureEnvelope(error))?.code
@@ -144,6 +153,21 @@ export function EfpProviderSettings(props: {
   const manual = () => assignmentMode() === "manual"
   const savedAutomatic = () => savedEndpoint() && profile()?.assignmentMode === "automatic" ? profile() : undefined
   const startsAutoSetup = () => !manual() && (!savedAutomatic() || Boolean(key().trim()))
+
+  /** Fill only an unsaved draft, without reusing a credential typed for another API. */
+  function fillVenice() {
+    if (busy() || invalidated() || (profile() && profile()?.baseUrl !== venice.endpoint)) return
+    setKey("")
+    setName(venice.name)
+    setBaseUrl(venice.endpoint)
+    setAssignmentMode("manual")
+    setModel(venice.high)
+    setApprovedModels([venice.low, venice.standard].join("\n"))
+    setAutoModels({ low: venice.low, standard: venice.standard, high: venice.high })
+    setAutoWorkerModels({ standard: venice.low, high: venice.standard })
+    setLiveCatalog(undefined)
+    dispatch({ type: "reset" })
+  }
 
   // Reads only local cache data. Changing connections cancels the previous revision's reads.
   createEffect(() => {
@@ -315,6 +339,16 @@ export function EfpProviderSettings(props: {
         }}
       >
         <fieldset class="flex min-w-0 flex-col gap-3" disabled={busy()}>
+          <Show when={!invalidated() && (!profile() || profile()?.baseUrl === venice.endpoint)}>
+            <div class="flex flex-col items-start gap-1">
+              <Button type="button" data-action="efp-provider-venice" onClick={fillVenice}>
+                {language.t("settings.efpProvider.venicePreset")}
+              </Button>
+              <p class="text-11-regular text-v2-text-text-weak">
+                {language.t("settings.efpProvider.veniceHint")}
+              </p>
+            </div>
+          </Show>
           <TextField
             data-action="efp-provider-address"
             label={language.t("settings.efpProvider.address")}

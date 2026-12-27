@@ -541,6 +541,8 @@ export const dict = {
   "settings.efpProvider.address": "Базовый адрес API",
   "settings.efpProvider.addressHint": "Для сервера укажите HTTPS. На этом устройстве можно использовать http://127.0.0.1:1234/v1 без ключа. Путь /chat/completions добавится автоматически.",
   "settings.efpProvider.advanced": "Дополнительные модели и назначения Auto",
+  "settings.efpProvider.venicePreset": "Заполнить из шаблона Venice · Uncensored",
+  "settings.efpProvider.veniceHint": "Шаблон назначает три модели чата и двух помощников Auto. При первом подключении введите ключ Venice после выбора шаблона. «Применить» сохранит настройки без платных проб. Вызовы помощников оплачиваются отдельно.",
   "settings.efpProvider.otherProviders": "Другие подключения OpenCode",
   "settings.efpProvider.otherHint": "Эти подключения доступны отдельно. Для отправки сообщений в EFP сначала настройте AI API выше.",
   "settings.efpProvider.saveAndTest": "Подключить и проверить модели",
