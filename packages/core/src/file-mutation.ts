@@ -110,10 +110,14 @@ export const readText = Effect.fn("FileMutation.readText")(function* (files: Fil
   return Bom.decodeBytes((yield* files.read(target)).bytes)
 })
 
+/** Derive both the preview and its revision from the same raw bytes. */
+function reviewedText(bytes: Uint8Array) {
+  return { ...Bom.decodeBytes(bytes), revision: digest(bytes) }
+}
+
 /** Capture a digest from the very read that supplies the approval preview. */
 export const readReviewedText = Effect.fn("FileMutation.readReviewedText")(function* (files: Files, target: string) {
-  const { bytes } = yield* files.read(target)
-  return { ...Bom.decodeBytes(bytes), revision: digest(bytes) }
+  return reviewedText((yield* files.read(target)).bytes)
 })
 
 /** Decoding invalid bytes would substitute U+FFFD for content about to be overwritten. */
@@ -124,13 +128,13 @@ const readEditableBytes = Effect.fnUntraced(function* (files: Files, target: str
 })
 
 export const readEditableText = Effect.fn("FileMutation.readEditableText")(function* (files: Files, target: string) {
-  const bytes = yield* readEditableBytes(files, target)
-  return { ...Bom.decodeBytes(bytes), revision: digest(bytes) }
+  return reviewedText(yield* readEditableBytes(files, target))
 })
 
-/** A missing file has no pre-existing text or digest. */
+/** A missing file is a normal creation preview. Handle it inside the optional read span. */
 export const readOptionalText = Effect.fn("FileMutation.readOptionalText")(function* (files: Files, target: string) {
-  return yield* readEditableText(files, target).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+  const bytes = yield* readEditableBytes(files, target).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+  return bytes === undefined ? undefined : reviewedText(bytes)
 })
 
 export const syncTextBom = Effect.fn("FileMutation.syncTextBom")(function* (
