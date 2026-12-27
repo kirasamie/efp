@@ -3,6 +3,7 @@ import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, wri
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { clearWorkflowEnvironment } from "../../packages/desktop/script/efp-environment.mjs"
 import { demoInstallMarker, inspectDemoRelease, isDemoVersion, newestFirst, selectDemoRelease } from "../../packages/desktop/script/efp-demo-release.mjs"
 export { demoManifest, isDemoVersion } from "../../packages/desktop/script/efp-demo-release.mjs"
 
@@ -130,10 +131,9 @@ async function run(command, input) {
   const release = await selectDemoRelease(root, input)
   console.log(`EFP Desktop ${release.version}`)
   if (command === "check") return
-  const child = spawn(release.executable, [], { stdio: "inherit", windowsHide: true, env: {
-    ...process.env,
-    EFP_DESKTOP_DEMO_RELEASES: input === undefined ? root : "",
-  } })
+  const env = { ...process.env, EFP_DESKTOP_DEMO_RELEASES: input === undefined ? root : "" }
+  clearWorkflowEnvironment(env)
+  const child = spawn(release.executable, [], { stdio: "inherit", windowsHide: true, env })
   await new Promise((done, reject) => {
     child.once("spawn", () => {
       void rememberLaunch(root, release.version).catch(() => console.warn("Could not save Desktop launch history."))

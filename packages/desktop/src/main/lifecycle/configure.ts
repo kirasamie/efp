@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { app } from "electron"
 import { debugBuild, memoryLogInterval } from "@opencode/gui-plugins/debug/options"
+import { clearWorkflowEnvironment } from "../../../script/efp-environment.mjs"
 import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL, IS_EFP_DESKTOP } from "../constants"
 import { debuggingSwitches } from "../diagnostics/options"
 import { applySmoothScrolling } from "../native/smooth-scrolling"
@@ -17,6 +18,8 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 // take effect before ready, the single-instance lock is scoped to userData, and the early window
 // needs userData to find the persisted window list and state.
 export function configureApplication() {
+  // Direct launches from a terminal also need isolation before the first window or sidecar starts.
+  if (IS_EFP_DESKTOP) clearWorkflowEnvironment(process.env)
   try {
     process.chdir(homedir())
   } catch {}

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { delimiter, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseEnv } from "node:util"
+import { clearWorkflowEnvironment } from "../../packages/desktop/script/efp-environment.mjs"
 import { demoManifest, isDemoVersion } from "./desktop-demo.mjs"
 
 const repo = fileURLToPath(new URL("../../", import.meta.url))
@@ -141,7 +142,7 @@ function runDesktop() {
 /** Launches or checks the newest Desktop build using the saved Workflow release path. */
 function runDesktopDemo() {
   const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
-  const releasePath = (env.EFP_DESKTOP_DEMO_RELEASES ?? env.EFP_WORKFLOW_DESKTOP_RELEASES ?? local.EFP_WORKFLOW_DESKTOP_RELEASES)?.trim()
+  const releasePath = (env.EFP_DESKTOP_DEMO_RELEASES ?? process.env.EFP_WORKFLOW_DESKTOP_RELEASES ?? local.EFP_WORKFLOW_DESKTOP_RELEASES)?.trim()
   if (!releasePath) {
     console.error("Set EFP_WORKFLOW_DESKTOP_RELEASES in .local/provider.env to the local Desktop release directory.")
     return 1
@@ -176,7 +177,7 @@ function buildDesktop() {
   const desktopTarget = `windows-${process.arch}`
   const cliTarget = process.arch === "x64" ? "windows-x64-baseline" : desktopTarget
   const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
-  const releasePath = (env.EFP_WORKFLOW_DESKTOP_RELEASES ?? local.EFP_WORKFLOW_DESKTOP_RELEASES)?.trim()
+  const releasePath = (process.env.EFP_WORKFLOW_DESKTOP_RELEASES ?? local.EFP_WORKFLOW_DESKTOP_RELEASES)?.trim()
   const demo = (env.EFP_DESKTOP_DEMO_VERSION ?? local.EFP_DESKTOP_DEMO_VERSION)?.trim() || undefined
   if (releasePath && !demo) {
     console.error("Set EFP_DESKTOP_DEMO_VERSION to a new X.Y.Z before installing a local Workflow build.")
@@ -229,6 +230,7 @@ function buildDesktop() {
 }
 
 const mode = process.argv[2]
+if (mode === "desktop" || mode === "desktop-demo" || mode === "desktop-build") clearWorkflowEnvironment(env)
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
