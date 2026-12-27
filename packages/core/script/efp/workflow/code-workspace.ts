@@ -60,10 +60,14 @@ const runGit = async (directory: string, args: readonly string[], signal: AbortS
   (await exec("git", [
     "--no-pager", "--no-replace-objects", "--no-optional-locks", "-C", directory,
     "-c", "safe.directory=" + directory.replaceAll("\\", "/"),
+    "-c", "core.longpaths=true",
     "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
     "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
     ...args,
-  ], { env: gitEnvironment(), signal, timeout: 10_000, maxBuffer, windowsHide: true })).stdout
+  ], {
+    env: gitEnvironment(), signal, maxBuffer, windowsHide: true,
+    timeout: args[0] === "restore" || (args[0] === "worktree" && args[1] === "remove") ? 60_000 : 10_000,
+  })).stdout
 
 /** Checks a real run-owned temporary worktree against the retained patch before and after tests. */
 export async function verifySavedCodeWorkspace(
@@ -138,7 +142,7 @@ export async function withCodeWorkspace<A>(
   }
   const directory = await realpath(await mkdtemp(join(temporary, worktreePrefix(runId))))
   let created = false
-  let attached = false
+  let registering = false
   let retained = false
   try {
     if (reservedBranch === undefined) {
@@ -147,10 +151,15 @@ export async function withCodeWorkspace<A>(
     } else if ((await git(root, ["rev-parse", "--verify", branchRef])).trim() !== baseRevision) {
       throw new Error("Reserved branch has moved")
     }
-    await git(root, ["worktree", "add", directory, branch])
-    attached = true
+    // Let Git finish the short registration even if cancellation arrives. Populating
+    // a large tree can then be interrupted without leaving Git's initialization lock.
+    signal.throwIfAborted()
+    registering = true
+    await git(root, ["worktree", "add", "--no-checkout", directory, branch], AbortSignal.timeout(10_000))
+    registering = false
     if ((await git(directory, ["rev-parse", "--verify", "HEAD"])).trim() !== baseRevision)
       throw new Error("Worktree checkout does not match the admitted revision")
+    await git(directory, ["restore", "--source=" + baseRevision, "--staged", "--worktree", "--", "."])
     const tree = (await git(directory, ["ls-files", "-z"])).split("\0").filter(sourcePath)
     const tracked = new Set(tree)
     const staged = new Set<string>()
@@ -234,13 +243,29 @@ export async function withCodeWorkspace<A>(
     return value
   } finally {
     if (!retained) {
-      if (attached) {
-        await git(root, ["worktree", "remove", "--force", directory], AbortSignal.timeout(10_000)).catch(() => undefined)
+      // The execution deadline is 100s and recovery starts at 150s. Bound the entire
+      // cleanup and preserve the branch if removal or ownership is uncertain.
+      const cleanup = AbortSignal.timeout(30_000)
+      const registrations = async () => {
+        const output = await git(root, ["worktree", "list", "--porcelain", "-z"], cleanup)
+        return output.split("\0\0").filter(Boolean).map((record) => record.split("\0"))
       }
-      if (created) {
-        await git(root, ["update-ref", "-d", branchRef, baseRevision], AbortSignal.timeout(10_000)).catch(() => undefined)
+      const release = async () => {
+        const atPath = (row: string[]) => row[0]?.startsWith("worktree ") && resolve(row[0].slice(9)) === directory
+        const ownedBranch = (row: string[]) => row.includes("branch " + branchRef)
+        const rows = await registrations()
+        const entry = rows.find(atPath)
+        // A timed-out add can still complete on Windows after the client exits.
+        if (registering && !entry) return
+        if (entry) {
+          if (!ownedBranch(entry) || !entry.includes("HEAD " + baseRevision) || await realpath(directory) !== directory) return
+          await git(root, ["worktree", "remove", "--force", directory], cleanup)
+        }
+        if (created && !(entry ? await registrations() : rows).some(ownedBranch))
+          await git(root, ["update-ref", "-d", branchRef, baseRevision], cleanup)
       }
-      await rmdir(directory).catch(() => undefined)
+      await release().catch(() => undefined)
+      if (!registering) await rmdir(directory).catch(() => undefined)
     }
   }
 }
