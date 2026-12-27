@@ -8,6 +8,15 @@
   border: 1px solid var(--line);
   border-radius: 6px;
 }
+.code-models > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.code-models .button {
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+}
 .code-models select {
   min-width: 0;
   width: 100%;

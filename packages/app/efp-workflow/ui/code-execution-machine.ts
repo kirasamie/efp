@@ -1,7 +1,7 @@
 import type { CodeExecution } from "../model/code-execution-client"
 import type { GitStartError } from "../model/git-start-client"
 
-export type CodeOperation = "read" | "start" | "stop" | "pause" | "resume"
+export type CodeOperation = "read" | "start" | "stop" | "pause" | "resume" | "suggest"
 type Request = { readonly method: CodeOperation }
 
 /** Keeps one request in flight for the keyed run panel and coalesces external refreshes. */
@@ -47,6 +47,7 @@ export function transitionCode(state: CodeState, event: Event): CodeState {
     }
     const view = codeView(state)
     if (event.method === "start" && !view.showStart) return state
+    if (event.method === "suggest" && (!view.showStart || !view.receipt?.recovery)) return state
     if (event.method === "stop" && !view.showStop) return state
     if (event.method === "pause" && !view.showPause) return state
     if (event.method === "resume" && !view.showResume) return state

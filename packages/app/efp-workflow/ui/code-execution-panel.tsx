@@ -87,7 +87,7 @@ export function CodeExecutionPanel(props: {
 
   /** Serializes control commands and polling, reconciling queued refreshes only with reads. */
   async function load(method: CodeOperation, models?: CodeSelection) {
-    if ((method === "start" || method === "resume") && !props.canStart) return
+    if ((method === "start" || method === "resume" || method === "suggest") && !props.canStart) return
     const before = state()
     const next = transitionCode(before, { type: "request", method })
     if (next === before || next.type !== "loading") return
@@ -134,6 +134,7 @@ export function CodeExecutionPanel(props: {
         <Show when={props.canStart && view().showStart}>
           <p>Workflow передаст задание и подобранные файлы в настроенный AI API. Запрос может расходовать квоту API. Правка сохранится в отдельном рабочем дереве Git.</p>
           <CodeStart disabled={view().pending} models={receipt()?.manualModels} effortAvailable={receipt()?.effortAvailable}
+            recovery={receipt()?.recovery} suggest={() => void load("suggest")}
             start={(models) => void load("start", models)} />
         </Show>
         <Show when={view().showStop}>

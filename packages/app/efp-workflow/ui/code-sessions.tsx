@@ -14,6 +14,8 @@ const roleIds = ["decision", "developer", "reviewer"] as const
 /** Allows only explicit selections from the current server list, never a free-form endpoint. */
 export function CodeStart(props: {
   models: CodeExecution["manualModels"]
+  recovery?: CodeExecution["recovery"]
+  suggest?: () => void
   effortAvailable?: boolean
   disabled: boolean
   start: (models: CodeSelection) => void
@@ -22,6 +24,7 @@ export function CodeStart(props: {
   const [effort, setEffort] = createSignal<CodeSelection["effort"]>("standard")
   const missing = (role: CodeSession["role"]) => !!choices[role] && !props.models?.some(({ id }) => id === choices[role])
   const stale = () => roleIds.some(missing)
+  const automatic = () => effort() === "standard" && roleIds.every((role) => !choices[role])
   function submit() {
     if (props.disabled || stale()) return
     const models: CodeSelection = {}
@@ -33,6 +36,18 @@ export function CodeStart(props: {
     <>
       <fieldset class="code-models" disabled={props.disabled}>
         <legend>Модели по ролям</legend>
+        <Show when={automatic() && props.recovery}>{(hint) => (
+          <div aria-live="polite">
+            <p>В прошлой попытке роль «{roles[hint().role].title}» не справилась с задачей на <code>{hint().previous}</code>. Auto может выбрать её снова.</p>
+            <Show when={hint().unavailable}><p>Не удалось подобрать совместимую замену. Проверь каталог или выбери модель вручную.</p></Show>
+            <Show when={hint().model} fallback={
+              <button type="button" class="button" onClick={() => props.suggest?.()}>Подобрать другую модель без генерации</button>
+            }>{(model) => <>
+              <p>Для этой роли доступна <code>{model()}</code>. Остальные роли сохранят прежнюю модель. Весь запуск пройдёт заново и может стоить дороже.</p>
+              <button type="button" class="button" onClick={() => props.start({ replacement: model() })}>Запустить с заменой одной модели</button>
+            </>}</Show>
+          </div>
+        )}</Show>
         <Show when={props.effortAvailable}>
           <label>
             Уровень Auto

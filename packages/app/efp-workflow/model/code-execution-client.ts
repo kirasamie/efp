@@ -43,7 +43,15 @@ export type CodeSession = typeof CodeSession.Type
 const ModelId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:/@+\-]{0,255}$/))
 const RoleModels = Schema.Struct({ decision: ModelId, developer: ModelId, reviewer: ModelId })
 const Effort = Schema.Literals(["low", "standard", "high"])
-export type CodeSelection = Partial<Record<CodeSession["role"], string>> & { effort?: typeof Effort.Type }
+export type CodeSelection = Partial<Record<CodeSession["role"], string>> & { effort?: typeof Effort.Type; replacement?: string }
+
+/** A server-derived alternative for one failed role in a separately admitted retry. */
+const Recovery = Schema.Struct({
+  role: Schema.Literals(["decision", "developer", "reviewer"]),
+  previous: ModelId,
+  model: Schema.optionalKey(ModelId),
+  unavailable: Schema.optionalKey(Schema.Boolean),
+})
 
 /** Limits the picker to the bounded list from the workflow server. */
 const ManualModels = Schema.Array(Schema.Struct({
@@ -70,6 +78,7 @@ const CodeExecution = Schema.Struct({
   pauseRequested: Schema.optionalKey(Schema.Boolean),
   completedSteps: Schema.optionalKey(Schema.Natural.check(Schema.isLessThanOrEqualTo(4))),
   retryAllowed: Schema.optionalKey(Schema.Boolean),
+  recovery: Schema.optionalKey(Recovery),
   phase: Schema.optionalKey(Schema.Literals(["analysing", "editing", "reviewing", "verifying"])),
   changedPaths: Schema.Array(Schema.String),
   sessions: Schema.optionalKey(Schema.Array(CodeSession).check(Schema.isMinLength(1), Schema.isMaxLength(3))),
@@ -114,6 +123,8 @@ export class CodeExecutionClient extends Context.Service<
     readonly read: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
     /** Latches explicit choices at start. Missing roles keep the server's automatic selection. */
     readonly start: (runId: string, models?: CodeSelection) => Effect.Effect<CodeExecution, GitStartError>
+    /** Reads the provider catalog without creating an attempt. */
+    readonly suggest: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
     /** Requests a checkpoint after the active model step. */
     readonly pause: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
     /** Continues a paused attempt with its existing model assignments. */
@@ -131,7 +142,7 @@ const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeExecution = Schema.decodeUnknownEffect(CodeExecution)
 
 type CodeAction = HumanReviewInput | { action: "start"; models: CodeSelection; effort?: CodeSelection["effort"] } |
-  { action: "test" | "stop" | "pause" | "resume" | "audit" }
+  { action: "test" | "stop" | "pause" | "resume" | "audit" | "suggest" } | { action: "replace"; model: string }
 
 /** Validates the run identifier before addressing the local HTTP endpoint. */
 function request(runId: string, method: "GET" | "POST", input?: CodeAction) {
@@ -150,8 +161,10 @@ function request(runId: string, method: "GET" | "POST", input?: CodeAction) {
 /** Supplies the same-origin Workflow transport. */
 export const codeExecutionHttpLayer = Layer.succeed(CodeExecutionClient, {
   read: (runId) => request(runId, "GET"),
-  start: (runId, { effort, ...models } = {}) => request(runId, "POST",
-    effort || Object.keys(models).length ? { action: "start", models, effort } : undefined),
+  start: (runId, { effort, replacement, ...models }: CodeSelection = {}) => request(runId, "POST",
+    replacement ? { action: "replace", model: replacement }
+      : effort || Object.keys(models).length ? { action: "start", models, effort } : undefined),
+  suggest: (runId) => request(runId, "POST", { action: "suggest" }),
   pause: (runId) => request(runId, "POST", { action: "pause" }),
   resume: (runId) => request(runId, "POST", { action: "resume" }),
   stop: (runId) => request(runId, "POST", { action: "stop" }),

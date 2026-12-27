@@ -32,6 +32,7 @@ export const resolveCodeModel = Effect.fnUntraced(function* (
   connection: ProviderTextConnection | undefined,
   transport?: ProviderTextOptions,
   excluded: ManualModels = [],
+  replacement?: { current: string; format: CodeReceipt["responseFormat"] },
 ) {
   if (configured && safeModel.test(configured.model)) return configured
   if (!connection) return undefined
@@ -70,6 +71,8 @@ export const resolveCodeModel = Effect.fnUntraced(function* (
   const rows = Option.getOrUndefined(decodeCatalog(catalog))?.data ?? []
   const candidates = rows.flatMap((row) => {
     const outputs = field(row.architecture, "output_modalities")
+    const inputs = field(row.architecture, "input_modalities")
+    const maximum = field(row.top_provider, "max_completion_tokens") ?? row.max_output_tokens
     const inputPrice = price(row, "prompt")
     const outputPrice = price(row, "completion")
     if (
@@ -83,6 +86,14 @@ export const resolveCodeModel = Effect.fnUntraced(function* (
     const structured = strict === "supported" || Array.isArray(parameters) && parameters.includes("structured_outputs")
     const jsonObject = Array.isArray(parameters) && parameters.includes("response_format")
     const format = strict === "rejected" || strict === "ignored" ? -1 : structured ? 2 : jsonObject ? 1 : 0
+    // A replacement must support the format pinned for all roles. Never reselect the failed ID.
+    if (replacement && (row.id === replacement.current || format < 1 ||
+        (row.type !== undefined && row.type !== "chat") ||
+        (outputs !== undefined && (!Array.isArray(outputs) || !outputs.includes("text"))) ||
+        (inputs !== undefined && (!Array.isArray(inputs) || !inputs.includes("text"))) ||
+        (maximum != null && (!Number.isSafeInteger(maximum) || Number(maximum) < 6_000)) ||
+        (replacement.format === "json_schema" && !structured) ||
+        (replacement.format === "json_object" && !jsonObject))) return []
     return [{ id: row.id, format, predicted: inputPrice * 8_000 + outputPrice * 6_000 }]
   }).sort((a, b) => b.format - a.format || a.predicted - b.predicted || a.id.localeCompare(b.id))
   const selected = candidates[0]
@@ -118,6 +129,48 @@ export function savedRoute(config: ProviderTextConnection | undefined, previous:
     Object.values(previous.manual ?? {}).some((id) => !allowed.some((row) => row.id === id))) return
   return { ...config, model: previous.models.decision, responseFormat: previous.responseFormat }
 }
+
+/** A rejected answer can be attributed only to a role that actually attempted the corresponding step. */
+export function failedCodeRole(receipt: CodeReceipt): keyof ModelSelection | undefined {
+  if (receipt.status !== "failed" || receipt.retryAllowed === false || !receipt.models) return
+  const usage = receipt.phaseUsage
+  if (receipt.failure === "review-unavailable" && usage?.reviewing?.totalAttempts) return "reviewer"
+  if (receipt.failure === "analysis-unavailable" && usage?.analysing?.totalAttempts) return "decision"
+  if (receipt.failure !== "invalid-proposal" && receipt.failure !== "no-changes") return
+  if (usage?.reviewing?.totalAttempts) return receipt.failure === "invalid-proposal" ? "reviewer" : undefined
+  if (usage?.editing?.totalAttempts) return "developer"
+  if (usage?.analysing?.totalAttempts) return "decision"
+}
+
+/** Restrict replacement to a new attempt on the same connection, never a pinned server or manual route. */
+export function replacementTarget(parent: CodeReceipt, connection: ProviderTextConnection, allowed: ManualModels) {
+  const role = failedCodeRole(parent)
+  if (!role || !parent.models || parent.profile !== "opencode-v2" || parent.effort !== "standard" ||
+      parent.connectionId !== connectionId(connection) || Object.keys(parent.manual ?? {}).length) return
+  const current = parent.models[role]
+  if (roles.some((key) => parent.models?.[key] !== current) || allowed.some((row) => row.id === current) ||
+      current.includes(Redacted.value(connection.key))) return
+  return { role, current, format: parent.responseFormat, models: parent.models }
+}
+
+/** Rebuild the proposed route from server state on both preview and confirmation. No generation here. */
+export const replacementRoute = Effect.fnUntraced(function* (
+  target: NonNullable<ReturnType<typeof replacementTarget>>, connection: ProviderTextConnection,
+  allowed: ManualModels, transport?: ProviderTextOptions,
+) {
+  const other = yield* resolveCodeModel(undefined, connection, transport, allowed, target)
+  if (!other) return
+  const models = { ...target.models, [target.role]: other.model }
+  const route: CodeRoute = {
+    providerId: connection.provider, modelId: models.decision, models, effort: "standard",
+    responseFormat: target.format, connectionId: connectionId(connection),
+  }
+  return {
+    suggestion: { role: target.role, previous: target.current, model: other.model },
+    config: { ...connection, model: models.decision, responseFormat: target.format },
+    route,
+  }
+})
 
 /** A configured profile is authoritative. Never fall back to another provider or a higher tier. */
 export const resolveCodeRoute = Effect.fnUntraced(function* (

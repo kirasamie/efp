@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Fiber, Redacted, Schema, type Scope } from "effect"
 import type { CodeRuntime } from "./code-runtime"
 import { WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workflow"
-import { CodeEffort, CodeHumanReviewInput, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
+import { CodeEffort, CodeHumanReviewInput, CodeModels, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
 import { auditCodeExecution } from "./code-audit"
 import { RoutingService } from "./routing-service"
 import { runCodeExecution } from "./code-execution"
@@ -10,7 +10,7 @@ import type { CodeVerificationConfig } from "./code-verification-config"
 import { redactCodeVerificationOutput } from "./code-verification-process"
 import { verifySavedCodeWorkspace } from "./code-workspace"
 import { resolvedCodeTask } from "./routing-policy"
-import { resolveCodeRoute, savedRoute } from "./code-provider"
+import { replacementRoute, replacementTarget, resolveCodeRoute, savedRoute } from "./code-provider"
 import { isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import type { ProviderTextConfig, ProviderTextConnection, ProviderTextOptions } from "./provider-text"
 import { RunService, startFailure } from "./run-service"
@@ -23,6 +23,8 @@ const decodeCodeAction = Schema.decodeUnknownEffect(
   Schema.Union([
     Schema.Struct({ action: Schema.Literals(["test", "stop", "pause", "resume", "audit"]) }),
     Schema.Struct({ action: Schema.Literal("start"), models: Schema.optionalKey(ModelSelection), effort: Schema.optionalKey(CodeEffort) }),
+    Schema.Struct({ action: Schema.Literal("suggest") }),
+    Schema.Struct({ action: Schema.Literal("replace"), model: CodeModels.fields.developer }),
     CodeHumanReviewInput,
   ]),
   { onExcessProperty: "error" },
@@ -56,9 +58,11 @@ export function codeExecutionHttp(
   const source = options.providerConfig ?? options.codeProvider
   const allowed = source ? (options.manualModels ?? []).filter(({ id, label }) =>
     !id.includes(Redacted.value(source.key)) && !label.includes(Redacted.value(source.key))) : []
-  const receiptResponse = ({ connectionId: _, responseFormat: _format, manual: _manual, ...receipt }: CodeReceipt, effortAvailable = false) =>
+  const receiptResponse = ({ connectionId: _, responseFormat: _format, manual: _manual, ...receipt }: CodeReceipt,
+    effortAvailable = false, recovery?: { role: keyof ModelSelection; previous: string; model?: string; unavailable?: boolean }) =>
     Response.json({
       ...receipt,
+      ...(recovery && { recovery }),
       ...(effortAvailable && { effortAvailable }),
       ...(receipt.status === "pending" && allowed.length && { manualModels: allowed }),
       ...(receipt.status === "succeeded" && receipt.diff && { verificationConfigured: options.verificationConfig.state === "configured" }),
@@ -151,10 +155,31 @@ export function codeExecutionHttp(
     const task = research?.checkpointId ? undefined : resolvedCodeTask(run.task, answer?.text)
     if (!task)
       return receiptResponse({ ...pending, status: "failed", failure: "unsupported-task" })
+    const suggest = input?.action === "suggest"
+    const replace = input?.action === "replace"
+    const alternative = yield* Effect.gen(function* () {
+      if (previous || !run.retryOf || run.status !== "accepted" || options.providerConfig || !options.codeProvider ||
+          (start && !suggest && !replace)) return
+      const routing = yield* RoutingService
+      if ((yield* routing.catalog()).status !== "unconfigured") return
+      const parent = yield* store.code.get(run.retryOf).pipe(Effect.mapError(startFailure))
+      const target = parent && replacementTarget(parent, options.codeProvider, allowed)
+      if (!target) return
+      const offer = suggest || replace
+        ? yield* replacementRoute(target, options.codeProvider, allowed, options.providerOptions)
+        : undefined
+      return { offer, hint: { role: target.role, previous: target.current } }
+    })
     if (!start) {
       const routing = yield* RoutingService
-      return receiptResponse(pending, (yield* routing.catalog()).status === "ready")
+      return receiptResponse(pending, (yield* routing.catalog()).status === "ready", alternative?.hint)
     }
+    if (suggest) {
+      if (!alternative) return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
+      return receiptResponse(pending, false, alternative.offer?.suggestion ?? { ...alternative.hint, unavailable: true })
+    }
+    if (input?.action === "replace" && alternative?.offer?.suggestion.model !== input.model)
+      return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
     if (run.status !== "accepted") return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
     const repoRoot = options.repoRoot
     if (!repoRoot) return yield* Effect.fail<WorkflowFailure>({ code: "repo-not-available" })
@@ -183,7 +208,7 @@ export function codeExecutionHttp(
     }
     // Both texts have passed resolvedCodeTask. Route by the actionable clarification, retain both in the prompt.
     const routingTask = answer?.text ?? run.task
-    const resolved = previous ? saved && previous.models && previous.connectionId ? {
+    const resolved = replace ? alternative?.offer : previous ? saved && previous.models && previous.connectionId ? {
       config: saved, route: {
         providerId: saved.provider, modelId: saved.model, models: previous.models, connectionId: previous.connectionId,
         manual: previous.manual, responseFormat: previous.responseFormat, effort: previous.effort,
