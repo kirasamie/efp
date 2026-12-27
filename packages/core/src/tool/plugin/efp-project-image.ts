@@ -1,13 +1,16 @@
 export * as EfpProjectImageTool from "./efp-project-image.js"
 
 import { randomUUID } from "node:crypto"
+import { join } from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { efpDesktopImageCommand, efpDesktopProviderId, type EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
+import { FileSystem } from "@opencode/schema/filesystem"
 import type { Session as SessionSchema } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { Bus } from "../../bus.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { ManagedModel } from "../../managed-model.js"
@@ -86,6 +89,16 @@ export const Plugin = {
     const media = broker?.media
     const root = Files.projectRoot(ctx.location.directory)
     if (!managed.active || !broker || !media || !root) return
+    const bus = yield* Bus.Service
+    const added = (file: string) =>
+      bus.publish(FileSystem.Event.Changed, { file, event: "add" }, { location: ctx.location })
+    // Keep folder creation and event delivery together even when the user stops the turn.
+    // File verification, user consent and all network calls remain interruptible.
+    const prepare = Effect.fnUntraced(function* () {
+      const directories = yield* Effect.tryPromise(() => Files.prepare(root))
+      for (const directory of directories) yield* added(directory)
+      return true
+    }, Effect.uninterruptible, Effect.orElseSucceed(() => false))
     const sessions = yield* Session.Service
     const permission = yield* Permission.Service
     const scope = Files.digest(process.platform === "win32" ? root.toLowerCase() : root)
@@ -148,18 +161,20 @@ export const Plugin = {
       }
       if (call ? (yield* current(sessionID))?.id !== turn.id : !(yield* build(sessionID)) || (yield* sessions.efpModelPin(sessionID)))
         return stop("stale-profile")
-      const prepared = yield* Effect.tryPromise(async () => {
-        if (source && (await Files.source(root, path)).sha !== source.sha) return false
-        await Files.prepare(root)
-        return true
-      }).pipe(Effect.orElseSucceed(() => false))
-      if (!prepared) return stop("invalid-input")
+      if (source) {
+        const valid = yield* Effect.tryPromise(async () => (await Files.source(root, path)).sha === source.sha)
+          .pipe(Effect.orElseSucceed(() => false))
+        if (!valid) return stop("invalid-input")
+      }
+      if (!(yield* prepare())) return stop("invalid-input")
 
       const save = Effect.fnUntraced(function* (bytes: Buffer, sha: string, asset: string) {
         const receipt = yield* Effect.tryPromise(() => Files.save(root, asset, bytes, sha))
           .pipe(Effect.orElseSucceed(() => undefined))
         if (!receipt) return false
         yield* ctx.storage.set(last(sessionID), receipt)
+        // Desktop only watches open files. Announce new assets after read-back verification.
+        yield* added(join(root, asset))
         return true
       }, Effect.uninterruptible)
 

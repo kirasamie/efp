@@ -50,17 +50,22 @@ function sameFile(previous: Stats, current: Stats) {
 /** Check every ancestor, including existing junctions. Never create caller-supplied folders. */
 async function directory(root: string, parts: readonly string[], create = false) {
   let parent = root
+  const added: string[] = []
   if (path.relative(parent, await fs.realpath(parent))) throw new Error("unsafe root")
   for (const part of parts) {
     parent = path.join(parent, part)
     if (create) {
-      await fs.mkdir(parent).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "EEXIST") throw error
-      })
+      await fs.mkdir(parent).then(
+        () => added.push(parent),
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw error
+        },
+      )
     }
     if (!(await fs.lstat(parent)).isDirectory() || path.relative(parent, await fs.realpath(parent)))
       throw new Error("unsafe parent")
   }
+  return added
 }
 
 /** Limit reads by the initial stat and check the same single-linked file both before and after the read. */
