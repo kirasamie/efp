@@ -1,11 +1,12 @@
 name: triage-contributor
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened]
 
 jobs:
   add-contributor-label:
+    if: github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write

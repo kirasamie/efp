@@ -73,7 +73,7 @@ const poll = Effect.fnUntraced(function* (lifecycle: ApplicationLifecycle.Interf
   const release = result.success
   if (!release || release.version === offered) return { type: "unchanged" } as const
   if (!running() || !window.isFocused()) return { type: "inactive" } as const
-  return yield* offer(window, release, running).pipe(Effect.catch(() => Effect.succeed({ type: "failed" } as const)))
+  return yield* offer(window, release, running).pipe(Effect.orElseSucceed(() => ({ type: "failed" } as const)))
 })
 
 /** Poll only when focused. A failed transfer never repeats without another user action. */
