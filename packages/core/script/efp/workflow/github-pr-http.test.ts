@@ -19,7 +19,7 @@ const decodeRun = Schema.decodeUnknownSync(WorkflowRun)
 const decodeSnapshot = Schema.decodeUnknownSync(WorkflowGithubPrSnapshot, { onExcessProperty: "error" })
 
 /** Provides one inaccessible PR and one PR whose exact Workflow checks all passed. */
-function githubResponse(url: URL) {
+function githubResponse(url: URL, baseRevision: string) {
   const { pathname } = url
   const repo = { full_name: repository }
   const branch = "feature/workflow_github"
@@ -36,7 +36,7 @@ function githubResponse(url: URL) {
       changed_files: 0,
       labels: [],
       head: { sha: expected.headSha, ref: branch, repo },
-      base: { ref: "develop", repo },
+      base: { ref: "develop", repo, sha: baseRevision },
     })
   }
   if (pathname === `/repos/${repository}/actions/runs`) {
@@ -135,6 +135,7 @@ test("resolves the owned Workflow run before contacting GitHub and omits local a
   const root = await mkdtemp(join(tmpdir(), "efp-github-http-"))
   try {
     initializeFixture(root)
+    let baseRevision = ""
     const requests: { url: string; method: string; body: RequestInit["body"]; headers: Headers }[] = []
     const server = startWorkflowServer(0, undefined, {
       repoRoot: root,
@@ -144,12 +145,13 @@ test("resolves the owned Workflow run before contacting GitHub and omits local a
         repository,
         fetch: async (url, init) => {
           requests.push({ url, method: init?.method ?? "GET", body: init?.body, headers: new Headers(init?.headers) })
-          return githubResponse(new URL(url))
+          return githubResponse(new URL(url), baseRevision)
         },
       },
     })
     try {
       const run = await admit(server.url)
+      baseRevision = run.baseRevision
       expect(run.branch).toBe("feature/workflow_github")
       expect(run.baseRevision).not.toBe(expected.headSha)
       await expectFailure(await inspect(server.url, "missing-run", expected), 404, "run-not-found")

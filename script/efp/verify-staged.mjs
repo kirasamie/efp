@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process"
+import { createRequire } from "node:module"
 import ts from "typescript"
 
 // Run from the trusted installation. Never import code, project settings or plugins from the candidate checkout.
@@ -6,17 +7,57 @@ const git = (...args) => execFileSync("git", ["--no-pager", "--no-replace-object
   encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 128 * 1024, stdio: ["ignore", "pipe", "ignore"],
 })
 
+/** In Bun tests a syntax-only transform accepts an unbound expect(). Resolve names in this file alone. */
+function checkTestBindings(path, text) {
+  if (!text.includes("bun:test")) return
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.ESNext, true)
+  if (!source.statements.some((node) => ts.isImportDeclaration(node) && node.moduleSpecifier.text === "bun:test")) return
+  // Never delegate file reads to a normal compiler host, even for reference directives.
+  const host = {
+    getSourceFile: (name) => name === path ? source : undefined,
+    fileExists: (name) => name === path,
+    readFile: (name) => name === path ? text : undefined,
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    getDefaultLibFileName: () => "lib.d.ts",
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    writeFile: () => { throw new Error("Unexpected emit") },
+  }
+  const program = ts.createProgram([path], {
+    noLib: true, noResolve: true, noEmit: true, types: [], allowJs: true, checkJs: true,
+    module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext, jsx: ts.JsxEmit.Preserve,
+  }, host)
+  if (program.getSourceFile(path) !== source) throw new Error("Missing test source")
+  const helpers = new Set(["test", "it", "describe", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll"])
+  for (const diagnostic of program.getSemanticDiagnostics(source)) {
+    if (diagnostic.start === undefined || ![2304, 2552, 2582, 2593, 1361, 1362].includes(diagnostic.code)) continue
+    const name = text.slice(diagnostic.start, diagnostic.start + diagnostic.length)
+    if (!helpers.has(name)) continue
+    console.error("Missing runtime binding in Bun test:", name)
+    process.exitCode = 1
+  }
+}
+
 /** Check only actual staged blobs, without evaluating the edited files or following links. */
 function verify() {
   const paths = git("diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--").split("\0").filter(Boolean)
-  if (paths.length < 1 || paths.length > 3) throw new Error("Unexpected patch scope")
+  if (paths.length < 1 || paths.length > 12) throw new Error("Unexpected patch scope")
   for (const path of paths) {
-    if (!/\.(?:[cm]?[tj]sx?|json)$/i.test(path)) throw new Error("No parser configured")
+    if (!/\.(?:[cm]?[tj]sx?|json|css)$/i.test(path)) throw new Error("No parser configured")
     const text = git("show", "--no-ext-diff", "--no-textconv", ":" + path)
-    if (path.endsWith(".json")) {
+    if (/\.css$/i.test(path)) {
+      // Resolve the app's locked Vite parser from this installation. No plugins or candidate configuration.
+      const app = createRequire(new URL("../../packages/app/package.json", import.meta.url))
+      const vite = createRequire(app.resolve("vite"))
+      vite("postcss").parse(text, { from: undefined })
+      continue
+    }
+    if (/\.json$/i.test(path)) {
       JSON.parse(text)
       continue
     }
+    checkTestBindings(path, text)
     const result = ts.transpileModule(text, {
       fileName: path, reportDiagnostics: true,
       compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve },

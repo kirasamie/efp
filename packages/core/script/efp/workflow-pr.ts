@@ -5,8 +5,9 @@ import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { Option, Schema } from "effect"
 import { WorkflowRun } from "@opencode/schema/efp-workflow"
-import { CodeReceipt, completeCodeSessions } from "./workflow/code-receipt"
+import { CodeReceipt, completeCodeSessions, validCodeAssignments } from "./workflow/code-receipt"
 import { verifySavedCodeWorkspace } from "./workflow/code-workspace"
+import { reviewedCommit } from "./workflow/code-publication"
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const repository = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i
@@ -87,14 +88,20 @@ async function inspect(root: string, runId: string, port: number, scratch: strin
   const url = "http://127.0.0.1:" + port + "/api/efp/runs/" + runId
   const run = Option.getOrUndefined(decodeRun(await readWorkflow(url)))
   const receipt = Option.getOrUndefined(decodeReceipt(await readWorkflow(url + "/code-execution")))
+  const workers = receipt?.subtasks?.length ?? 1
+  const reusePlan = receipt?.repair?.reusePlan === true
+  const planning = reusePlan ? 1 : 2
   if (!run || run.runId !== runId || run.status !== "accepted" || !run.branch || !reserved.test(run.branch) ||
       run.repoId !== createHash("sha256").update(root).digest("hex") ||
       !receipt || receipt.attemptId !== runId || !receipt.taskId || receipt.profile !== "opencode-v2" ||
       receipt.status !== "succeeded" || receipt.failure || receipt.revision !== run.baseRevision || receipt.branch !== run.branch ||
       !receipt.diff || !receipt.changedPaths.length || receipt.check !== "passed" || receipt.review !== "accepted" ||
-      receipt.completedSteps !== 4 || !receipt.models || !receipt.criteria?.length || !completeCodeSessions(receipt.sessions) ||
-      receipt.usage?.totalAttempts !== 5 || receipt.phaseUsage?.analysing?.totalAttempts !== 2 ||
-      receipt.phaseUsage.editing?.totalAttempts !== 1 || receipt.phaseUsage.reviewing?.totalAttempts !== 2) {
+      (receipt.batch ? !receipt.subtasks || !validCodeAssignments(receipt.batch, receipt.subtasks, receipt.changedPaths) : !!receipt.subtasks) ||
+      (reusePlan && (!receipt.batch || !receipt.repair?.tree || !run.retryOf || run.retryOf !== receipt.taskId)) ||
+      receipt.completedSteps !== workers + planning + 1 || !receipt.models || !receipt.criteria?.length ||
+      !completeCodeSessions(receipt.sessions, receipt.subtasks?.length, reusePlan) ||
+      receipt.usage?.totalAttempts !== workers + planning + 2 || receipt.phaseUsage?.analysing?.totalAttempts !== planning ||
+      receipt.phaseUsage.editing?.totalAttempts !== workers || receipt.phaseUsage.reviewing?.totalAttempts !== 2) {
     throw new Blocked("Нужен завершённый запуск Workflow v2 на его зарезервированной ветке.")
   }
   const { audit, verification, humanReview } = receipt
@@ -125,7 +132,8 @@ async function inspect(root: string, runId: string, port: number, scratch: strin
     GIT_INDEX_FILE: join(scratch, "index"), GIT_OBJECT_DIRECTORY: snapshot, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
   })
   const tree = (await staged("write-tree")).trim()
-  if (!objectId.test(tree)) throw new Blocked("Не удалось определить дерево Git.")
+  if (!objectId.test(tree) || (receipt.batch && tree !== receipt.tree))
+    throw new Blocked("Дерево Git расходится с проверенным результатом.")
   const diff = await staged("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
     "--no-renames", "--ignore-submodules=none", "--patch", "--unified=3", "--word-diff=none",
     "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--")
@@ -163,19 +171,19 @@ async function publish(candidate: Candidate, recheck: () => Promise<void>) {
     const gh = (...args: string[]) => command("gh", temporary, args)
     await gh("auth", "status", "--hostname", "github.com")
     await command("git", temporary, ["init", "--bare", "--template=", "--object-format=" + (base.length === 64 ? "sha256" : "sha1"), "."])
-    const timestamp = "@" + Math.floor(approved / 1000) + " +0000"
+    const identity = reviewedCommit(base, tree, approved)
+    const { timestamp, title } = identity
     const isolated = (...args: string[]) => command("git", temporary, [
       "-c", "credential.helper=!gh auth git-credential", "-c", "http.followRedirects=false",
       "-c", "core.hooksPath=" + temporary.replaceAll("\\", "/"), ...args,
     ], {
       GIT_ALLOW_PROTOCOL: "https", GIT_ALTERNATE_OBJECT_DIRECTORIES: candidate.objects,
       GIT_AUTHOR_DATE: timestamp, GIT_COMMITTER_DATE: timestamp,
-      GIT_AUTHOR_NAME: "EFP Workflow", GIT_COMMITTER_NAME: "EFP Workflow",
-      GIT_AUTHOR_EMAIL: "workflow@localhost", GIT_COMMITTER_EMAIL: "workflow@localhost",
+      GIT_AUTHOR_NAME: identity.name, GIT_COMMITTER_NAME: identity.name,
+      GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_EMAIL: identity.email,
     })
-    const title = "feat(efp): apply reviewed workflow change " + tree.slice(0, 12)
     const head = (await isolated("commit-tree", tree, "-p", base, "-m", title)).trim()
-    if (!objectId.test(head)) throw new Blocked("Не удалось подготовить коммит.")
+    if (!objectId.test(head) || head !== identity.head) throw new Blocked("Не удалось подтвердить коммит.")
     const target = "https://github.com/" + repo + ".git"
     const ref = "refs/heads/" + branch
     const remote = async () => {

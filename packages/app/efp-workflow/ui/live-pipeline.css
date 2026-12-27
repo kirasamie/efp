@@ -1,5 +1,11 @@
 .live-pipeline { margin-block: 24px; }
-.live-pipeline .overview h1 { overflow-wrap: anywhere; }
+.live-pipeline .overview { align-items: flex-start; }
+.pipeline-task { min-width: 0; max-width: 56rem; overflow-wrap: anywhere; }
+.live-pipeline .overview h1 { font-size: clamp(1.55rem, 2.4vw, 2.2rem); line-height: 1.16; }
+.pipeline-task-source { margin-block: 10px; }
+.pipeline-task-source summary { width: fit-content; color: var(--accent); cursor: pointer; font-weight: 600; }
+.live-pipeline .pipeline-task-source p { white-space: pre-wrap; line-height: 1.55; color: var(--v2-text-text-base); }
+.live-pipeline .overview .toolbar-actions { flex-shrink: 0; }
 .live-pipeline .inspector .clarification-panel { width: 100%; }
 .live-pipeline .badge.proposed { background: var(--v2-state-bg-info); color: var(--v2-state-fg-info); }
 .live-pipeline-links,

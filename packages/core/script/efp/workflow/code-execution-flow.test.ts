@@ -177,7 +177,8 @@ test.each(["patch", "clarified", "changes-requested", "binary-preview", "escape"
     }
     worktree = receipt.worktree
     const expectedCalls = kind === "misclassified" ? 1 : kind === "documentation" ? 2 : kind === "escape" ? 3 : 4
-    expect(receipt.usage).toEqual({ knownTokens: expectedCalls * 10, measuredAttempts: expectedCalls, totalAttempts: expectedCalls })
+    expect(receipt.usage).toEqual({ knownTokens: expectedCalls * 10, inputTokens: expectedCalls * 8,
+      outputTokens: expectedCalls * 2, measuredAttempts: expectedCalls, totalAttempts: expectedCalls })
     expect(git(root, "rev-parse", run.branch ?? "")).toBe(repo.baseRevision)
     const succeeded = kind === "clarified" || kind === "patch" || kind === "changes-requested" || kind === "binary-preview"
     if (succeeded) {
@@ -213,7 +214,8 @@ test.each(["patch", "clarified", "changes-requested", "binary-preview", "escape"
             if (receipt.audit?.status !== "running") break
           }
           expect(receipt.audit?.status).toBe("accepted")
-          expect(receipt.usage).toEqual({ knownTokens: 50, measuredAttempts: 5, totalAttempts: 5 })
+          expect(receipt.usage).toEqual({ knownTokens: 50, inputTokens: 40, outputTokens: 10,
+            measuredAttempts: 5, totalAttempts: 5 })
         }
         const otherChange = "export const title = 'Manual edit after execution'\n"
         await writeFile(join(worktree, "theme.ts"), otherChange)
@@ -286,7 +288,7 @@ test.each(["patch", "clarified", "changes-requested", "binary-preview", "escape"
         : ["decision.started", "decision.succeeded", "developer.started", "developer.succeeded", "reviewer.started",
             kind === "unrelated" ? "reviewer.failed" : "reviewer.succeeded",
             ...(kind === "patch" ? ["reviewer.started", "reviewer.succeeded"] : [])])
-    const report = Schema.decodeUnknownSync(WorkflowRunReport)(await (await request(base + "/report")).json())
+    const report = Schema.decodeUnknownSync(WorkflowRunReport, { onExcessProperty: "error" })(await (await request(base + "/report")).json())
     expect(report.roles).toEqual([
       { role: "decision", attempts: Math.min(2, expectedCalls), knownTokens: Math.min(20, expectedCalls * 10) },
       ...(expectedCalls >= 3 ? [{ role: "developer", attempts: 1, knownTokens: 10 }] : []),

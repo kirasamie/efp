@@ -1,5 +1,7 @@
 import type { WorkflowResearchReceipt } from "@opencode/schema/efp-routing"
 import { reservedWorkflowBranch } from "./git-workspace"
+import { codeUsage } from "./code-usage"
+import { reviewedCommit } from "./code-publication"
 import { createDesktopTraceStore } from "./desktop-trace-store"
 import { createResearchStore, interruptResearch, researchDeadline } from "./research-store"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
@@ -18,6 +20,9 @@ import {
 import { Clock, Context, Data, Effect, Layer, Schema } from "effect"
 import {
   CodeReceipt,
+  CodeRepair,
+  canRepairCode,
+  validCodeAssignments,
   CodeCheckpoint,
   type CodeAudit,
   type CodeRoute,
@@ -110,6 +115,9 @@ export class RunStore extends Context.Service<
     /** Tracks one code execution per admitted run, including a durable terminal receipt. */
     readonly code: {
       readonly get: (runId: string) => Effect.Effect<CodeReceipt | undefined, RunStoreError>
+      /** Keep evidence only for the approved Git object. The last observation is never a merge authorization. */
+      readonly publication: (run: WorkflowRun, publication: NonNullable<CodeReceipt["publication"]>) =>
+        Effect.Effect<void, RunStoreError>
       readonly begin: (run: WorkflowRun, model: CodeRoute, resume: boolean) =>
         Effect.Effect<{ fresh: boolean; receipt: CodeReceipt; reservedBranch?: string; checkpoint?: CodeCheckpoint }, RunStoreError | RunCommandError>
       readonly control: (runId: string, action: "pause" | "stop") => Effect.Effect<CodeReceipt, RunStoreError | RunCommandError>
@@ -174,9 +182,11 @@ export class RunStore extends Context.Service<
     /** Looks up a previously accepted idempotency key before Git reads HEAD. */
     readonly byRequest: (repoId: string, requestId: string) => Effect.Effect<StoredRun | undefined, RunStoreError>
     /** Accepts a retry source only when the same repository has a terminal, retryable code receipt. */
-    readonly validateRetryParent: (repoId: string, parentRunId: string) => Effect.Effect<void, RunStoreError | RunCommandError>
+    readonly validateRetryParent: (repoId: string, parentRunId: string, repair?: CodeRepair) => Effect.Effect<void, RunStoreError | RunCommandError>
+    /** A validated repair grant is stored with the child admission, never supplied by a code request. */
+    readonly repair: (repoId: string, runId: string) => Effect.Effect<CodeRepair | undefined, RunStoreError>
     /** Returns the winning row even when another service instance already admitted the key. */
-    readonly admit: (command: StartWorkflow, run: WorkflowRun) => Effect.Effect<StoredRun, RunStoreError>
+    readonly admit: (command: StartWorkflow, run: WorkflowRun, repair?: CodeRepair) => Effect.Effect<StoredRun, RunStoreError>
     /** Returns one extra row to establish whether another page exists. */
     readonly list: (repoId: string, filter: RunPageFilter) => Effect.Effect<readonly StoredRun[], RunStoreError>
     /** Reads one run within the configured worktree. */
@@ -238,6 +248,7 @@ const storeLayer = Layer.effect(
         created_at INTEGER NOT NULL,
         status TEXT NOT NULL,
         retry_of TEXT REFERENCES efp_runs_v1(run_id),
+        repair_json TEXT,
         UNIQUE (repo_id, request_id)
       )
     `.pipe(Effect.mapError(storeError))
@@ -249,6 +260,9 @@ const storeLayer = Layer.effect(
       const columns = yield* sql<{ name: string }>`PRAGMA table_info(efp_runs_v1)`
       if (!columns.some(({ name }) => name === "retry_of")) {
         yield* sql`ALTER TABLE efp_runs_v1 ADD COLUMN retry_of TEXT REFERENCES efp_runs_v1(run_id)`
+      }
+      if (!columns.some(({ name }) => name === "repair_json")) {
+        yield* sql`ALTER TABLE efp_runs_v1 ADD COLUMN repair_json TEXT`
       }
     })).pipe(Effect.mapError(storeError))
     const desktopTrace = createDesktopTraceStore(sql)
@@ -381,17 +395,24 @@ const storeLayer = Layer.effect(
         Effect.mapError(storeError),
       )
 
-    const admit = Effect.fn("EFP.RunStore.admit")(function* (command: StartWorkflow, run: WorkflowRun) {
+    const repair = Effect.fnUntraced(function* (repoId: string, runId: string) {
+      const [row] = yield* sql<{ repair_json: string | null }>`
+        SELECT repair_json FROM efp_runs_v1 WHERE repo_id = ${repoId} AND run_id = ${runId}
+      `
+      if (row?.repair_json != null) return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CodeRepair))(row.repair_json)
+    }, Effect.mapError(storeError))
+
+    const admit = Effect.fn("EFP.RunStore.admit")(function* (command: StartWorkflow, run: WorkflowRun, feedback?: CodeRepair) {
       const search = normalizeRunSearch([run.task, run.branch ?? "", run.runId, run.baseRevision].join("\n"))
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* sql`
             INSERT INTO efp_runs_v1 (
-              repo_id, request_id, run_id, branch, base_revision, task, search_text, created_at, status, retry_of
+              repo_id, request_id, run_id, branch, base_revision, task, search_text, created_at, status, retry_of, repair_json
             ) VALUES (
               ${run.repoId}, ${command.requestId}, ${run.runId}, ${run.branch}, ${run.baseRevision},
-              ${run.task}, ${search}, ${run.createdAt}, ${run.status}, ${command.retryOf ?? null}
+              ${run.task}, ${search}, ${run.createdAt}, ${run.status}, ${command.retryOf ?? null}, ${feedback ? JSON.stringify(feedback) : null}
             ) ON CONFLICT (repo_id, request_id) DO NOTHING
           `
             const row = yield* byRequest(run.repoId, command.requestId)
@@ -421,7 +442,7 @@ const storeLayer = Layer.effect(
       )
 
     /** Checks access and terminal code evidence in a single read before any Git branch preparation. */
-    const validateRetryParent = Effect.fnUntraced(function* (repoId: string, parentRunId: string) {
+    const validateRetryParent = Effect.fnUntraced(function* (repoId: string, parentRunId: string, feedback?: CodeRepair) {
       const [parent] = yield* sql<{ receipt: string | null }>`
         SELECT execution.receipt
         FROM efp_runs_v1 AS run
@@ -432,6 +453,10 @@ const storeLayer = Layer.effect(
       if (!parent.receipt) return yield* new RunCommandError({ code: "invalid-transition" })
 
       const receipt = yield* decodeCodeReceipt(parent.receipt)
+      if (feedback) {
+        if (canRepairCode(receipt, feedback.reason)) return
+        return yield* new RunCommandError({ code: "invalid-transition" })
+      }
       if (receipt.status === "failed" && receipt.retryAllowed !== false) return
       if (receipt.status === "succeeded" && receipt.humanReview?.decision === "request-changes") return
       return yield* new RunCommandError({ code: "invalid-transition" })
@@ -593,7 +618,19 @@ const storeLayer = Layer.effect(
                   status: status.humanReview.decision === "accept" ? "passed" : "failed",
                 })
               }
-              return { ...base, providerAttempts, roles, criteria, usage }
+              const published = status.publication
+              if (published) {
+                const { snapshot, pullNumber, headSha } = published
+                criteria.push({
+                  label: "GitHub PR #" + pullNumber + " · " + headSha.slice(0, 12),
+                  status: snapshot.state === "passed" && headSha === snapshot.headSha && status.humanReview?.decision === "accept" &&
+                    snapshot.pullUrl?.endsWith("/pull/" + pullNumber) ? "passed" :
+                    snapshot.state === "blocked" || snapshot.state === "stale" ? "failed" : "unknown",
+                })
+              }
+              // Keep the summary contract stable. The detailed meter belongs to the code receipt.
+              const { knownTokens, measuredAttempts, totalAttempts } = usage
+              return { ...base, providerAttempts, roles, criteria, usage: { knownTokens, measuredAttempts, totalAttempts } }
             }
             const execution = yield* research.get(runId)
             if (execution?.mode !== "live") return { ...base, providerAttempts }
@@ -827,6 +864,19 @@ const storeLayer = Layer.effect(
             return observed
           }))
         }, Effect.mapError(storeError)),
+        publication: (run, publication) => sql.withTransaction(Effect.gen(function* () {
+          const previous = yield* readCode(run.runId)
+          const { snapshot, headSha, pullNumber } = publication
+          if (!previous?.tree || previous.status !== "succeeded" || previous.attemptId !== run.runId ||
+              previous.revision !== run.baseRevision || previous.branch !== run.branch ||
+              previous.audit?.status !== "accepted" || previous.humanReview?.decision !== "accept" ||
+              reviewedCommit(run.baseRevision, previous.tree, previous.humanReview.decidedAt).head !== headSha) return
+          const old = previous.publication
+          if (!old && (snapshot.headSha !== headSha || !snapshot.pullUrl?.endsWith("/pull/" + pullNumber))) return
+          if (old && (old.pullNumber !== pullNumber || old.headSha !== headSha ||
+              old.snapshot.checkedAt > snapshot.checkedAt)) return
+          yield* saveCode(run.runId, { ...previous, publication })
+        })).pipe(Effect.mapError(storeError)),
         audit: (run, providerId, result) => sql.withTransaction(Effect.gen(function* () {
           const current = yield* get(run.repoId, run.runId)
           const previous = yield* readCode(run.runId)
@@ -842,17 +892,13 @@ const storeLayer = Layer.effect(
             return yield* new RunCommandError({ code: "invalid-transition" })
           const audit: CodeAudit = result ?? { status: "running", startedAt: yield* Clock.currentTimeMillis }
           const receipt: CodeReceipt = { ...previous, audit }
-          const attempts = Number(!!audit.attempted) - Number(!!active?.attempted)
-          const measured = Number(audit.knownTokens != null) - Number(active?.knownTokens != null)
-          const add = (before: typeof previous.usage) => ({
-            totalAttempts: (before?.totalAttempts ?? 0) + attempts,
-            measuredAttempts: (before?.measuredAttempts ?? 0) + measured,
-            knownTokens: measured ? (before?.knownTokens ?? 0) + (audit.knownTokens ?? 0) : before?.knownTokens ?? null,
-          })
+          const dispatched = !!audit.attempted && !active?.attempted
+          const measured = audit.knownTokens != null && active?.knownTokens == null ? audit : undefined
+          const add = (before: typeof previous.usage) => codeUsage(before, dispatched, measured)
           const updated = { ...receipt, usage: add(previous.usage),
             phaseUsage: { ...previous.phaseUsage, reviewing: add(previous.phaseUsage?.reviewing) } }
           if (!active || audit.status !== "running")
-            yield* appendCodeEvent(run, providerId, previous.models.reviewer, "reviewer",
+            yield* appendCodeEvent(run, previous.roleProviders?.reviewer ?? providerId, previous.models.reviewer, "reviewer",
               !active ? "started" : audit.status === "accepted" ? "succeeded" : "failed")
           yield* saveCode(run.runId, updated)
           return { fresh: !active, receipt: updated }
@@ -904,10 +950,21 @@ const storeLayer = Layer.effect(
           }
           // Each run owns at most one attempt. Reuse the lineage across retries, including a legacy parent.
           const parent = current.retryOf ? yield* readCode(current.retryOf) : undefined
+          const feedback = parent ? yield* repair(run.repoId, run.runId) : undefined
+          if (feedback?.reusePlan && (!parent?.tree || !parent.subtasks || !parent.batch ||
+              !validCodeAssignments(parent.batch, parent.subtasks, parent.changedPaths)))
+            return yield* new RunCommandError({ code: "invalid-transition" })
+          if (feedback && (!parent || !canRepairCode(parent, feedback.reason) ||
+              parent.connectionId !== model.connectionId || parent.effort !== model.effort || parent.tree !== feedback.tree ||
+              JSON.stringify(parent.models) !== JSON.stringify(model.models) ||
+              JSON.stringify(parent.batch) !== JSON.stringify(model.batch) ||
+              parent.revision !== current.baseRevision))
+            return yield* new RunCommandError({ code: "invalid-transition" })
           const receipt: CodeReceipt = {
             taskId: parent?.taskId ?? current.retryOf ?? current.runId, attemptId: current.runId, profile: "opencode-v2",
             models: model.models, manual: model.manual, connectionId: model.connectionId, responseFormat: model.responseFormat,
-            completedSteps: 0, effort: model.effort,
+            completedSteps: 0, effort: model.effort, batch: model.batch, roleProviders: model.roleProviders, repair: feedback,
+            ...(feedback?.reusePlan && { subtasks: parent?.subtasks }),
             status: "running", phase: "analysing", changedPaths: [], modelId: model.modelId,
             revision: run.baseRevision, startedAt: now,
           }
@@ -923,9 +980,11 @@ const storeLayer = Layer.effect(
           yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify({ ...previous, ...update })} WHERE run_id = ${run.runId}`
           if (previous.phase === update.phase) return false
           if (previous.phase && previous.phase !== "verifying")
-            yield* appendCodeEvent(run, providerId, previous.models?.[codeRoles[previous.phase]] ?? previous.modelId, codeRoles[previous.phase], "succeeded")
+            yield* appendCodeEvent(run, previous.roleProviders?.[codeRoles[previous.phase]] ?? providerId,
+              previous.models?.[codeRoles[previous.phase]] ?? previous.modelId, codeRoles[previous.phase], "succeeded")
           if (update.phase && update.phase !== "verifying")
-            yield* appendCodeEvent(run, providerId, previous.models?.[codeRoles[update.phase]] ?? previous.modelId, codeRoles[update.phase], "started")
+            yield* appendCodeEvent(run, previous.roleProviders?.[codeRoles[update.phase]] ?? providerId,
+              previous.models?.[codeRoles[update.phase]] ?? previous.modelId, codeRoles[update.phase], "started")
           return false
         })).pipe(Effect.mapError(storeError)),
         finish: (run, providerId, receipt) => sql.withTransaction(Effect.gen(function* () {
@@ -933,12 +992,13 @@ const storeLayer = Layer.effect(
           if (!previous || previous.status !== "running" || !previous.modelId) return yield* storeError()
           if (receipt.startedAt !== previous.startedAt) return yield* storeError()
           const terminal = { ...receipt, sessions: previous.sessions, usage: previous.usage, criteria: previous.criteria,
-            completedSteps: previous.completedSteps, pauseRequested: false, phaseUsage: previous.phaseUsage,
+            completedSteps: previous.completedSteps, pauseRequested: false, phaseUsage: previous.phaseUsage, subtasks: previous.subtasks,
             review: receipt.review ?? previous.review }
           if (terminal.status !== "paused") yield* sql`DELETE FROM efp_code_checkpoint_v2 WHERE run_id = ${run.runId}`
           yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify(terminal)} WHERE run_id = ${run.runId}`
           if (terminal.status !== "paused" && previous.phase !== "verifying")
-            yield* appendCodeEvent(run, providerId, previous.models?.[previous.phase ? codeRoles[previous.phase] : "developer"] ?? previous.modelId, previous.phase ? codeRoles[previous.phase] : "developer",
+            yield* appendCodeEvent(run, previous.roleProviders?.[previous.phase ? codeRoles[previous.phase] : "developer"] ?? providerId,
+              previous.models?.[previous.phase ? codeRoles[previous.phase] : "developer"] ?? previous.modelId, previous.phase ? codeRoles[previous.phase] : "developer",
               receipt.status === "succeeded" ? "succeeded" : receipt.failure === "interrupted" ? "interrupted" : "failed")
           return terminal
         })).pipe(Effect.mapError(storeError)),
@@ -971,6 +1031,7 @@ const storeLayer = Layer.effect(
       finishProviderAttempt: (attempt) => attempts.finish(attempt).pipe(Effect.asVoid, Effect.mapError(storeError)),
       byRequest,
       validateRetryParent,
+      repair,
       admit,
       list,
       get,

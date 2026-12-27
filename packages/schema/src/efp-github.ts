@@ -23,6 +23,8 @@ export const WorkflowGithubPrSnapshot = Schema.Struct({
   findings: Schema.Array(
     Schema.Struct({
       label: Schema.String,
+      /** Only a completed required workflow with an explicit failure is actionable. */
+      failedWorkflow: Schema.optionalKey(Schema.Literal(true)),
       state: Schema.Literals(["passed", "pending", "blocked", "info"]),
       url: Schema.NullOr(GithubLink),
     }),

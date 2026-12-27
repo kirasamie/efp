@@ -1,7 +1,8 @@
 import { Cause, Effect, Exit, Fiber, Redacted, Schema, type Scope } from "effect"
 import type { CodeRuntime } from "./code-runtime"
 import { WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workflow"
-import { CodeEffort, CodeHumanReviewInput, CodeModels, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
+import { CodeBatch, CodeEffort, CodeHumanReviewInput, CodeModels, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
+import { exposesCodeKey, type CodeConnections } from "./code-connections"
 import { auditCodeExecution } from "./code-audit"
 import { RoutingService } from "./routing-service"
 import { runCodeExecution } from "./code-execution"
@@ -22,7 +23,10 @@ const isJsonObject = Schema.is(Schema.Record(Schema.String, Schema.Unknown))
 const decodeCodeAction = Schema.decodeUnknownEffect(
   Schema.Union([
     Schema.Struct({ action: Schema.Literals(["test", "stop", "pause", "resume", "audit"]) }),
-    Schema.Struct({ action: Schema.Literal("start"), models: Schema.optionalKey(ModelSelection), effort: Schema.optionalKey(CodeEffort) }),
+    Schema.Struct({
+      action: Schema.Literal("start"), models: Schema.optionalKey(ModelSelection),
+      effort: Schema.optionalKey(CodeEffort), batch: Schema.optionalKey(CodeBatch),
+    }),
     Schema.Struct({ action: Schema.Literal("suggest") }),
     Schema.Struct({ action: Schema.Literal("replace"), model: CodeModels.fields.developer }),
     CodeHumanReviewInput,
@@ -40,6 +44,7 @@ export function codeExecutionHttp(
     readonly repoRoot?: string
     readonly providerConfig?: ProviderTextConfig
     readonly codeProvider?: ProviderTextConnection
+    readonly codeConnections?: CodeConnections
     readonly manualModels?: ManualModels
     readonly providerOptions?: ProviderTextOptions
     readonly executionScope: Scope.Scope
@@ -56,15 +61,18 @@ export function codeExecutionHttp(
     return Effect.fail({ code: "invalid-input" })
 
   const source = options.providerConfig ?? options.codeProvider
+  const connections = options.codeConnections
+  const keys = [options.providerConfig, options.codeProvider, connections?.developer, connections?.reviewer]
+    .flatMap((config) => config ? [Redacted.value(config.key)] : [])
   const allowed = source ? (options.manualModels ?? []).filter(({ id, label }) =>
-    !id.includes(Redacted.value(source.key)) && !label.includes(Redacted.value(source.key))) : []
+    !exposesCodeKey(id, keys) && !exposesCodeKey(label, keys)) : []
   const receiptResponse = ({ connectionId: _, responseFormat: _format, manual: _manual, ...receipt }: CodeReceipt,
     effortAvailable = false, recovery?: { role: keyof ModelSelection; previous: string; model?: string; unavailable?: boolean }) =>
     Response.json({
       ...receipt,
       ...(recovery && { recovery }),
       ...(effortAvailable && { effortAvailable }),
-      ...(receipt.status === "pending" && allowed.length && { manualModels: allowed }),
+      ...(receipt.status === "pending" && !receipt.repair && allowed.length && { manualModels: allowed }),
       ...(receipt.status === "succeeded" && receipt.diff && { verificationConfigured: options.verificationConfig.state === "configured" }),
     }, { headers: localHeaders })
   return Effect.gen(function* () {
@@ -75,6 +83,11 @@ export function codeExecutionHttp(
       ? undefined
       : yield* decodeCodeAction(body).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
 
+    if (input && "decision" in input && input.comment && exposesCodeKey(input.comment, keys))
+      return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
+    if (input && "action" in input && input.action === "start" && input.batch &&
+        [...input.batch.edit, ...input.batch.create].some((path) => exposesCodeKey(path, keys)))
+      return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
     const runs = yield* RunService
     const store = yield* RunStore
     const run = yield* runs.get(runId).pipe(Effect.mapError(startFailure))
@@ -121,7 +134,7 @@ export function codeExecutionHttp(
         ...Object.entries(process.env)
           .filter(([name, value]) => /(?:token|secret|password|credential|api[_-]?key)$/i.test(name) && (value?.length ?? 0) >= 8)
           .flatMap(([, value]) => value ?? []),
-        ...[options.providerConfig?.key, options.codeProvider?.key].flatMap((key) => key ? Redacted.value(key) : []),
+        ...keys,
       ]
       const commands = config.commands.map((command, index) => {
         const label = redactCodeVerificationOutput(command.label, secrets)
@@ -150,6 +163,20 @@ export function codeExecutionHttp(
     if (previous && !(resume && previous.status === "paused") && !(audit && !previous.audit)) return receiptResponse(previous)
     if ((resume || audit) && !previous) return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
     const context = yield* store.clarification(run.repoId, runId).pipe(Effect.mapError(startFailure))
+    const feedback = run.retryOf && !previous ? yield* store.repair(run.repoId, runId).pipe(Effect.mapError(startFailure)) : undefined
+    const parentCode = feedback && run.retryOf ? yield* store.code.get(run.retryOf).pipe(Effect.mapError(startFailure)) : undefined
+    if (feedback) {
+      if (!parentCode?.batch || !parentCode.models || parentCode.revision !== run.baseRevision || context?.checkpoint)
+        return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
+      if (!start) return receiptResponse({
+        ...pending, repair: feedback, batch: parentCode.batch, models: parentCode.models,
+        effort: parentCode.effort, roleProviders: parentCode.roleProviders,
+      })
+      if (input?.action !== "start" || (input.effort && input.effort !== parentCode.effort) ||
+          (input.batch && JSON.stringify(input.batch) !== JSON.stringify(parentCode.batch)) ||
+          (input.models && Object.entries(input.models).some(([role, id]) => id !== parentCode.manual?.[role as keyof ModelSelection])))
+        return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
+    }
     const answer = context?.checkpoint?.answer
     const research = answer ? yield* store.research.get(runId).pipe(Effect.mapError(startFailure)) : undefined
     const task = research?.checkpointId ? undefined : resolvedCodeTask(run.task, answer?.text)
@@ -158,7 +185,7 @@ export function codeExecutionHttp(
     const suggest = input?.action === "suggest"
     const replace = input?.action === "replace"
     const alternative = yield* Effect.gen(function* () {
-      if (previous || !run.retryOf || run.status !== "accepted" || options.providerConfig || !options.codeProvider ||
+      if (previous || connections || !run.retryOf || run.status !== "accepted" || options.providerConfig || !options.codeProvider ||
           (start && !suggest && !replace)) return
       const routing = yield* RoutingService
       if ((yield* routing.catalog()).status !== "unconfigured") return
@@ -185,19 +212,22 @@ export function codeExecutionHttp(
     if (!repoRoot) return yield* Effect.fail<WorkflowFailure>({ code: "repo-not-available" })
 
     const manual = input?.action === "start" ? input.models : undefined
-    if (manual && Object.values(manual).some((id) => !allowed.some((entry) => entry.id === id)))
+    if (manual && ((manual.developer && connections?.developer) || (manual.reviewer && connections?.reviewer) ||
+        Object.values(manual).some((id) => !allowed.some((entry) => entry.id === id))))
       return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
-    const saved = previous && savedRoute(source, previous, allowed)
+    const pinned = previous ?? parentCode
+    const saved = pinned && savedRoute(source, pinned, allowed, connections)
     if (audit && previous) {
       if (!saved) return yield* Effect.fail<WorkflowFailure>({ code: "provider-unconfigured" })
       return yield* Effect.gen(function* () {
-        const reserved = yield* store.code.audit(run, saved.provider).pipe(Effect.mapError(startFailure))
+        const reviewer = previous.roleProviders?.reviewer ?? saved.provider
+        const reserved = yield* store.code.audit(run, reviewer).pipe(Effect.mapError(startFailure))
         if (!reserved.fresh || !reserved.receipt.audit) return receiptResponse(reserved.receipt)
         let last = reserved.receipt.audit
-        const save = (update: CodeAudit) => store.code.audit(run, saved.provider, update).pipe(
+        const save = (update: CodeAudit) => store.code.audit(run, reviewer, update).pipe(
           Effect.tap(() => Effect.sync(() => { last = update })), Effect.asVoid,
         )
-        yield* auditCodeExecution(repoRoot, { ...run, task }, reserved.receipt, saved, options.providerOptions, save).pipe(
+        yield* auditCodeExecution(repoRoot, { ...run, task }, reserved.receipt, saved, options.providerOptions, save, connections).pipe(
           Effect.onExit((exit) => save(Exit.isSuccess(exit) ? exit.value : {
             ...last, status: "failed", failure: "interrupted",
           }).pipe(Effect.ignore)),
@@ -208,17 +238,19 @@ export function codeExecutionHttp(
     }
     // Both texts have passed resolvedCodeTask. Route by the actionable clarification, retain both in the prompt.
     const routingTask = answer?.text ?? run.task
-    const resolved = replace ? alternative?.offer : previous ? saved && previous.models && previous.connectionId ? {
+    const resolved = replace ? alternative?.offer : pinned ? saved && pinned.models && pinned.connectionId ? {
       config: saved, route: {
-        providerId: saved.provider, modelId: saved.model, models: previous.models, connectionId: previous.connectionId,
-        manual: previous.manual, responseFormat: previous.responseFormat, effort: previous.effort,
+        providerId: saved.provider, modelId: saved.model, models: pinned.models, connectionId: pinned.connectionId,
+        manual: pinned.manual, responseFormat: pinned.responseFormat, effort: pinned.effort,
+        roleProviders: pinned.roleProviders, batch: pinned.batch,
       },
     } : undefined : yield* resolveCodeRoute(routingTask, options.providerConfig, options.codeProvider, options.providerOptions,
-      allowed, manual, input?.action === "start" ? input.effort : undefined)
+      allowed, manual, input?.action === "start" ? input.effort : undefined, connections)
     if (!resolved) return yield* Effect.fail<WorkflowFailure>({ code: "provider-unconfigured" })
     const model = resolved.config
     return yield* Effect.gen(function* () {
-      const reservation = yield* store.code.begin(run, resolved.route, resume).pipe(
+      const route = input?.action === "start" && input.batch ? { ...resolved.route, batch: input.batch } : resolved.route
+      const reservation = yield* store.code.begin(run, route, resume).pipe(
         Effect.mapError(startFailure),
       )
       if (!reservation.fresh) return receiptResponse(reservation.receipt)
@@ -233,9 +265,9 @@ export function codeExecutionHttp(
       const fiber = yield* runCodeExecution(repoRoot, { ...run, task }, reservation.receipt, model,
         (phase) => store.code.progress(run, model.provider, startedAt, phase), (ready) => { retained = ready },
         (entry) => store.code.checkpoint(runId, startedAt, entry), reservation.checkpoint, options.providerOptions,
-        reservation.reservedBranch).pipe(
+        reservation.reservedBranch, connections).pipe(
         Effect.timeoutOrElse({
-          duration: "100 seconds",
+          duration: reservation.receipt.batch ? "8 minutes" : "100 seconds",
           orElse: () => Effect.succeed({ ...reservation.receipt, phase: undefined, status: "failed", failure: "execution-timeout" } satisfies CodeReceipt),
         }),
         Effect.onExit((exit) => finish(retained ?? (Exit.isSuccess(exit) ? exit.value : {

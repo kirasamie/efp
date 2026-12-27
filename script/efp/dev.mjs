@@ -40,7 +40,7 @@ if (process.argv[2] === "server" && workspace !== repo) {
   if (env.EFP_WORKFLOW_REPO === resolve(repo) &&
       (env.EFP_WORKFLOW_TEST_COMMANDS_JSON ?? local.EFP_WORKFLOW_TEST_COMMANDS_JSON) === undefined) {
     env.EFP_WORKFLOW_TEST_COMMANDS_JSON = JSON.stringify([{
-      label: "Syntax of staged JS, TS and JSON", command: process.execPath, args: [resolve(repo, "script/efp/verify-staged.mjs")],
+      label: "Staged syntax and Bun test bindings", command: process.execPath, args: [resolve(repo, "script/efp/verify-staged.mjs")],
     }])
   }
 }
@@ -58,6 +58,10 @@ const modes = {
     ...args,
   ],
   workflow: ["run", "--cwd", "packages/app", "dev:workflow", ...args],
+  "workflow-task": [
+    "--no-env-file", "--no-install", "packages/core/script/efp/workflow-task.ts",
+    ...args.map((path) => resolve(caller, path)),
+  ],
   "workflow-pr": ["--no-env-file", "--no-install", "packages/core/script/efp/workflow-pr.ts", ...args],
   "workflow-build": ["run", "--cwd", "packages/app", "build:workflow", ...args],
   test: [
@@ -67,6 +71,7 @@ const modes = {
     "../../script/efp/launch.test.ts",
     "./script/efp/regression.test.ts",
     "./script/efp/workflow-server.test.ts",
+    "./script/efp/workflow-task.test.ts",
     "./script/efp/workflow/git-start.test.ts",
     "./script/efp/workflow/run-history.test.ts",
     "./script/efp/workflow/run-events.test.ts",
@@ -77,6 +82,8 @@ const modes = {
     "./script/efp/workflow/provider-text.test.ts",
     "./script/efp/workflow/provider-flow.test.ts",
     "./script/efp/workflow/code-execution-flow.test.ts",
+    "./script/efp/workflow/code-batch-flow.test.ts",
+    "./script/efp/workflow/code-connections.test.ts",
     "./script/efp/workflow/code-verification-flow.test.ts",
     "./script/efp/workflow/code-workspace.test.ts",
     "./script/efp/workflow/provider-observation.test.ts",
@@ -102,6 +109,20 @@ function runBun(command, childEnv = env) {
     console.error("Bun not found. Install the native Bun executable and add it to PATH.")
   else if (result.error) console.error(result.error.message)
   return result.status ?? 1
+}
+
+/** Both CLIs address the same local Workflow. Only publication needs gh's config directories. */
+function runWorkflowCli(mode) {
+  const child = Object.fromEntries(Object.entries(env).filter(([key]) =>
+    /^(?:path|pathext|systemroot|windir|comspec|systemdrive|tmp|temp|tmpdir|homedrive|homepath|userprofile|home)$/i.test(key) ||
+      (mode === "workflow-pr" && /^(?:appdata|localappdata|xdg_config_home|gh_config_dir)$/i.test(key)),
+  ))
+  const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
+  for (const key of ["EFP_WORKFLOW_REPO", "EFP_WORKFLOW_PORT", "EFP_WORKFLOW_WEB_ORIGIN"]) {
+    const value = env[key] ?? local[key]
+    if (value !== undefined) child[key] = value
+  }
+  return runBun(modes[mode], child)
 }
 
 /** Starts source Desktop with a persistent profile separate from installed OpenCode. */
@@ -210,8 +231,9 @@ const mode = process.argv[2]
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
+else if (mode === "workflow-task" || mode === "workflow-pr") process.exitCode = runWorkflowCli(mode)
 else {
   const cmd = modes[mode]
-  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-demo, desktop-build, server, workflow, workflow-pr, workflow-build or test")
+  if (!Array.isArray(cmd)) throw new Error("Expected client, desktop, desktop-demo, desktop-build, server, workflow, workflow-task, workflow-pr, workflow-build or test")
   process.exitCode = runBun(cmd)
 }

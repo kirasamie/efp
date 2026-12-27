@@ -1,13 +1,14 @@
 import type { WorkflowRun, WorkflowRunClarification, WorkflowRunEvent, WorkflowRunReport } from "@opencode/schema/efp-workflow"
 import { showToast, toaster } from "@opencode/ui/toast"
 import { Effect, ManagedRuntime, Result } from "effect"
-import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { canPrepareRetry, type CodeExecution } from "../model/code-execution-client"
 import { GitStartClient, gitStartHttpLayer, readGitClarification, readGitReport, readGitRun } from "../model/git-start-client"
-import { CodeExecutionPanel, executionFailure } from "./code-execution-panel"
+import { CodeExecutionPanel, CodeRepair, executionFailure } from "./code-execution-panel"
+import { PublicationPanel } from "./github-pr-panel"
 import { HumanReviewPanel } from "./human-review-panel"
 import { VerificationPanel } from "./verification-panel"
-import { codeStatus, liveStage, liveStageGroups, liveStageStates, type LiveStageId, type StageState } from "./live-stages"
+import { codeStatus, liveStage, liveStageGroups, liveStageStates, pipelineTaskTitle, type LiveStageId, type StageState } from "./live-stages"
 import { WorkflowLink, useWorkflowNavigation } from "./navigation"
 import { historyHref, retryHref, runHref } from "./route"
 import { RunClarification } from "./run-clarification"
@@ -38,6 +39,12 @@ export function LivePipeline(props: { runId?: string }) {
   const runtime = ManagedRuntime.make(gitStartHttpLayer)
   const [refresh, setRefresh] = createSignal(0)
   const [evidenceRefresh, setEvidenceRefresh] = createSignal(0)
+  const [receiptRefresh, refreshReceipt] = createSignal(0)
+
+  // A report may have recorded a PR check. Re-read only local evidence on return, never poll GitHub.
+  createEffect(on(() => navigation.route().view, (view, previous) => {
+    if (previous && view === "pipeline") refreshReceipt((value) => value + 1)
+  }))
   const [runDetails, setRunDetails] = createSignal<WorkflowRun>()
   const [clarification, setClarification] = createSignal<WorkflowRunClarification>()
   const run = createMemo(() => {
@@ -55,6 +62,7 @@ export function LivePipeline(props: { runId?: string }) {
   const [view, setView] = createSignal<"idle" | "loading" | "ready" | "partial" | "missing" | "failure">("idle")
   const [selection, select] = createSignal<LiveStageId>(props.runId ? "code" : "intake")
   const stage = () => liveStage(selection())
+  const title = createMemo(() => pipelineTaskTitle(run()?.task ?? "Пайплайн Workflow"))
   const states = createMemo(() => liveStageStates(run(), execution(), events()))
   const verified = () => Object.values(states()).filter((status) => status === "passed").length
   const total = liveStageGroups.reduce((count, group) => count + group.stages.length, 0)
@@ -90,6 +98,12 @@ export function LivePipeline(props: { runId?: string }) {
   /** Prefers a recorded execution outcome over the run's intake status. */
   function summary() {
     const receipt = execution()
+    if (receipt?.publication && receipt.humanReview?.decision === "accept") {
+      const pr = "PR №" + receipt.publication.pullNumber
+      if (states().pr === "passed") return pr + " · проверки пройдены"
+      if (states().pr === "failed") return pr + " · нужны исправления"
+      return pr + " · нет подтверждения"
+    }
     if (receipt?.humanReview?.decision === "accept") return "Правка принята вручную"
     if (receipt?.humanReview?.decision === "request-changes") return "Правка возвращена на доработку"
     if (receipt?.verification?.status === "failed") return "Проверки не пройдены"
@@ -165,11 +179,13 @@ export function LivePipeline(props: { runId?: string }) {
   /** Re-reads the journal and token counts on receipt transitions without restarting execution. */
   function receive(next: CodeExecution) {
     const previous = execution()
+    if (previous?.publication && (!next.publication || previous.publication.snapshot.checkedAt > next.publication.snapshot.checkedAt)) return
     if (previous?.humanReview && !next.humanReview) return
     if (previous?.verification && !next.verification) return
     if (previous?.audit && (!next.audit || (previous.audit.status !== "running" && next.audit.status === "running"))) return
     if ((previous?.verification?.status === "passed" || previous?.verification?.status === "failed") &&
       next.verification?.status === "running") return
+    if (!previous && next.publication && selection() === "code") select("pr")
     setExecution(next)
     const failedStage = next.failure === "interrupted" ? undefined : executionFailureStage(previous, next)
     if (previous?.status === "running" && next.failure === "interrupted") {
@@ -230,9 +246,15 @@ export function LivePipeline(props: { runId?: string }) {
   return (
     <section class="live-pipeline" aria-labelledby="live-pipeline-title" aria-busy={view() === "loading"}>
       <div class="overview">
-        <div>
+        <div class="pipeline-task">
           <div class="breadcrumb">Сервис сопровождения</div>
-          <h1 id="live-pipeline-title">{run()?.task ?? "Пайплайн Workflow"}</h1>
+          <h1 id="live-pipeline-title">{title()}</h1>
+          <Show when={run()?.task && run()?.task !== title()}>
+            <details class="pipeline-task-source">
+              <summary>Задание целиком</summary>
+              <p>{run()?.task}</p>
+            </details>
+          </Show>
           <Show when={run()} fallback={<p>Создай задачу выше или выбери сохранённый запуск из истории.</p>}>
             {(current) => <p>Запуск <code>{current().runId.slice(0, 8)}</code> · {clock.format(current().createdAt)}</p>}
           </Show>
@@ -309,7 +331,10 @@ export function LivePipeline(props: { runId?: string }) {
                 <dt>Исходный SHA</dt><dd><code>{current().baseRevision}</code></dd>
               </dl>}
             </Show>
-            <Show when={states()[selection()] === "pending" && selection() !== "code" && selection() !== "analysis"}>
+            <Show when={selection() === "pr" && props.runId} keyed>
+              {(id) => <PublicationPanel runId={id} receipt={execution()} onReceipt={receive} />}
+            </Show>
+            <Show when={states()[selection()] === "pending" && selection() !== "pr" && selection() !== "code" && selection() !== "analysis"}>
               <p class="pipeline-inspector-empty">Подтверждённого результата пока нет.</p>
             </Show>
             <Show when={run()?.runId} keyed>
@@ -319,7 +344,7 @@ export function LivePipeline(props: { runId?: string }) {
             </Show>
             <Show when={run()?.runId} keyed>
               {(runId) => <div hidden={selection() !== "code"}>
-                <CodeExecutionPanel runId={runId} canStart={run()?.status === "accepted"} refresh={refresh()} onReceipt={receive} />
+                <CodeExecutionPanel runId={runId} evidence={execution()} canStart={run()?.status === "accepted"} refresh={refresh() + receiptRefresh()} onReceipt={receive} />
               </div>}
             </Show>
             <Show when={props.runId}>
@@ -336,6 +361,13 @@ export function LivePipeline(props: { runId?: string }) {
                 </div>}
               </Show>}
             </Show>
+            <Show when={!clarification()?.checkpoint && run()}>{(parent) => (
+              <Show when={execution()}>{(current) => (
+                <div hidden={!["code", "tests", "review"].includes(selection())}>
+                  <CodeRepair parent={parent()} receipt={current()} />
+                </div>
+              )}</Show>
+            )}</Show>
             <Show when={props.runId}>
               {(runId) => <nav class="toolbar-actions live-pipeline-links" aria-label="Данные запуска">
                 <WorkflowLink class="button" href={historyHref(runId())}>Карточка</WorkflowLink>

@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect"
 import { GithubPrService } from "./github-pr-service"
 import { isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import { RunService, startFailure } from "./run-service"
+import { RunStore } from "./run-store"
 
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeInput = Schema.decodeUnknownEffect(WorkflowGithubPrRequest, { onExcessProperty: "error" })
@@ -14,7 +15,7 @@ export function githubPrHttp(
   request: Request,
   rawId: string,
   webOrigin: string,
-): Effect.Effect<Response, WorkflowFailure, RunService | GithubPrService> {
+): Effect.Effect<Response, WorkflowFailure, RunService | RunStore | GithubPrService> {
   if (request.method !== "POST") {
     return Effect.succeed(new Response(null, { status: 405, headers: { ...localHeaders, Allow: "POST" } }))
   }
@@ -30,7 +31,9 @@ export function githubPrHttp(
     const runs = yield* RunService
     const run = yield* runs.get(runId).pipe(Effect.mapError(startFailure))
     const github = yield* GithubPrService
-    const snapshot = yield* github.inspect(input, run.branch)
+    const snapshot = yield* github.inspect(input, run.branch, run.baseRevision)
+    const store = yield* RunStore
+    yield* store.code.publication(run, { ...input, snapshot }).pipe(Effect.mapError(startFailure))
     return Response.json(snapshot, { headers: localHeaders })
   })
 }

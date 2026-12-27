@@ -15,6 +15,7 @@ import {
 import { readDesktopTraceConfig, type DesktopTraceConfig } from "./workflow/desktop-trace-source"
 import { startWorkflowRoutes } from "./workflow/start-http"
 import { readManualModels } from "./workflow/code-provider"
+import { readCodeConnections, type CodeConnections } from "./workflow/code-connections"
 import type { ManualModels } from "./workflow/code-receipt"
 
 const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
@@ -32,6 +33,7 @@ export function startWorkflowServer(
     readonly dbPath?: string
     readonly providerConfig?: ProviderTextConfig
     readonly codeProvider?: ProviderTextConnection
+    readonly codeConnections?: CodeConnections
     readonly manualModels?: ManualModels
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
@@ -49,6 +51,7 @@ export function startWorkflowServer(
     dbPath: process.env.EFP_WORKFLOW_DB,
     providerConfig: readProviderTextConfig(process.env),
     codeProvider: readProviderTextConnection(process.env),
+    codeConnections: readCodeConnections(process.env),
     manualModels: readManualModels(process.env.EFP_WORKSPACE_ROOT),
     observationConfig: readProviderObservationConfig(process.env),
     routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
@@ -115,7 +118,9 @@ if (import.meta.main) {
   const port = Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid EFP_WORKFLOW_PORT")
   const localServer = startWorkflowServer(port)
-  // The trace adapter has already captured its credential as a Redacted value.
+  // Server adapters retain redacted credentials. Never forward child-role keys to subprocesses.
   delete process.env.EFP_WORKFLOW_OPENCODE_PASSWORD
+  delete process.env.EFP_DEVELOPER_AI_API_KEY
+  delete process.env.EFP_REVIEWER_AI_API_KEY
   console.log("EFP workflow:", localServer.url.href)
 }

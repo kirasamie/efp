@@ -2,6 +2,18 @@ import type { WorkflowRun, WorkflowRunEvent } from "@opencode/schema/efp-workflo
 import type { CodeExecution } from "../model/code-execution-client"
 import type { CodeOperation } from "./code-execution-machine"
 
+/** Keep the first meaningful line or sentence visible above the workflow, preserving the full input separately. */
+export function pipelineTaskTitle(task: string) {
+  const firstLine = task.split(/\r?\n/, 1)[0].trim()
+  const line = Array.from(firstLine)
+  if (line.length <= 104) return firstLine
+  const segment = line.slice(0, 100).join("")
+  const sentence = segment.match(/^.{16,}?[.!?](?=\s)/u)?.[0]
+  if (sentence) return sentence
+  const space = segment.lastIndexOf(" ")
+  return (space > 56 ? segment.slice(0, space) : segment).trimEnd() + "…"
+}
+
 export const liveStageGroups = [
   { title: "Подготовка", stages: [
     { id: "intake", title: "Постановка задачи", role: "Координатор", detail: "Запись задачи, исходной ревизии и ветки запуска." },
@@ -58,6 +70,33 @@ export function codeStatus(receipt: CodeExecution, operation?: CodeOperation) {
   return receipt.review === "accepted" ? "Правка принята AI-ревью" : "Diff подготовлен · соответствие задаче не проверено"
 }
 
+/** Bind a direct GitHub PR page to the stored number. Action runs and comment links are not PR identities. */
+function publicationLink(publication: NonNullable<CodeExecution["publication"]>) {
+  const url = publication.snapshot.pullUrl
+  if (!url) return
+  const match = /^https:\/\/github\.com\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)\/pull\/([1-9]\d*)$/.exec(url)
+  if (!match || match[3] !== String(publication.pullNumber) || new URL(url).href !== url) return
+  return url
+}
+
+/** A PR inspection certifies a particular accepted head only. No subsequent delivery stage follows from it. */
+export function publicationView(execution?: CodeExecution): { stage: StageState; text: string; href?: string } {
+  const publication = execution?.publication
+  if (!publication || execution?.humanReview?.decision !== "accept")
+    return { stage: "pending", text: "Для принятой правки пока нет сохранённой проверки PR." }
+
+  const snapshot = publication.snapshot
+  const href = publicationLink(publication)
+  if (snapshot.state === "stale" || (snapshot.headSha && snapshot.headSha !== publication.headSha))
+    return { stage: "failed", text: "SHA ветки PR изменился. Проверь актуальный коммит в отчёте.", href }
+  if (snapshot.state === "blocked") return { stage: "failed", text: "Есть блокирующие замечания или ошибки CI.", href }
+  if (snapshot.state === "unavailable") return { stage: "pending", text: "Результат проверки недоступен.", href }
+  if (!href || snapshot.headSha !== publication.headSha)
+    return { stage: "pending", text: "Номер PR или SHA не подтверждён.", href }
+  if (snapshot.state === "passed") return { stage: "passed", text: "Проверки PR пройдены для указанного коммита.", href }
+  return { stage: "active", text: "Проверки ещё идут.", href }
+}
+
 /** Projects verified facts only. A prepared diff does not imply tests, CI or release. */
 export function liveStageStates(
   run?: Pick<WorkflowRun, "status">,
@@ -93,7 +132,7 @@ export function liveStageStates(
     tests: execution?.verification?.status === "passed" ? "passed" :
       execution?.verification?.status === "running" ? "active" :
         execution?.verification?.status === "failed" ? "failed" : "pending",
-    pr: "pending",
+    pr: publicationView(execution).stage,
     deploy: "pending",
     regression: "pending",
     approval: "pending",

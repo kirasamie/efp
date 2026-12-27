@@ -11,6 +11,8 @@ export class CodeRuntimeError extends Schema.TaggedError<CodeRuntimeError>()("Co
 export interface CodeRequest {
   readonly directory: string
   readonly role: CodeSession["role"]
+  /** Zero-based assignment for a decomposed developer step. Other roles omit it. */
+  readonly workerIndex?: number
   readonly text: string
   readonly output: Schema.Constraint
   readonly system: string
@@ -26,8 +28,10 @@ export interface CodeAgent {
   readonly send: (request: CodeRequest) => Effect.Effect<ProviderTextResult, CodeRuntimeError>
 }
 
+/** Per-role overrides bind whole trusted connections, never individual credentials. */
 export interface CodeHostOptions {
   readonly receipt: CodeReceipt
+  readonly connections?: Partial<Record<CodeSession["role"], ProviderTextConfig>>
   readonly audit?: boolean
 }
 

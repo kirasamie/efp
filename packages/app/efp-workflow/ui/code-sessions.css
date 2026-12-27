@@ -49,3 +49,58 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 5px 8px;
 }
+
+.clarification-panel .code-batch-toggle {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--v2-text-text-base);
+}
+.code-batch-toggle input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.code-batch summary {
+  cursor: pointer;
+  color: var(--v2-text-text-base);
+}
+.clarification-panel .code-batch p {
+  margin: 0;
+  color: var(--muted);
+}
+.clarification-panel .code-batch .error-notice {
+  color: var(--v2-state-fg-danger);
+}
+.code-batch details {
+  min-width: 0;
+}
+.clarification-panel .code-batch details > :not(summary) {
+  margin-top: 8px;
+}
+.clarification-panel .code-batch textarea {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 60px;
+  font-family: var(--mono);
+}
+.code-plan ol {
+  margin: 0;
+  padding-inline-start: 1.5em;
+}
+.code-plan li {
+  padding-block: 6px;
+}
+.code-plan li + li {
+  border-top: 1px solid var(--line);
+}
+.code-usage {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  padding-block: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.code-usage strong {
+  color: var(--v2-text-text-base);
+}

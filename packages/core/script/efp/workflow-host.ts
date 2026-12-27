@@ -8,7 +8,7 @@ import { Location } from "@opencode/schema/location"
 import { Model } from "@opencode/schema/model"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Effect, Layer, Semaphore, Stream } from "effect"
 import { EmbeddedHost } from "../../../sdk/src/internal/host"
 import { Config } from "../../src/config"
 import { llmClient } from "../../src/effect/app-node-platform"
@@ -16,7 +16,7 @@ import { SessionExecution } from "../../src/session/execution"
 import { SessionRunnerModel } from "../../src/session/runner/model"
 import type { Session } from "../../src/session"
 import { CodeRuntimeError, type CodeAgent, type CodeRequest, type CodeHostOptions } from "./workflow/code-runtime"
-import type { CodeSession } from "./workflow/code-receipt"
+import { validCodeSessionPrefix, type CodeSession } from "./workflow/code-receipt"
 import { makeProviderText, type ProviderTextConfig, type ProviderTextOptions, type ProviderTextResult } from "./workflow/provider-text"
 
 const unavailable = () => new CodeRuntimeError({ code: "opencode-unavailable" })
@@ -60,6 +60,7 @@ function transport(select: RoleConfig, options?: ProviderTextOptions) {
       const job = active
       const user = input.messages.findLast((message) => message.role === "user")
       if (!job || job.sent) return yield* denied()
+      // A model reference can be identical across connections. Only the admitted role selects credentials.
       const config = select(job.request.role)
       if (input.model.id !== config.model || input.model.provider !== config.provider ||
           !user || user.id !== job.id) return yield* denied()
@@ -120,16 +121,35 @@ function workflowModel(select: RoleConfig) {
   return { models, layer }
 }
 
+/** Legacy developers have their own unnumbered slot, distinct from worker zero. */
+function sessionKey(step: Pick<CodeSession, "role" | "workerIndex">) {
+  return step.workerIndex === undefined ? step.role : `${step.role}:${step.workerIndex}`
+}
+
+/** Admit only the next step, including after a checkpoint. Review closes the session family. */
+function canDispatch(traces: ReadonlyMap<string, CodeSession>, request: CodeRequest, reusePlan = false) {
+  if (!validCodeSessionPrefix([...traces.values()], reusePlan) || traces.has("reviewer")) return false
+  if (request.role !== "developer" && request.workerIndex !== undefined) return false
+  if (traces.get("decision")?.stepIds.length !== (reusePlan ? 1 : 2)) return request.role === "decision"
+  if (request.role === "reviewer") return traces.size >= 2
+  if (request.role !== "developer") return false
+  if (request.workerIndex === undefined) return traces.size === 1
+  return !traces.has("developer") && request.workerIndex === traces.size - 1 && request.workerIndex < 4
+}
+
 /** One in-memory SDK host per attempt. It closes before its private profile is removed. */
 export const openCodeAgent = Effect.fnUntraced(function* (config: ProviderTextConfig, options?: ProviderTextOptions, mode?: CodeHostOptions) {
   const profile = yield* Effect.acquireRelease(
     Effect.tryPromise({ try: () => mkdtemp(join(tmpdir(), "efp-workflow-host-")), catch: unavailable }),
     (directory) => Effect.tryPromise(() => rm(directory, { force: true, recursive: true })).pipe(Effect.ignore),
   )
-  const select: RoleConfig = (role) => ({
-    ...config, model: mode?.receipt.models?.[role] ?? config.model,
-    responseFormat: mode?.receipt.manual?.[role] ? undefined : config.responseFormat,
-  })
+  const select: RoleConfig = (role) => {
+    const selected = mode?.connections?.[role] ?? config
+    return {
+      ...selected, model: mode?.receipt.models?.[role] ?? selected.model,
+      responseFormat: mode?.receipt.manual?.[role] ? undefined : selected.responseFormat,
+    }
+  }
   const connection = transport(select, options)
   const model = workflowModel(select)
   const permissions = [{ action: "*", resource: "*", effect: "deny" }] as const
@@ -158,11 +178,20 @@ export const openCodeAgent = Effect.fnUntraced(function* (config: ProviderTextCo
     (host) => Effect.promise(host.close),
   )
   const sessions = host.sessions
-  const members = new Map<CodeSession["role"], Session.Info>()
-  const traces = new Map<CodeSession["role"], CodeSession>()
-  if (!mode?.audit) for (const trace of mode?.receipt.sessions ?? []) traces.set(trace.role, trace)
+  const members = new Map<string, Session.Info>()
+  const traces = new Map<string, CodeSession>()
+  if (!mode?.audit) for (const trace of mode?.receipt.sessions ?? []) {
+    const key = sessionKey(trace)
+    if (traces.has(key)) return yield* incomplete()
+    traces.set(key, trace)
+  }
+  // Serialize admission, dispatch and both journal writes under the host's single transport grant.
+  const gate = yield* Semaphore.make(1)
   const send = Effect.fnUntraced(function* (request: CodeRequest) {
-    const { role, directory } = request
+    const { role, directory, workerIndex } = request
+    const key = sessionKey(request)
+    if (mode?.audit ? key !== "reviewer" || traces.size !== 0 : !canDispatch(traces, request, mode?.receipt.repair?.reusePlan))
+      return yield* incomplete()
     // Restore only the parent identity. Each provider turn receives a self-contained, validated input.
     const restored = traces.get("decision")
     if (restored && !members.has("decision")) {
@@ -173,21 +202,20 @@ export const openCodeAgent = Effect.fnUntraced(function* (config: ProviderTextCo
       members.set("decision", decision)
     }
     const parent = members.get("decision")
-    if (mode?.audit ? role !== "reviewer" : role !== "decision" && !parent) return yield* incomplete()
-    const previous = traces.get(role)
-    if (previous && (role !== "decision" || previous.messageIds.length >= 2)) return yield* incomplete()
-    const session = members.get(role) ?? (yield* sessions.create({
+    const previous = traces.get(key)
+    const session = members.get(key) ?? (yield* sessions.create({
       ...(parent ? { parentID: parent.id } : { location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) }),
-      model: model.models[role].ref, permissions, title: "Workflow / " + role,
+      model: model.models[role].ref, permissions, title: "Workflow / " + key,
     }).pipe(Effect.mapError(unavailable)))
-    members.set(role, session)
+    members.set(key, session)
     const sessionID = session.id
     const prompt = yield* sessions.prompt({ sessionID, text: request.text, resume: false }).pipe(Effect.mapError(incomplete))
     const trace = {
-      role, sessionId: sessionID, ...(session.parentID && { parentSessionId: session.parentID }),
+      ...previous, role, ...(workerIndex !== undefined && { workerIndex }),
+      sessionId: sessionID, ...(session.parentID && { parentSessionId: session.parentID }),
       messageIds: [...(previous?.messageIds ?? []), prompt.id], stepIds: previous?.stepIds ?? [],
     }
-    traces.set(role, trace)
+    traces.set(key, trace)
     yield* request.record([...traces.values()]).pipe(Effect.mapError(incomplete))
     const job: Dispatch = { id: prompt.id, request, sent: false }
     yield* connection.run(job, sessions.resume(sessionID).pipe(Effect.andThen(sessions.wait(sessionID)))).pipe(
@@ -205,9 +233,9 @@ export const openCodeAgent = Effect.fnUntraced(function* (config: ProviderTextCo
       return yield* incomplete()
     const text = reply.content.map((part) => part.type === "text" ? part.text : "").join("")
     if (!text || text !== job.result.text) return yield* incomplete()
-    traces.set(role, { ...trace, stepIds: [...trace.stepIds, reply.id] })
+    traces.set(key, { ...trace, stepIds: [...trace.stepIds, reply.id] })
     yield* request.record([...traces.values()]).pipe(Effect.mapError(incomplete))
     return { text, usage: job.result.usage }
   })
-  return { send } satisfies CodeAgent
+  return { send: (request) => gate.withPermit(send(request)) } satisfies CodeAgent
 })

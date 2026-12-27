@@ -1,9 +1,12 @@
+import type { WorkflowRun } from "@opencode/schema/efp-workflow"
 import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution, type CodeSelection } from "../model/code-execution-client"
-import { codeView, transitionCode, type CodeOperation, type CodeState } from "./code-execution-machine"
-import { CodeSessions, CodeStart, PinnedModels } from "./code-sessions"
+import { codeView, repairReason, transitionCode, transitionRepair, type RepairState, type CodeOperation, type CodeState } from "./code-execution-machine"
+import { CodeCosts, CodePlan, CodeSessions, CodeStart, PinnedModels } from "./code-sessions"
 import { codeStatus } from "./live-stages"
+import { useWorkflowNavigation } from "./navigation"
+import { runHref } from "./route"
 import "./run-clarification.css"
 
 /** Explains actionable server failures with user-facing language. */
@@ -14,6 +17,8 @@ export function executionFailure(code: string | undefined) {
       return "Проверь подключение AI API и доступность выбранных моделей на сервере Workflow."
     case "checkpoint-mismatch":
       return "Сохранённые шаги не соответствуют текущей задаче. Подготовь новую попытку."
+    case "invalid-assignment":
+      return "План не распределяет файлы по исполнителям однозначно. Изменения не применены."
     case "invalid-proposal":
       return "Модель вернула правку, которую сервер не смог безопасно применить."
     case "no-changes":
@@ -51,11 +56,86 @@ export function executionFailure(code: string | undefined) {
   }
 }
 
+const feedbackLabels = {
+  operator: "Вы запросили доработку",
+  review: "Общее ревью отклонило правку",
+  test: "Проверки завершились ошибкой",
+  audit: "Итоговое ревью запросило изменения",
+  ci: "Проверки CI завершились ошибкой",
+}
+
+/** Preparing a linked branch is idempotent and never starts the paid execution. */
+export function CodeRepair(props: { parent: WorkflowRun; receipt: CodeExecution }) {
+  const navigation = useWorkflowNavigation()
+  const controller = new AbortController()
+  const [state, setState] = createSignal<RepairState>({ type: "ready" })
+  const status = () => state().type
+
+  const reason = () => props.parent.status === "accepted" && props.receipt.attemptId === props.parent.runId &&
+    props.receipt.revision === props.parent.baseRevision && repairReason(props.receipt, props.parent.retryOf)
+
+  onCleanup(() => {
+    setState((current) => transitionRepair(current, { type: "dispose" }))
+    controller.abort()
+  })
+
+  /** A late reply cannot navigate away from another run or a different page. */
+  async function prepare() {
+    const source = reason()
+
+    if (!source) return
+    const before = state()
+    const request = transitionRepair(before, { type: "prepare" })
+
+    if (request === before) return
+    const parent = props.parent
+    setState(request)
+
+    const result = await Effect.runPromise(
+      Effect.flatMap(CodeExecutionClient, (client) => client.repair(parent, source)).pipe(
+        Effect.provide(codeExecutionHttpLayer), Effect.timeout("30 seconds"), Effect.result,
+      ),
+      { signal: controller.signal },
+    ).catch(() => undefined)
+
+    if (controller.signal.aborted || state() !== request) return
+
+    if (!result || Result.isFailure(result)) return setState(transitionRepair(request, { type: "failed" }))
+    setState(transitionRepair(request, { type: "prepared" }))
+    const route = navigation.route()
+
+    if (route.runId === parent.runId && route.view === "pipeline" && reason() === source)
+      navigation.navigate(runHref(result.success.runId))
+  }
+
+  return (
+    <Show when={reason()}>{(source) => (
+      <section class="clarification-panel" aria-label="Доработка по замечаниям" aria-busy={status() === "pending"}>
+        <h3>{feedbackLabels[source()]}</h3>
+        <Show when={source() === "operator"}>
+          <p>При запуске доработки модели получат ваш комментарий и предыдущую версию правки. Проверьте текст перед отправкой.</p>
+          <p>{props.receipt.humanReview?.comment}</p>
+        </Show>
+        <Show when={source() === "audit" && props.receipt.audit?.comment}>{(comment) => <p>{comment()}</p>}</Show>
+        <p>Подготовка создаст связанную ветку с тем же заданием, файлами и моделями. Токены на этом шаге не расходуются.</p>
+        <p>Запуск доработки подтверждается отдельно и оплачивается повторно.</p>
+        <Show when={status() === "failed"}>
+          <p role="alert" class="error-notice">Подготовку не удалось подтвердить. Проверь исходную ветку и состояние запуска. Повторный запрос откроет ту же доработку.</p>
+        </Show>
+        <button type="button" class="button" disabled={status() === "pending"} onClick={() => void prepare()}>
+          {status() === "pending" ? "Готовим доработку…" : "Подготовить доработку"}
+        </button>
+      </section>
+    )}</Show>
+  )
+}
+
 /** Shows coding progress and requests execution only after an explicit user action. */
 export function CodeExecutionPanel(props: {
   runId: string
   canStart: boolean
   refresh?: number
+  evidence?: CodeExecution
   onReceipt?: (receipt: CodeExecution) => void
 }) {
   const runtime = ManagedRuntime.make(codeExecutionHttpLayer)
@@ -63,19 +143,29 @@ export function CodeExecutionPanel(props: {
   const [state, setState] = createSignal<CodeState>({ type: "idle" })
   const view = createMemo(() => codeView(state()))
   const receipt = () => view().receipt
+  const costs = () => props.evidence ?? receipt()
+
   const requestError = createMemo(() => {
     const failure = view().failed
+
     if (!failure) return
+
     if (failure.method === "stop") return "Остановка правки не подтверждена. Обнови состояние перед повторной командой."
+
     if (failure.code === "provider-unconfigured") return executionFailure(failure.code)
-    if (failure.method === "start" && failure.code === "invalid-input") return "Проверь задание и обнови список моделей."
+
+    if (failure.method === "start" && failure.code === "invalid-input") return "Проверь задание, пути файлов и доступность выбранных моделей."
+
     if (failure.method === "pause" || failure.method === "resume")
       return "Сервер не подтвердил смену состояния. Обнови состояние перед повторной командой."
     const code = failure.code
+
     if (!code || code === "invalid-response" || code === "network-unavailable" || code === "service-unavailable")
       return "Не удалось получить состояние. Обнови его перед повторным запуском."
+
     return executionFailure(code)
   })
+
   let poll: ReturnType<typeof setTimeout> | undefined
 
   onCleanup(() => {
@@ -90,24 +180,36 @@ export function CodeExecutionPanel(props: {
     if ((method === "start" || method === "resume" || method === "suggest") && !props.canStart) return
     const before = state()
     const next = transitionCode(before, { type: "request", method })
+
     if (next === before || next.type !== "loading") return
     setState(next)
+
     if (before.type === "loading") return
     clearTimeout(poll)
     const request = next.request
+
     const program = Effect.flatMap(CodeExecutionClient, (client) =>
-      method === "start" ? client.start(props.runId, models) : client[method](props.runId))
+      method !== "start" ? client[method](props.runId)
+        : next.receipt?.repair ? client.startRepair(props.runId) : client.start(props.runId, models))
       .pipe(Effect.timeout("30 seconds"), Effect.result)
+
     const result = await runtime.runPromise(program, { signal: controller.signal }).catch(() => undefined)
     const current = state()
+
     if (current.type !== "loading" || current.request !== request) return
+
     const settled = transitionCode(current, result && Result.isSuccess(result)
       ? { type: "response", request, receipt: result.success }
       : { type: "failure", request, code: result && "code" in result.failure ? result.failure.code : undefined })
+
     setState(settled)
+
     if (settled.type === "ready") props.onReceipt?.(settled.receipt)
+
     if (state() !== settled) return
+
     if (current.refresh === "queued") return void load("read")
+
     if (view().poll) poll = setTimeout(() => void load("read"), receipt()?.status === "paused" ? 6_000 : 2_000)
   }
 
@@ -122,20 +224,51 @@ export function CodeExecutionPanel(props: {
             {(current) => codeStatus(current(), view().operation)}
           </Show>
         </p>
+        <Show when={receipt()?.repair}>{(repair) => (
+          <div class="code-sessions">
+            <h4>Доработка по замечаниям</h4>
+            <p>{feedbackLabels[repair().reason]} в исходной попытке.</p>
+            <p>{repair().comment}</p>
+            <Show when={repair().pullNumber}>{(number) => <p>PR №{number()}</p>}</Show>
+            <Show when={repair().headSha}>{(sha) => <p>SHA <code>{sha()}</code></p>}</Show>
+            <Show when={receipt()?.status === "pending"}>
+              <p>Замечания сохранены. Доработка ещё не запущена. Файлы, модели и уровень усилий закреплены за исходной попыткой. Новый запуск оплачивается повторно.</p>
+            </Show>
+          </div>
+        )}</Show>
+        <Show when={receipt()?.reviewFeedback}>{(feedback) => (
+          <div class="code-sessions">
+            <h4>{receipt()?.failure === "review-rejected" ? "Замечания общего ревью" : "Комментарий общего ревью"}</h4>
+            <p>{feedback()}</p>
+          </div>
+        )}</Show>
         <Show when={receipt()?.completedSteps !== undefined}>
-          <p>Выполнено шагов модели {receipt()?.completedSteps} из 4</p>
+          <p>Выполнено шагов модели {receipt()?.completedSteps}<Show when={view().total}>{(total) => " из " + total()}</Show></p>
         </Show>
-        <Show when={receipt()?.models}>{(models) => <PinnedModels models={models()} />}</Show>
+        <Show when={receipt()?.models || receipt()?.roleProviders}>
+          <PinnedModels models={receipt()?.models} providers={receipt()?.roleProviders} />
+        </Show>
+        <Show when={receipt()?.batch || receipt()?.subtasks?.length ? receipt() : undefined}>
+          {(current) => <CodePlan receipt={current()} />}
+        </Show>
+        <Show when={(costs()?.usage || costs()?.phaseUsage || costs()?.audit) && costs()}>
+          {(current) => <CodeCosts receipt={current()} />}
+        </Show>
         <Show when={receipt()?.effort}>{(value) => <p>Профиль Auto · {value()}</p>}</Show>
         <Show when={requestError()}>
           <p class="error-notice" role="alert">{requestError()}</p>
           <button type="button" class="button" disabled={view().pending} onClick={() => void load("read")}>Обновить состояние</button>
         </Show>
-        <Show when={props.canStart && view().showStart}>
+        <Show when={props.canStart && (receipt()?.status === "pending" || receipt()?.failure === "no-model")}>
           <p>Workflow передаст задание и подобранные файлы в настроенный AI API. Запрос может расходовать квоту API. Правка сохранится в отдельном рабочем дереве Git.</p>
-          <CodeStart disabled={view().pending} models={receipt()?.manualModels} effortAvailable={receipt()?.effortAvailable}
-            recovery={receipt()?.recovery} suggest={() => void load("suggest")}
-            start={(models) => void load("start", models)} />
+          <Show when={receipt()?.repair} fallback={
+            <CodeStart disabled={view().pending || !view().showStart} models={receipt()?.manualModels} effortAvailable={receipt()?.effortAvailable}
+              recovery={receipt()?.recovery} suggest={() => void load("suggest")}
+              start={(models) => void load("start", models)} />
+          }>
+            <button type="button" class="button" disabled={view().pending || !view().showStart}
+              onClick={() => void load("start")}>Запустить доработку</button>
+          </Show>
         </Show>
         <Show when={view().showStop}>
           <div class="toolbar-actions">

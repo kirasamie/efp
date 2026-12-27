@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { lstatSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { ManualModels, type CodeEffort, type CodeReceipt, type CodeRoute, type ModelSelection } from "./code-receipt"
+import { exposesCodeKey, rolePin, type CodeConnections } from "./code-connections"
 import { RoutingService } from "./routing-service"
 import type { ProviderTextConfig, ProviderTextConnection, ProviderTextOptions } from "./provider-text"
 
@@ -119,14 +120,32 @@ export function readManualModels(root?: string): ManualModels {
 }
 
 const roles = ["decision", "developer", "reviewer"] as const
+/** Preserve the destination fingerprint used by existing single-provider attempts. */
 export function connectionId(config: ProviderTextConnection) {
   return createHash("sha256").update(JSON.stringify([config.provider, config.endpoint])).digest("hex")
 }
 
-/** Resume with the exact IDs and endpoint. Changing credentials is allowed, changing the destination is not. */
-export function savedRoute(config: ProviderTextConnection | undefined, previous: CodeReceipt, allowed: ManualModels) {
-  if (!config || !previous.models || connectionId(config) !== previous.connectionId ||
-    Object.values(previous.manual ?? {}).some((id) => !allowed.some((row) => row.id === id))) return
+/** Preserve the legacy single-destination digest. Multi-provider attempts also pin models and wire options. */
+function pin(config: ProviderTextConnection, route: Pick<CodeRoute, "models" | "manual" | "responseFormat">,
+  connections?: CodeConnections): Pick<CodeRoute, "connectionId" | "roleProviders"> | undefined {
+  const keys = [config, connections?.developer, connections?.reviewer].flatMap((item) => item ? [Redacted.value(item.key)] : [])
+  if (roles.some((role) => !route.models[role] || exposesCodeKey(route.models[role], keys))) return
+  if (!connections) return { connectionId: connectionId(config) }
+  for (const role of ["developer", "reviewer"] as const) {
+    const override = connections[role]
+    if (override && (route.manual?.[role] || override.model !== route.models[role])) return
+  }
+  return rolePin(config, connections, route)
+}
+
+/** Rebuild the saved route without catalog requests, including when opening a separate audit. */
+export function savedRoute(config: ProviderTextConnection | undefined, previous: CodeReceipt, allowed: ManualModels,
+  connections?: CodeConnections) {
+  if (!config || !previous.models ||
+      Object.values(previous.manual ?? {}).some((id) => !allowed.some((row) => row.id === id))) return
+  const saved = pin(config, { models: previous.models, manual: previous.manual, responseFormat: previous.responseFormat }, connections)
+  if (!saved || saved.connectionId !== previous.connectionId ||
+      roles.some((role) => saved.roleProviders?.[role] !== previous.roleProviders?.[role])) return
   return { ...config, model: previous.models.decision, responseFormat: previous.responseFormat }
 }
 
@@ -145,7 +164,7 @@ export function failedCodeRole(receipt: CodeReceipt): keyof ModelSelection | und
 /** Restrict replacement to a new attempt on the same connection, never a pinned server or manual route. */
 export function replacementTarget(parent: CodeReceipt, connection: ProviderTextConnection, allowed: ManualModels) {
   const role = failedCodeRole(parent)
-  if (!role || !parent.models || parent.profile !== "opencode-v2" || parent.effort !== "standard" ||
+  if (!role || parent.roleProviders || parent.batch || !parent.models || parent.profile !== "opencode-v2" || parent.effort !== "standard" ||
       parent.connectionId !== connectionId(connection) || Object.keys(parent.manual ?? {}).length) return
   const current = parent.models[role]
   if (roles.some((key) => parent.models?.[key] !== current) || allowed.some((row) => row.id === current) ||
@@ -176,16 +195,17 @@ export const replacementRoute = Effect.fnUntraced(function* (
 export const resolveCodeRoute = Effect.fnUntraced(function* (
   task: string, configured: ProviderTextConfig | undefined, connection: ProviderTextConnection | undefined,
   transport: ProviderTextOptions | undefined, allowed: ManualModels, manual: ModelSelection = {},
-  effort: CodeEffort = "standard",
+  effort: CodeEffort = "standard", connections?: CodeConnections,
 ) {
   const source = configured ?? connection
-  if (!source || Object.values(manual).some((id) => !allowed.some((row) => row.id === id))) return
+  if (!source || (manual.developer && connections?.developer) || (manual.reviewer && connections?.reviewer) ||
+      Object.values(manual).some((id) => !allowed.some((row) => row.id === id))) return
   const routing = yield* RoutingService
   const catalog = yield* routing.catalog()
   if (effort !== "standard" && catalog.status !== "ready") return
   const assignments: Record<string, string> = {}
   let responseFormat: ProviderTextConfig["responseFormat"]
-  if (roles.some((role) => !manual[role])) {
+  if (!manual.decision || !(manual.developer || connections?.developer) || !(manual.reviewer || connections?.reviewer)) {
     if (catalog.status === "unconfigured") {
       const auto = yield* resolveCodeModel(configured, connection, transport, allowed)
       if (!auto || allowed.some((row) => row.id === auto.model)) return
@@ -204,12 +224,13 @@ export const resolveCodeRoute = Effect.fnUntraced(function* (
   }
   const models = {
     decision: manual.decision ?? assignments.decision,
-    developer: manual.developer ?? assignments.developer,
-    reviewer: manual.reviewer ?? assignments.reviewer,
+    developer: connections?.developer?.model ?? manual.developer ?? assignments.developer,
+    reviewer: connections?.reviewer?.model ?? manual.reviewer ?? assignments.reviewer,
   }
-  if (roles.some((role) => !models[role] || models[role].includes(Redacted.value(source.key)))) return
+  const pinned = pin(source, { models, manual, responseFormat }, connections)
+  if (!pinned) return
   const route: CodeRoute = {
-    providerId: source.provider, modelId: models.decision, models, manual, effort, responseFormat, connectionId: connectionId(source),
+    providerId: source.provider, modelId: models.decision, models, manual, effort, responseFormat, ...pinned,
   }
   return { config: { ...source, model: models.decision, responseFormat }, route }
 })

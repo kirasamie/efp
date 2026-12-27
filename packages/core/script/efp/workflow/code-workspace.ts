@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process"
-import { lstat, mkdtemp, readFile, realpath, rmdir, writeFile } from "node:fs/promises"
+import { lstat, mkdtemp, open, readFile, readdir, realpath, rmdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
 import type { WorkflowRun } from "@opencode/schema/efp-workflow"
 import { maxCodeReviewDiffBytes, type CodeReceipt } from "./code-receipt"
+import { isCodeSourcePath, isNewCodeSourcePath } from "./code-source-path"
+
+export { isCodeSourcePath }
 
 const exec = promisify(execFile)
 const maxFileBytes = 96 * 1024
@@ -15,10 +18,6 @@ const codeRunId = /^[0-9a-z-]{1,80}$/i
 const worktreePrefix = (runId: string) => "efp-code-" + runId + "-"
 const preparedBranch = /^feature\/workflow_[0-9a-f]{64}$/
 const branchFor = (runId: string) => "feature/workflow_code_" + runId.toLowerCase().replaceAll("-", "_")
-const sourceExtension = /\.(?:[cm]?[jt]sx?|css|scss|html|vue|svelte|json|md|txt|py|rs|go|java|kt|sql)$/i
-const privatePath = /(?:^|\/)(?:node_modules|vendor|dist|build|coverage|fixtures?|migrations?|credentials?|secrets?)(?:\/|\.|$)/i
-const executableConfig = /(?:^|\/)(?:package\.json|tsconfig(?:\.[^.]+)?\.json|[^/]*\.config\.[^/]+|[^/]*lock\.[^/]+)$/i
-const windowsReserved = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i
 
 /** Provides bounded source access and fixed verification in one isolated Git worktree. */
 export interface CodeWorkspace {
@@ -26,19 +25,11 @@ export interface CodeWorkspace {
   readonly branch: string
   files(): Promise<readonly string[]>
   read(path: string): Promise<string | undefined>
+  /** Checks an explicit creation candidate, without authorizing future writes to the path. */
+  canCreate?(path: string): Promise<boolean>
   apply(files: readonly { readonly path: string; readonly content: string }[]): Promise<readonly string[]>
   /** Verifies an immutable tree of the staged files and returns a complete text preview when possible. */
-  verify(): Promise<{ readonly changedPaths: readonly string[]; readonly diff?: string }>
-}
-
-/** Restricts edits to source files with unambiguous relative paths on Windows and POSIX. */
-function sourcePath(path: string) {
-  return path.length <= 240 &&
-    path.split("/").every((part) =>
-      /^[a-z0-9_(\[][a-z0-9_().@\[\] -]*$/i.test(part) &&
-      !part.endsWith(".") && !part.endsWith(" ") && !windowsReserved.test(part),
-    ) &&
-    sourceExtension.test(path) && !privatePath.test(path) && !executableConfig.test(path)
+  verify(): Promise<{ readonly changedPaths: readonly string[]; readonly diff?: string; readonly tree?: string }>
 }
 
 /** Makes Git child processes independent of provider credentials and ambient Git overrides. */
@@ -68,6 +59,14 @@ const runGit = async (directory: string, args: readonly string[], signal: AbortS
     env: gitEnvironment(), signal, maxBuffer, windowsHide: true,
     timeout: args[0] === "restore" || (args[0] === "worktree" && args[1] === "remove") ? 60_000 : 10_000,
   })).stdout
+
+/** Read the immutable proposal, never the operator's subsequently edited working copy. */
+export async function previousCodeSource(root: string, tree: string, path: string, signal: AbortSignal) {
+  if (!gitObjectId.test(tree) || !isCodeSourcePath(path)) throw new Error("Invalid repair input")
+  const contents = await runGit(root, ["show", "--no-ext-diff", "--no-textconv", tree + ":" + path], signal, maxFileBytes)
+  if (!contents || contents.includes("\0") || contents.includes("\uFFFD")) throw new Error("Invalid repair source")
+  return contents
+}
 
 /** Checks a real run-owned temporary worktree against the retained patch before and after tests. */
 export async function verifySavedCodeWorkspace(
@@ -113,6 +112,7 @@ export async function withCodeWorkspace<A>(
   signal: AbortSignal,
   reservedBranch?: string,
   recoveryDirectory?: string,
+  beforeCheckout?: (directory: string) => Promise<void>,
 ): Promise<A> {
   if (!gitObjectId.test(baseRevision) || !codeRunId.test(runId)) throw new Error("Invalid worktree identity")
 
@@ -143,7 +143,35 @@ export async function withCodeWorkspace<A>(
   const directory = await realpath(await mkdtemp(join(temporary, worktreePrefix(runId))))
   let created = false
   let registering = false
+  let preparing = true
   let retained = false
+  const written = new Map<string, string>()
+
+  /** Never discard or overwrite an unrelated edit, including untracked and ignored files. */
+  const ownedChanges = async (active: AbortSignal, cleaning = false) => {
+    const status = await git(directory, [
+      "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=none",
+    ], active)
+    if (cleaning && preparing && !written.size) {
+      // The new index was populated separately, before any file was copied. A missing file
+      // is expected during checkout. Modified, foreign or staged content is never discarded.
+      if (status.split("\0").every((record) => !record || record.startsWith(" D"))) return true
+      const entries = await readdir(directory)
+      return entries.length === 1 && entries[0] === ".git" && !(await git(directory, ["ls-files", "--stage"], active))
+    }
+    const allowed = cleaning ? ["M ", " M", "A ", "??"] : ["M ", "A "]
+    for (const record of status.split("\0")) {
+      if (!record) continue
+      if (!written.has(record.slice(3)) || !allowed.includes(record.slice(0, 2))) return false
+    }
+    for (const [path, content] of written) {
+      const target = resolve(directory, path)
+      const info = await lstat(target)
+      if (!info.isFile() || info.nlink !== 1 || info.size !== Buffer.byteLength(content) ||
+          await realpath(target) !== target || !(await readFile(target, { signal: active })).equals(Buffer.from(content))) return false
+    }
+    return true
+  }
   try {
     if (reservedBranch === undefined) {
       await git(root, ["update-ref", branchRef, baseRevision, "0".repeat(baseRevision.length)])
@@ -151,42 +179,84 @@ export async function withCodeWorkspace<A>(
     } else if ((await git(root, ["rev-parse", "--verify", branchRef])).trim() !== baseRevision) {
       throw new Error("Reserved branch has moved")
     }
-    // Let Git finish the short registration even if cancellation arrives. Populating
-    // a large tree can then be interrupted without leaving Git's initialization lock.
+    // Record the path before registration so an interrupted host can locate its checkout.
+    await beforeCheckout?.(directory)
     signal.throwIfAborted()
     registering = true
-    await git(root, ["worktree", "add", "--no-checkout", directory, branch], AbortSignal.timeout(10_000))
+    const checkout = AbortSignal.timeout(35_000)
+    await git(root, ["worktree", "add", "--no-checkout", directory, branch], checkout)
     registering = false
-    if ((await git(directory, ["rev-parse", "--verify", "HEAD"])).trim() !== baseRevision)
+    if ((await git(directory, ["rev-parse", "--verify", "HEAD"], checkout)).trim() !== baseRevision)
       throw new Error("Worktree checkout does not match the admitted revision")
-    await git(directory, ["restore", "--source=" + baseRevision, "--staged", "--worktree", "--", "."])
-    const tree = (await git(directory, ["ls-files", "-z"])).split("\0").filter(sourcePath)
-    const tracked = new Set(tree)
-    const staged = new Set<string>()
+    await git(directory, ["read-tree", baseRevision], checkout)
+    await git(directory, ["checkout-index", "--all"], checkout)
+    preparing = false
+    signal.throwIfAborted()
+    // Keep the entire index for exact selections. Only the analyst's discovery list is truncated.
+    const tracked = new Set<string>()
+    const names = new Map<string, string | null>()
+    for (const row of (await git(directory, ["ls-files", "--stage", "-z"])).split("\0")) {
+      if (!row) continue
+      const path = row.slice(row.indexOf("\t") + 1)
+      for (let part = path; part; part = part.slice(0, Math.max(0, part.lastIndexOf("/")))) {
+        const key = part.toLowerCase()
+        if (names.get(key) === part) break
+        names.set(key, names.has(key) ? null : part)
+      }
+      if (/^100(?:644|755) [0-9a-f]+ 0\t/.test(row) && isCodeSourcePath(path)) tracked.add(path)
+    }
 
-    /** Rejects symlinks, junctions and paths outside the isolated worktree. */
-    const file = async (path: string, allowNew: boolean) => {
-      if (!sourcePath(path)) return
-      const target = resolve(directory, path)
-      const parent = await realpath(dirname(target)).catch(() => undefined)
-      if (!parent || parent !== dirname(target) || relative(directory, parent).split(/[\\/]/)[0] === "..") return
-      const info = await lstat(target).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error
-      })
-      if (info) return info.isFile() && info.size <= maxFileBytes ? target : undefined
-      if (allowNew && !tracked.has(path)) return target
+    /** Reject ambiguous names, links and parents that did not belong to the admitted checkout. */
+    const targetFor = async (path: string, creating: boolean) => {
+      if (!(creating ? isNewCodeSourcePath(path) : isCodeSourcePath(path))) return
+      let parent = directory
+      let relativeName = ""
+      for (const part of path.split("/")) {
+        relativeName = relativeName ? relativeName + "/" + part : part
+        const missing = creating && relativeName === path
+        const canonical = names.get(relativeName.toLowerCase())
+        if (missing ? canonical !== undefined : canonical !== relativeName) return
+        const info = await lstat(parent).catch(() => undefined)
+        if (!info?.isDirectory() || await realpath(parent) !== parent) return
+        const matches = (await readdir(parent)).filter((name) => name.toLowerCase() === part.toLowerCase())
+        if (missing ? matches.length : matches.length !== 1 || matches[0] !== part) return
+        parent = resolve(parent, part)
+      }
+      return relative(directory, parent).split(/[\\/]/)[0] !== ".." ? parent : undefined
+    }
+
+    const file = async (path: string) => {
+      if (!tracked.has(path)) return
+      const target = await targetFor(path, false)
+      if (!target) return
+      const info = await lstat(target).catch(() => undefined)
+      return info?.isFile() && info.nlink === 1 && info.size <= maxFileBytes ? target : undefined
+    }
+
+    /** Check the live index as well as the checkout. Only exit 1 conclusively means not ignored. */
+    const canCreate = async (path: string) => {
+      signal.throwIfAborted()
+      if (!await targetFor(path, true)) return false
+      if (await git(directory, ["ls-files", "-z", "--", ":(icase,literal)" + path])) return false
+      return git(directory, ["check-ignore", "--no-index", "--quiet", "--", path]).then(
+        () => false,
+        (error: { code?: number }) => {
+          if (error.code === 1) return true
+          throw error
+        },
+      )
     }
 
     const value = await use({
       directory,
       branch,
+      canCreate,
       async files() {
-        return tree.filter((path) => path.length < 180).slice(0, 8_000)
+        return Array.from(tracked).filter((path) => path.length < 180).slice(0, 8_000)
       },
       async read(path) {
         signal.throwIfAborted()
-        if (!tracked.has(path)) return
-        const target = await file(path, false)
+        const target = await file(path)
         if (!target) return
         const bytes = await readFile(target, { signal })
         if (bytes.length > maxFileBytes || bytes.includes(0)) return
@@ -197,33 +267,51 @@ export async function withCodeWorkspace<A>(
         }
       },
       async apply(changes) {
-        const names = new Set(changes.map(({ path }) => path.toLowerCase()))
-        if (!changes.length || changes.length > 12 || names.size !== changes.length) throw new Error("Invalid patch size")
+        const unique = new Set(changes.map(({ path }) => path.toLowerCase()))
+        if (!changes.length || changes.length > 12 || unique.size !== changes.length ||
+            new Set([...written.keys(), ...changes.map(({ path }) => path)]).size > 12) throw new Error("Invalid patch size")
         const writes = []
         for (const change of changes) {
           signal.throwIfAborted()
-          const target = await file(change.path, true)
-          if (!target || (!tracked.has(change.path) && await lstat(target).then(() => true, () => false)) ||
-            change.content.includes("\0") || Buffer.byteLength(change.content) > maxFileBytes)
+          const existing = tracked.has(change.path)
+          if (change.content.includes("\0") || Buffer.byteLength(change.content) > maxFileBytes ||
+              !(existing ? await file(change.path) : await canCreate(change.path)))
             throw new Error("Invalid patch path or content")
-          writes.push({ target, change })
+          writes.push({ existing, change })
         }
-        for (const { target, change } of writes) {
-          await writeFile(target, change.content, { encoding: "utf8", signal, flag: tracked.has(change.path) ? "w" : "wx" })
-          staged.add(change.path)
+        if (!await ownedChanges(signal)) throw new Error("Invalid patch workspace")
+        for (const { existing, change } of writes) {
+          signal.throwIfAborted()
+          if (!existing && !await canCreate(change.path)) throw new Error("Invalid patch path or content")
+          // Recheck the parent after Git calls and verify the opened file before writing any bytes.
+          const target = existing ? await file(change.path) : await targetFor(change.path, true)
+          if (!target) throw new Error("Invalid patch path or content")
+          const handle = await open(target, existing ? "r+" : "wx")
+          try {
+            const info = await handle.stat()
+            const current = await lstat(target)
+            if (!current.isFile() || info.nlink !== 1 || info.dev !== current.dev || info.ino !== current.ino ||
+                await realpath(target) !== target) throw new Error("Invalid patch path or content")
+            if (existing) await handle.truncate(0)
+            await handle.writeFile(change.content, { encoding: "utf8", signal })
+          } finally {
+            await handle.close()
+          }
+          written.set(change.path, change.content)
         }
-        await git(directory, ["--literal-pathspecs", "add", "--", ...staged])
+        await git(directory, ["--literal-pathspecs", "add", "--", ...written.keys()])
         return (await git(directory, ["diff", ...safeDiffOptions, "--cached", "--name-only", "-z", baseRevision, "--"]))
           .split("\0").filter(Boolean)
       },
       async verify() {
-        if (!staged.size) throw new Error("No patch prepared")
+        if (!written.size) throw new Error("No patch prepared")
+        if (!await ownedChanges(signal)) throw new Error("Unexpected workspace changes")
         const tree = (await git(directory, ["write-tree"])).trim()
         if (!gitObjectId.test(tree)) throw new Error("Invalid staged tree")
         const comparison = [baseRevision, tree, "--"]
         const paths = (await git(directory, ["diff", ...safeDiffOptions, "--name-only", "-z", ...comparison]))
           .split("\0").filter(Boolean)
-        if (!paths.length || paths.some((path) => !staged.has(path))) throw new Error("Unexpected staged files")
+        if (!paths.length || paths.some((path) => !written.has(path))) throw new Error("Unexpected staged files")
 
         await git(directory, ["diff", ...safeDiffOptions, "--check", ...comparison])
         await git(directory, ["diff", ...safeDiffOptions, "--check", "--"])
@@ -235,7 +323,7 @@ export async function withCodeWorkspace<A>(
         if (!diff || Buffer.byteLength(diff) > maxCodeReviewDiffBytes || /^(?:Binary files .* differ|GIT binary patch)$/m.test(diff)) {
           return { changedPaths: paths }
         }
-        return { changedPaths: paths, diff }
+        return { changedPaths: paths, diff, tree }
       },
     })
     signal.throwIfAborted()
@@ -243,8 +331,7 @@ export async function withCodeWorkspace<A>(
     return value
   } finally {
     if (!retained) {
-      // The execution deadline is 100s and recovery starts at 150s. Bound the entire
-      // cleanup and preserve the branch if removal or ownership is uncertain.
+      // Bound the entire cleanup and preserve the branch if ownership is uncertain.
       const cleanup = AbortSignal.timeout(30_000)
       const registrations = async () => {
         const output = await git(root, ["worktree", "list", "--porcelain", "-z"], cleanup)
@@ -259,6 +346,7 @@ export async function withCodeWorkspace<A>(
         if (registering && !entry) return
         if (entry) {
           if (!ownedBranch(entry) || !entry.includes("HEAD " + baseRevision) || await realpath(directory) !== directory) return
+          if (!await ownedChanges(cleanup, true)) return
           await git(root, ["worktree", "remove", "--force", directory], cleanup)
         }
         if (created && !(entry ? await registrations() : rows).some(ownedBranch))
