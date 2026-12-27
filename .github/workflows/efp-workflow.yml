@@ -102,6 +102,10 @@ jobs:
           EFP_DESKTOP_ARCHIVE_CHANNEL: ${{ github.event_name != 'pull_request' && vars.EFP_DESKTOP_ARCHIVE_CHANNEL || '' }}
       - name: Verify the packaged sidecar
         run: npm run test:efp:desktop-edit -- --packaged
+        # Use the per-job directory on the checkout drive for the CLI and its caller.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Stage a verified ZIP and the channel manifest
         if: github.event_name == 'workflow_dispatch' && inputs.archive_version != '' && needs.workflow.result == 'success'
         shell: pwsh

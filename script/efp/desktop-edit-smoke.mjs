@@ -3,7 +3,8 @@ import { createServer } from "node:http"
 import { createInterface } from "node:readline"
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { lstat, open, realpath } from "node:fs/promises"
+import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
 import { createHash, randomUUID, randomBytes } from "node:crypto"
@@ -392,7 +393,32 @@ async function run() {
       payload: { expectedSha256: createHash("sha256").update(expected).digest("hex"), content },
     })
     const saved = await update(original, edited)
-    assert.equal(saved.status, 200, "Workspace update returned HTTP " + saved.status)
+    if (saved.status !== 200) {
+      // Only emit fixed error labels and comparisons. Never dump a server response or a host path.
+      const reason = [
+        "Invalid editor path",
+        "An explicit local directory is required",
+        "Expected an existing local UTF-8 text file of at most 2 MiB",
+        "Could not safely update the file",
+        "InvalidRequestError",
+      ].find((message) => saved.result.includes(message)) ?? "unknown"
+      const stat = await lstat(file)
+      const handle = await open(file, "r")
+      try {
+        const opened = await handle.stat()
+        const changed = ["dev", "ino", "size", "mtimeMs", "ctimeMs"].filter((key) => stat[key] !== opened[key])
+        console.error("Editor fixture", {
+          reason,
+          canonicalProject: !relative(project, await realpath(project)),
+          canonicalFile: !relative(file, await realpath(file)),
+          singleLink: stat.nlink === 1 && opened.nlink === 1,
+          changed,
+        })
+      } finally {
+        await handle.close()
+      }
+      assert.fail("Workspace update returned HTTP " + saved.status)
+    }
     assert.equal(JSON.parse(saved.result).data.status, "saved")
     assert.equal(readFileSync(file, "utf8"), edited)
     const conflict = await update(original, original)
