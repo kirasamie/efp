@@ -1,6 +1,6 @@
 # EFP
 
-[Рабочая спецификация MVP v0.29](PRODUCT-SPEC.md) · [Локальный запуск](DESKTOP.md) · [Workflow 2.0](../../packages/app/efp-workflow/README.md) · [Трекер MVP](../../packages/app/efp-workflow/model/mvp-tasks.json)
+[Рабочая спецификация MVP v0.30](PRODUCT-SPEC.md) · [Локальный запуск](DESKTOP.md) · [Workflow 2.0](../../packages/app/efp-workflow/README.md) · [Трекер MVP](../../packages/app/efp-workflow/model/mvp-tasks.json)
 
 EFP — локальная среда работы с кодом и проверки результатов AI-агентов. Windows-клиент на базе OpenCode и внутренняя панель разработки Workflow запускаются независимо. Ручной импорт событий Desktop служит для диагностики.
 
