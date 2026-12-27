@@ -353,7 +353,11 @@ export const Plugin = {
                     : `No changes to apply: the edit leaves ${input.path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.`,
                 })
               }
-              const result = yield* fileWrite.commit(target, replaced)
+              const result = yield* fileWrite.commit(target, replaced, original.revision).pipe(
+                Effect.mapError((error) =>
+                  error instanceof FileMutation.ApprovalConflict ? new ToolFailure({ message: error.message }) : error,
+                ),
+              )
               const formatted =
                 result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
               return {

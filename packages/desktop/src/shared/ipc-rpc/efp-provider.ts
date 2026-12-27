@@ -23,7 +23,7 @@ export const EfpProviderRpcs = RpcGroup.make(
     error: ProviderFailure,
   }),
   Rpc.make("EfpProviderConfigureAuto", {
-    payload: { revision: Schema.String, calibrate: Schema.optionalKey(Schema.Boolean) },
+    payload: { revision: Schema.String, calibrate: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Literal("continue")])) },
     success: ProviderAutoConfiguration,
     error: ProviderFailure,
   }),

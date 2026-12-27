@@ -241,6 +241,32 @@ describe("composer submit machine", () => {
     })
   })
 
+  test("a Desktop hold resolves its first agent and cancels if the agent or destination changes", () => {
+    const cold = { identity: "project-a/api-1", agent: "", preferred: true }
+    const route = { ...cold, agent: "build" }
+    const held = snapshot({ selection: undefined, loading: true, session, pendingRoute: cold })
+
+    const pinned = replay([
+      { type: "submit", snapshot: held, done },
+      { type: "hold.route", attempt: 1, route },
+    ])
+
+    expect(pinned.state).toMatchObject({ type: "held", shown: undefined, snapshot: { pendingRoute: route } })
+    expect(pinned.effects).toEqual([])
+    expect(transitionComposerSubmit(pinned.state, { type: "hold.loaded", attempt: 1, selection, commands: [] }).effects)
+      .toEqual([{ type: "submit.retry", alternate: false, done }])
+
+    for (const changed of [undefined, { ...route, agent: "plan" }, { ...route, identity: "project-b/api-1" }]) {
+      const cancelled = replay([
+        { type: "hold.route", attempt: 1, route: changed },
+        { type: "hold.loaded", attempt: 1, selection, commands: [] },
+      ], pinned.state)
+
+      expect(cancelled.state).toEqual({ type: "idle", attempt: 1 })
+      expect(cancelled.effects).toEqual([{ type: "notify.route-changed" }, { type: "done", done, sent: false }])
+    }
+  })
+
   test("a prompt held while a Session's Location loads shows in its timeline at once and sends once it loads", () => {
     const held = snapshot({ selection: undefined, loading: true, session })
     const cleared: Prompt = [{ type: "text", content: "", start: 0, end: 0 }]

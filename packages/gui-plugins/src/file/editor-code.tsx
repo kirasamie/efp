@@ -1,5 +1,5 @@
 import { basicSetup } from "codemirror"
-import { indentWithTab } from "@codemirror/commands"
+import { historyField, indentWithTab } from "@codemirror/commands"
 import { css } from "@codemirror/lang-css"
 import { html } from "@codemirror/lang-html"
 import { javascript } from "@codemirror/lang-javascript"
@@ -16,13 +16,20 @@ import { onCleanup, onMount } from "solid-js"
 
 function language(path: string) {
   const ext = path.split(".").at(-1)?.toLowerCase()
+
   if (ext === "py" || ext === "pyi") return python()
+
   if (ext === "json") return json()
+
   if (ext === "html" || ext === "htm") return html()
+
   if (ext === "css") return css()
+
   if (ext === "md" || ext === "markdown") return markdown()
+
   if (ext && /^(?:[cm]?[jt]s|[jt]sx)$/.test(ext))
     return javascript({ jsx: ext.endsWith("x"), typescript: ext.includes("ts") })
+
   return []
 }
 
@@ -43,6 +50,7 @@ const theme = EditorView.theme({
     color: "var(--text-strong)", background: "var(--surface-base)", borderColor: "var(--border-weak-base)",
   },
 })
+
 const colors = HighlightStyle.define([
   { tag: tags.comment, color: "var(--syntax-comment)" },
   { tag: [tags.keyword, tags.modifier], color: "var(--syntax-keyword)" },
@@ -52,6 +60,13 @@ const colors = HighlightStyle.define([
   { tag: [tags.typeName, tags.className, tags.tagName], color: "var(--syntax-type)" },
 ])
 
+/** Keep only the immutable undo field and selection, never a view or its callbacks. */
+function snapshot(state: EditorState) {
+  return { text: state.doc.toString(), selection: state.selection, undo: state.field(historyField) }
+}
+
+export type EditorSnapshot = ReturnType<typeof snapshot>
+
 /** Mount one CodeMirror view, retaining its cursor and undo history when panel chrome changes. */
 export function EditorCode(props: {
   path: string
@@ -59,6 +74,8 @@ export function EditorCode(props: {
   original?: string
   label: string
   line?: number
+  restore(): EditorSnapshot | undefined
+  suspend(value: EditorSnapshot): void
   save(): void
   edit(text: string): void
   position(line: number, column: number): void
@@ -66,19 +83,28 @@ export function EditorCode(props: {
   let root!: HTMLDivElement
   onMount(() => {
     const compare = new Compartment()
+    const saved = props.restore()
+    const restored = saved?.text === props.value ? saved : undefined
+
     const editor = new EditorView({
       parent: root,
       doc: props.value,
+      selection: restored?.selection,
       extensions: [
+        restored ? historyField.init(() => restored.undo) : [],
         EditorView.contentAttributes.of({ "aria-label": props.label, spellcheck: "false" }),
-        keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { props.save(); return true } }, indentWithTab]),
+        keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { props.save();
+
+ return true } }, indentWithTab]),
         basicSetup, language(props.path), syntaxHighlighting(colors), theme, compare.of([]),
         EditorState.tabSize.of(2),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const text = update.state.doc.toString()
+
             if (text !== props.value) props.edit(text)
           }
+
           if (update.selectionSet || update.docChanged) {
             const head = update.state.selection.main.head
             const line = update.state.doc.lineAt(head)
@@ -87,7 +113,11 @@ export function EditorCode(props: {
         }),
       ],
     })
-    onCleanup(() => editor.destroy())
+
+    onCleanup(() => {
+      props.suspend(snapshot(editor.state))
+      editor.destroy()
+    })
     // External edits and explicit reloads replace the displayed draft without creating a local undo step.
     createKeyed(() => props.value, (text) => {
       if (text === editor.state.doc.toString()) return
@@ -110,5 +140,6 @@ export function EditorCode(props: {
       editor.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) })
     })
   })
+
   return <div ref={root} class="relative min-h-0 flex-1 overflow-hidden" />
 }

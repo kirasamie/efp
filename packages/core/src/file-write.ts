@@ -34,10 +34,11 @@ export interface Interface {
     context: FileAccess.Invocation,
     preview?: FileDiff.Info,
   ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
-  /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
+  /** Recheck a supplied preview before writing, preserving the approved UTF-8 BOM, then format. */
   readonly commit: (
     target: FileAccess.Target,
     content: string,
+    expected?: string | null,
   ) => Effect.Effect<Written, Environment.NotFound | Environment.WrongKind | Environment.Failed>
   /** Resolve, approve, write and format a whole file. */
   readonly write: (
@@ -45,7 +46,12 @@ export interface Interface {
     context: FileAccess.Invocation,
   ) => Effect.Effect<
     Written,
-    Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
+    | Environment.NotFound
+    | Environment.WrongKind
+    | Environment.Failed
+    | FileMutation.InvalidUtf8Error
+    | Permission.Error
+    | SessionErrors.NotFoundError
   >
 }
 
@@ -79,8 +85,8 @@ const layer = Layer.effect(
       })
     })
 
-    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
-      const written = yield* fileMutation.writeTextPreservingBom({ target, content })
+    const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string, expected?: string | null) {
+      const written = yield* fileMutation.writeTextPreservingBom({ target, content, expected })
       if (!(yield* formatter.file(target))) return written
       return {
         ...written,
@@ -97,7 +103,7 @@ const layer = Layer.effect(
           context,
           fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
         )
-        return yield* commit(resolved, input.content)
+        return yield* commit(resolved, input.content, current?.revision ?? null)
       }).pipe(fileMutation.withLock([resolved]))
     })
 

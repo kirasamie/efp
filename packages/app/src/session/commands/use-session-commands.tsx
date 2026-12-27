@@ -9,6 +9,8 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useComposerState } from "@/composer/persistence"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
+import { useWorkspaceLocation } from "@/workspaces/location"
 import { formatServerError } from "@/runtime/server/errors"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { showToast } from "@/shell/notifications/toast"
@@ -71,7 +73,17 @@ const withCategory = (category: string) => {
 }
 
 // Loads a dialog's chunk and returns its renderer.
-async function loadDialog(kind: SessionDialogKind, context: SessionCommandContext): Promise<() => JSX.Element> {
+async function loadDialog(
+  kind: SessionDialogKind,
+  context: SessionCommandContext,
+  traceSession: () => string | undefined,
+): Promise<() => JSX.Element> {
+  if (kind === "trace") {
+    const { DialogSessionTrace } = await import("./dialog-session-trace")
+
+    return () => <DialogSessionTrace current={traceSession} />
+  }
+
   if (kind === "jump") {
     const { DialogJumpToMessage } = await import("./dialog-jump-to-message")
 
@@ -106,6 +118,15 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const data = useData()
   const settings = useSettings()
   const platform = usePlatform()
+  const workspace = useWorkspaceLocation()
+
+  const traceSession = createMemo(() => {
+    if (platform.platform !== "desktop" || !platform.efpProvider || !ServerConnection.builtin(server.conn)) return
+    const id = actions.session.identity.params.id
+
+    if (id && !workspace().ref.workspaceID && actions.session.data.info()?.id === id) return id
+  })
+
   const exporter = useSessionExporter()
   const pluginScoped = usePluginScoped()
   const pluginClaims = usePluginClaims()
@@ -268,7 +289,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       const kind = effect.kind
       clearTimeout(dialogTimer)
       dialogTimer = setTimeout(() => dispatchCommands({ type: "dialog.timed-out", attempt }), effect.timeoutMs)
-      loadDialog(kind, actions).then(
+      loadDialog(kind, actions, traceSession).then(
         (render) => {
           dialogs[kind] = render
           dispatchCommands({ type: "dialog.loaded", attempt })
@@ -289,7 +310,9 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     if (effect.type === "dialog.show") {
       const render = dialogs[effect.kind]
 
-      if (render) dialog.show(render, undefined, effect.kind === "jump" ? jumpDialog : undefined)
+      if (effect.kind === "trace" && !traceSession()) return
+
+      if (render) dialog.show(render, undefined, effect.kind === "jump" || effect.kind === "trace" ? jumpDialog : undefined)
 
       return
     }
@@ -599,6 +622,16 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         exporter.exporting({ server: server.key, sessionID: actions.session.identity.params.id }),
       onSelect: exportSession,
     }),
+    ...(traceSession() ? [
+      sessionCommand({
+        id: "session.efpTrace",
+        title: language.t("command.session.efpTrace"),
+        description: language.t("command.session.efpTrace.description"),
+        onSelect: () => {
+          if (traceSession()) openDialog("trace")
+        },
+      }),
+    ] : []),
     sessionCommand({
       id: "session.copyID",
       title: language.t("command.session.copyID"),

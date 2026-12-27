@@ -3,6 +3,7 @@ import {
   ProviderFailure,
   type ProviderCatalogSnapshot,
   type ProviderDirectory,
+  type ProviderModel,
   type ProviderProfile,
   type ProviderRouting,
 } from "@opencode/schema/efp-desktop-provider"
@@ -16,7 +17,7 @@ import { Option, Schema } from "effect"
 import { Button } from "@opencode/ui/button"
 import { Loader } from "@opencode/ui/loader"
 import { TextField } from "@opencode/ui/text-field"
-import { batch, createEffect, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, onMount, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { Platform } from "@/runtime/platform/platform"
 import {
@@ -47,12 +48,14 @@ const errorKeys = {
 } as const satisfies Record<ProviderFailure, string>
 
 const isModelId = Schema.is(EfpDesktopModelId)
+
 const decodeFailure = Schema.decodeUnknownOption(ProviderFailure)
+
 const decodeFailureEnvelope = Schema.decodeUnknownOption(Schema.Struct({ code: ProviderFailure }))
 
 /** Reads the typed failure sent across provider IPC. */
-function providerFailure(error: unknown) {
-  return Option.getOrUndefined(decodeFailure(error)) ?? Option.getOrUndefined(decodeFailureEnvelope(error))?.code
+function providerFailure(cause: unknown) {
+  return Option.getOrUndefined(decodeFailure(cause)) ?? Option.getOrUndefined(decodeFailureEnvelope(cause))?.code
 }
 
 /** Edits one connection at a time while activating the combined runtime for chat. */
@@ -75,6 +78,7 @@ export function EfpProviderSettings(props: {
   const [approvedModels, setApprovedModels] = createSignal("")
   const [autoModels, setAutoModels] = createSignal<EfpDesktopAutoModels>({})
   const [autoWorkerModels, setAutoWorkerModels] = createSignal<EfpDesktopAutoModels>({})
+
   const autoFields = [
     {
       label: "settings.efpProvider.autoModel",
@@ -93,29 +97,39 @@ export function EfpProviderSettings(props: {
       setAssignments: setAutoWorkerModels,
     },
   ] as const
+
   const [liveCatalog, setLiveCatalog] = createSignal<LiveProviderCatalog>()
   const [snapshot, setSnapshot] = createSignal<ProviderCatalogSnapshot>()
   const [snapshotCheckedAt, setSnapshotCheckedAt] = createSignal(0)
   const [invalidRevision, setInvalidRevision] = createSignal<string>()
   const [actionState, setActionState] = createSignal<ProviderSettingsState>({ type: "idle" })
+
   const dispatch = (event: Parameters<typeof transitionProviderSettings>[1]) =>
     setActionState((current) => transitionProviderSettings(current, event))
+
   const busy = () => actionState().type === "pending"
+
   const status = () => {
     const current = actionState()
+
     return current.type === "disposed" ? undefined : current.status
   }
+
   const failure = () => {
     const current = actionState()
+
     return current.type !== "disposed" && current.failure ? errorKeys[current.failure] : undefined
   }
+
   const lifetime = new AbortController()
+  const noMatch = createMemo(() => failure() === errorKeys["calibration-no-match"])
 
   const modelIds = () =>
     approvedModels()
       .split(/\r?\n/)
       .map((id) => id.trim())
       .filter(Boolean)
+
   const eligible = () =>
     Array.from(new Set([model().trim(), ...modelIds()].filter((id) => isModelId(id) && !efpDesktopAutoEffort(id))))
 
@@ -125,9 +139,11 @@ export function EfpProviderSettings(props: {
     decision?: EfpDesktopAutoModels,
   ): EfpDesktopAutoModels {
     const approved = eligible()
+
     return Object.fromEntries(
       efpDesktopEfforts.flatMap((effort) => {
         const id = assignments[effort]
+
         return id !== undefined && approved.includes(id) && (!decision || decision[effort] !== undefined)
           ? [[effort, id]]
           : []
@@ -137,22 +153,37 @@ export function EfpProviderSettings(props: {
 
   const savedEndpoint = () => {
     const saved = profile()
+
     return !!saved && saved.baseUrl === URL.parse(baseUrl().trim())?.href.replace(/\/+$/, "")
   }
+
   const canRetainKey = () => savedEndpoint() && profile()?.hasKey === true
   const invalidated = () => invalidRevision() !== undefined && profile()?.revision === invalidRevision()
   const mediaEndpoint = () => baseUrl().trim() === venice.endpoint
+
   const otherMediaConnection = () => savedEndpoint() && !invalidated() && profile()?.baseUrl !== venice.endpoint &&
     directory()?.profiles.some((item) => item.baseUrl === venice.endpoint && item.hasKey)
+
   const currentSnapshot = () => {
     const saved = snapshot()
+
     return !invalidated() && savedEndpoint() && saved?.revision === profile()?.revision ? saved : undefined
   }
+
   const models = () => selectProviderCatalogModels(
     savedEndpoint() ? profile()?.revision : undefined, liveCatalog(), snapshot(), invalidRevision(),
   )
+
   const manual = () => assignmentMode() === "manual"
   const savedAutomatic = () => savedEndpoint() && profile()?.assignmentMode === "automatic" ? profile() : undefined
+
+  const catalogFocus = () => {
+    if (manual()) return model().trim()
+    const assigned = savedAutomatic()?.autoModels
+
+    return assigned?.standard ?? assigned?.low ?? assigned?.high
+  }
+
   const startsAutoSetup = () => !manual() && (!savedAutomatic() || Boolean(key().trim()))
 
   /** Fill only an unsaved draft, without reusing a credential typed for another API. */
@@ -173,16 +204,20 @@ export function EfpProviderSettings(props: {
   // Reads only local cache data. Changing connections cancels the previous revision's reads.
   createEffect(() => {
     const revision = profile()?.revision
-    // Re-read the snapshot immediately after a successful explicit refresh with the same revision.
+    // Both a successful refresh and a completed batch with no matches can save fresh catalog facts.
     liveCatalog()
+    noMatch()
     const readSnapshot = props.api.catalogSnapshot
+
     if (!revision || invalidated() || !readSnapshot) return
 
     const controller = new AbortController()
+
     const read = () => {
       void readSnapshot(revision, controller.signal).then((value) => {
         if (controller.signal.aborted) return
         setSnapshotCheckedAt(Date.now())
+
         if (value?.revision === revision) {
           setSnapshot((previous) => acceptProviderCatalogSnapshot(previous, value))
         }
@@ -191,6 +226,7 @@ export function EfpProviderSettings(props: {
         // The explicit catalog action remains available if a local cache read fails.
       })
     }
+
     read()
     const timer = setInterval(read, 30_000)
     onCleanup(() => {
@@ -205,6 +241,7 @@ export function EfpProviderSettings(props: {
 
     const attempt = Symbol()
     dispatch({ type: "start", attempt })
+
     try {
       await action(attempt)
       dispatch({ type: "finish", attempt })
@@ -244,6 +281,7 @@ export function EfpProviderSettings(props: {
   /** Loads catalog entries for the saved revision without probing generation. */
   async function loadCatalog(revision: string, attempt: symbol) {
     const result = await props.api.catalog(revision, lifetime.signal)
+
     if (lifetime.signal.aborted || profile()?.revision !== revision) return
 
     setLiveCatalog({
@@ -255,8 +293,9 @@ export function EfpProviderSettings(props: {
   }
 
   /** Applies a fresh server-calculated profile only to the same settings action. */
-  async function configureAutomatic(revision: string, attempt: symbol, calibrate?: boolean) {
+  async function configureAutomatic(revision: string, attempt: symbol, calibrate?: boolean | "continue") {
     const result = await props.api.configureAuto(revision, lifetime.signal, calibrate)
+
     if (lifetime.signal.aborted || profile()?.revision !== revision) return result.profile
 
     setProfile(result.profile)
@@ -266,6 +305,7 @@ export function EfpProviderSettings(props: {
       models: result.models,
     })
     dispatch({ type: "report", attempt, status: "saved" })
+
     return result.profile
   }
 
@@ -273,15 +313,20 @@ export function EfpProviderSettings(props: {
   async function activateConnection(current: ProviderProfile | null, retry: boolean, updated?: ProviderDirectory) {
     try {
       const after = props.api.directory ? await props.api.read() : current
+
       if (!after) throw { code: "not-configured" }
+
       if (props.api.directory && !lifetime.signal.aborted) {
         const fresh = updated ?? await props.api.directory()
+
         if (!lifetime.signal.aborted) setDirectory(fresh)
       }
+
       if (shouldActivateProviderConnection(runtime, after, retry)) {
         props.onConnectionChange?.({ type: "activating" })
         await props.api.activate?.(after.revision)
       }
+
       runtime = after
       props.onConnectionChange?.({ type: "applied", profile: after })
     } catch (error) {
@@ -306,6 +351,7 @@ export function EfpProviderSettings(props: {
     () =>
       void perform(async () => {
         const [current, saved] = await Promise.all([props.api.read(), props.api.directory?.()])
+
         if (lifetime.signal.aborted) return
         runtime = current
         setDirectory(saved)
@@ -326,6 +372,7 @@ export function EfpProviderSettings(props: {
         aria-busy={busy()}
         onSubmit={(event) => {
           event.preventDefault()
+
           if (busy() || invalidated() || (props.api.directory && !directory())) return
           const submittedKey = key().trim()
           setKey("")
@@ -336,32 +383,41 @@ export function EfpProviderSettings(props: {
           const discover = !!submittedKey || !savedEndpoint()
           const retry = props.connectionState?.() === "failed"
           void perform(async (attempt) => {
-            const saved = await props.api.save({
+            const connection = {
               kind: "custom",
               expectedRevision: previous?.revision ?? null,
               name: name().trim() || URL.parse(baseUrl().trim())?.hostname.slice(0, 120) || "",
               baseUrl: baseUrl().trim(),
               assignmentMode: mode,
               modelId: mode === "manual" ? model().trim() || null : null,
-              ...(mode === "manual" ? {
-                modelIds: modelIds(),
-                autoModels: decision,
-                autoWorkerModels: approvedAssignments(autoWorkerModels(), decision),
-              } : {}),
               key: submittedKey || null,
-            })
+            } as const
+
+            const saved = await props.api.save(
+              mode === "manual"
+                ? {
+                    ...connection,
+                    modelIds: modelIds(),
+                    autoModels: decision,
+                    autoWorkerModels: approvedAssignments(autoWorkerModels(), decision),
+                  }
+                : connection,
+            )
+
             props.onConnectionChange?.({ type: "activating" })
             let current = saved
+
             try {
               if (lifetime.signal.aborted) return
               applyProfile(saved)
 
               dispatch({ type: "report", attempt, status: "saved" })
+
               if (firstAutoSetup) {
                 await initializeAutoSettings({
                   initial: saved,
                   signal: lifetime.signal,
-                  calibrate: (revision) => configureAutomatic(revision, attempt, true),
+                  calibrate: (revision, batch) => configureAutomatic(revision, attempt, batch),
                   onSaved: (profile) => { current = profile },
                   isEmptyBatch: (error) => providerFailure(error) === "calibration-no-match",
                 })
@@ -386,6 +442,7 @@ export function EfpProviderSettings(props: {
                     onChange={(event) => {
                       const revision = event.currentTarget.value
                       const selected = saved().profiles.find((item) => item.revision === revision)
+
                       if (selected) selectProfile(selected)
                     }}
                   >
@@ -530,6 +587,7 @@ export function EfpProviderSettings(props: {
                       {(effort) => {
                         const disabled = () => field.worker && !eligible().includes(autoModels()[effort] ?? "")
                         const selected = () => (disabled() ? undefined : field.assignments()[effort])
+
                         return (
                           <label class="flex min-w-0 flex-col gap-1 text-12-medium text-v2-text-text-base">
                             {language.t(field.label)} · {effort}
@@ -540,6 +598,7 @@ export function EfpProviderSettings(props: {
                               onChange={(event) => {
                                 const id = event.currentTarget.value
                                 field.setAssignments((current) => ({ ...current, [effort]: id || undefined }))
+
                                 if (!field.worker && !id)
                                   setAutoWorkerModels((current) => ({ ...current, [effort]: undefined }))
                               }}
@@ -568,6 +627,9 @@ export function EfpProviderSettings(props: {
           <datalist id={catalogList}>
             <For each={models()}>{(item) => <option value={item.id} />}</For>
           </datalist>
+          <Show when={models().length}>
+            <ProviderCatalogPreview models={models()} focus={catalogFocus()} />
+          </Show>
           <Show when={currentSnapshot()}>
             {(cached) => <ProviderCatalogStatus snapshot={cached()} checkedAt={snapshotCheckedAt()} />}
           </Show>
@@ -590,15 +652,20 @@ export function EfpProviderSettings(props: {
               onClick={() =>
                 void perform(async (attempt) => {
                   const previous = profile()
+
                   if (!previous) return
                   const retry = props.connectionState?.() === "failed"
 
                   if (manual()) {
                     await loadCatalog(previous.revision, attempt)
+
                     if (retry) await activateConnection(previous, true)
+
                     return
                   }
+
                   const current = await configureAutomatic(previous.revision, attempt)
+
                   if (previous.revision !== current.revision || retry) await activateConnection(current, retry)
                 })
               }
@@ -612,8 +679,10 @@ export function EfpProviderSettings(props: {
                 disabled={invalidated() || !savedEndpoint() || !savedAutomatic()}
                 onClick={() => void perform(async (attempt) => {
                   const previous = profile()
+
                   if (!previous) return
                   const current = await configureAutomatic(previous.revision, attempt, true)
+
                   if (previous.revision !== current.revision || props.connectionState?.() === "failed")
                     await activateConnection(current, props.connectionState?.() === "failed")
                 })}
@@ -628,6 +697,7 @@ export function EfpProviderSettings(props: {
               onClick={() =>
                 void perform(async (attempt) => {
                   const revision = profile()?.revision
+
                   if (!revision) return
 
                   await props.api.probe(revision, model().trim(), lifetime.signal)
@@ -678,15 +748,81 @@ export function EfpProviderSettings(props: {
     </section>
   )
 }
+
+/** Allows inspection without changing the model, adding an assignment or running a probe. */
+function ProviderCatalogPreview(props: { models: readonly ProviderModel[]; focus: string | undefined }) {
+  const language = useLanguage()
+  const [picked, setPicked] = createSignal<string>()
+  createEffect(on([() => props.focus, () => props.models], () => setPicked(undefined)))
+  const selected = createMemo(() => props.models.find((item) => item.id === (picked() ?? props.focus)))
+
+  /** Show only advertised facts, keeping small nonzero prices and the provider's currency. */
+  function facts(item: ProviderModel) {
+    if (item.conflicting) return language.t("settings.efpProvider.catalogConflict")
+    const number = new Intl.NumberFormat(language.locale(), { maximumSignificantDigits: 17 })
+
+    const modalities = (values: NonNullable<ProviderModel["inputModalities"]>) =>
+      values.map((value) => value === "embeddings" ? value : language.t(`model.input.${value}`)).join(", ")
+
+    const caps = item.capabilities
+    const price = item.textPrice
+
+    const details = [
+      item.type,
+      item.inputModalities && language.t("settings.efpProvider.catalogInput", { value: modalities(item.inputModalities) }),
+      item.outputModalities && language.t("settings.efpProvider.catalogOutput", { value: modalities(item.outputModalities) }),
+      caps?.tools && language.t("settings.efpProvider.catalogTools", { value: language.t(`settings.efpProvider.support.${caps.tools}`) }),
+      caps?.jsonSchemaStrict && language.t("settings.efpProvider.catalogStrict", {
+        value: language.t(`settings.efpProvider.support.${caps.jsonSchemaStrict}`),
+      }),
+      caps?.reasoningEffort && language.t("settings.efpProvider.catalogReasoning", {
+        value: caps.reasoningEffortValues?.join(", ") ?? language.t(`settings.efpProvider.support.${caps.reasoningEffort}`),
+      }),
+      item.contextLength && language.t("settings.efpProvider.catalogContext", { value: number.format(item.contextLength) }),
+      item.maxCompletionTokens && language.t("settings.efpProvider.catalogCompletion", { value: number.format(item.maxCompletionTokens) }),
+      price && language.t("settings.efpProvider.catalogRate", {
+        input: number.format(price.inputPerMillion),
+        output: number.format(price.outputPerMillion),
+        currency: price.currency ?? language.t("settings.efpProvider.catalogCurrencyUnknown"),
+      }),
+    ]
+
+    return details.filter(Boolean).join(" · ") || language.t("settings.efpProvider.catalogIdOnly")
+  }
+
+  return (
+    <div class="flex flex-col gap-1 text-12-regular text-v2-text-text-weak" data-component="efp-provider-catalog-preview">
+      <label class="flex min-w-0 flex-col gap-1">
+        {language.t("settings.efpProvider.catalogPreview")}
+        <select
+          class="min-h-8 truncate rounded-md border border-v2-border-border-base bg-v2-background-background-base px-2"
+          onChange={(event) => setPicked(event.currentTarget.value)}
+        >
+          <option value="" disabled selected={!selected()}>{language.t("settings.efpProvider.catalogPick")}</option>
+          <For each={props.models}>{(item) => <option value={item.id} selected={item.id === selected()?.id}>{item.id}</option>}</For>
+        </select>
+      </label>
+      <Show when={selected()}>
+        {(item) => <p class="break-words" role="status" classList={{ "text-v2-state-fg-danger": item().conflicting }}>
+          {facts(item())}
+        </p>}
+      </Show>
+    </div>
+  )
+}
+
 /** Displays the last successful refresh and whether the catalog may be outdated. */
 function ProviderCatalogStatus(props: { snapshot: ProviderCatalogSnapshot; checkedAt: number }) {
   const language = useLanguage()
+
   const format = (instant: number) => new Intl.DateTimeFormat(language.locale(), {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(instant)
+
   const stale = () => props.snapshot.lastFailure !== null ||
     (props.snapshot.refreshedAt !== null && props.checkedAt - props.snapshot.refreshedAt >= 86_400_000)
+
   return (
     <div class="flex flex-col gap-1 text-11-regular text-v2-text-text-muted" data-component="efp-provider-catalog-snapshot">
       <Show
@@ -730,6 +866,7 @@ function ProviderCatalogStatus(props: { snapshot: ProviderCatalogSnapshot; check
 function ProviderCatalogChanges(props: { ids: readonly string[]; label: string }) {
   const language = useLanguage()
   const limit = 20
+
   return (
     <Show when={props.ids.length > 0}>
       <div>

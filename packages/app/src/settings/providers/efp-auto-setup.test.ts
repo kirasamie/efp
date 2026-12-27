@@ -6,7 +6,9 @@ const initial: ProviderProfile = {
   kind: "custom", name: "Example", baseUrl: "https://api.example.test/v1",
   modelId: null, hasKey: true, revision: "initial", assignmentMode: "automatic",
 }
+
 const partial = { ...initial, revision: "partial", autoModels: { high: "model-high" } }
+
 const full = {
   ...initial, revision: "full", autoModels: { low: "model-low", standard: "model-standard", high: "model-high" },
 }
@@ -15,17 +17,23 @@ test.each(["empty", "partial", "complete", "cancelled"] as const)("initial Auto 
   const revisions: string[] = []
   const saved: ProviderProfile[] = []
   const controller = new AbortController()
+
   const setup = initializeAutoSettings({
     initial,
     signal: controller.signal,
-    async calibrate(revision) {
+    async calibrate(revision, mode) {
+      expect(mode).toBe(revisions.length === 0 ? true : "continue")
       revisions.push(revision)
+
       if (revisions.length === 2 && scenario === "partial") throw "rate-limited"
+
       if (revisions.length === 1 && scenario === "empty") throw "calibration-no-match"
+
       return scenario === "partial" || scenario === "cancelled" ? partial : full
     },
     onSaved(profile) {
       saved.push(profile)
+
       if (scenario === "cancelled") controller.abort()
     },
     isEmptyBatch: (error) => error === "calibration-no-match",
@@ -35,6 +43,13 @@ test.each(["empty", "partial", "complete", "cancelled"] as const)("initial Auto 
   else await setup
 
   expect(saved).toEqual(scenario === "partial" || scenario === "cancelled" ? [partial] : [full])
-  expect(revisions).toEqual(scenario === "empty" ? ["initial", "initial"] :
-    scenario === "partial" ? ["initial", "partial"] : ["initial"])
+
+  const expected = {
+    empty: ["initial", "initial"],
+    partial: ["initial", "partial"],
+    complete: ["initial"],
+    cancelled: ["initial"],
+  }
+
+  expect(revisions).toEqual(expected[scenario])
 })

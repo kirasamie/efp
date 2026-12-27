@@ -24,20 +24,27 @@ export default function WorkspaceEditor(props: {
   const docs = props.documents
   const lifetime = new AbortController()
   const target = () => ({ client: props.session.server.client, directory: props.session.directory, path: props.path })
+
   const belongs = () => !lifetime.signal.aborted && documentKey(props.session, props.path) === key &&
     files.root === props.session.directory
+
   const state = () => docs.state(key)
   const view = createMemo(() => editorView(state()))
   const [mode, setMode] = createSignal<"write" | "review" | "compare">("write")
   const [position, setPosition] = createStore({ line: 1, column: 1 })
+
   const compare = createMemo(() => {
     const current = state()
+
     if (current.status === "conflict") return current.disk.text
+
     if (mode() === "compare" && "base" in current) return current.base.text
   })
+
   const load = (signal: AbortSignal) => {
     if (belongs()) void docs.observe(key, target(), signal)
   }
+
   // Watch raw bytes again after a file notification or sidecar reconnection.
   createKeyed(() => ({ client: props.session.server.client, content: files.get(props.path)?.content }), () => {
     const controller = new AbortController()
@@ -52,35 +59,47 @@ export default function WorkspaceEditor(props: {
   const save = () => {
     if (belongs()) void docs.save(key, target(), props.screen)
   }
+
   const exportDraft = () => {
     const draft = view().draft
+
     if (draft !== undefined)
       void ctx.system.save({ name: getFilename(props.path) + ".draft", content: draft }).catch(() =>
         ctx.dialogs.alert({ title: ctx.t("editor.exportFailed") }))
   }
+
   const edit = (text: string) => {
     const pin = !view().dirty
     docs.send(key, { type: "edit", text })
+
     // An edited preview must survive opening the next file from the tree.
     if (pin && view().dirty) ctx.layout.open(props.tab, props.session, { tab: "open" })
   }
+
   const reload = async () => {
     const before = state()
+
     const confirmed = await ctx.dialogs.confirm({
       title: ctx.t("editor.discardConfirm"), danger: true, confirm: ctx.t("editor.useDisk"),
     })
+
     if (!confirmed || ctx.signal.aborted || !belongs() || state() !== before) return
     docs.send(key, { type: "use-disk" })
     setMode("write")
   }
+
   const retry = () => {
     docs.send(key, { type: "retry" })
     load(lifetime.signal)
   }
+
   const original = () => view().readonly || (mode() === "review" && !view().dirty)
+
   const status = () => {
     if (view().saving) return ctx.t("editor.saving")
+
     if (view().dirty) return ctx.t("editor.dirty")
+
     return ctx.t("editor.position", { line: String(position.line), column: String(position.column) })
   }
 
@@ -130,6 +149,7 @@ export default function WorkspaceEditor(props: {
         </Match>
         <Match when={view().draft !== undefined}>
           <EditorCode path={props.path} label={ctx.t("editor.source")} value={view().draft ?? ""}
+            restore={() => docs.restore(key)} suspend={(snapshot) => docs.suspend(key, snapshot)}
             original={compare()} line={props.line} save={save} edit={edit}
             position={(line, column) => setPosition({ line, column })} />
         </Match>

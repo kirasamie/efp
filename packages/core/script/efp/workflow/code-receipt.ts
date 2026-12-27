@@ -281,7 +281,7 @@ export function interruptedCodeVerification(verification: CodeVerification, now:
 export function observeCodeReceipt(receipt: CodeReceipt, now: number): CodeReceipt {
   if (receipt.audit?.status === "running" && now - receipt.audit.startedAt > 90_000)
     return { ...receipt, audit: { ...receipt.audit, status: "failed", failure: "interrupted" } }
-  const staleAfter = receipt.batch ? 600_000 : 150_000
+  const staleAfter = receipt.batch ? 600_000 : 360_000
   if (receipt.status === "running" && receipt.startedAt !== undefined && now - receipt.startedAt > staleAfter) {
     return { ...receipt, phase: undefined, status: "failed", failure: "interrupted", retryAllowed: false }
   }

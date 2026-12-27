@@ -13,6 +13,9 @@ import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/selec
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
+import { useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
 import { useUsageFormat } from "@/usage/format"
 import { EfpSetupNotice } from "@/settings/providers/efp-setup-notice"
 import type { ModelBadge } from "@/usage/limits"
@@ -35,6 +38,8 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const desktop = usePlatform().efpProviderConnection
+  const connection = desktop && ServerConnection.builtin(useServer().conn) ? desktop : undefined
 
   const modelName = () => {
     const preview = props.model.model.preview
@@ -63,7 +68,7 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
-      <Show when={!props.readOnly}>
+      <Show when={!props.readOnly && connection}>
         <EfpSetupNotice />
       </Show>
       <ComposerEditor
@@ -71,7 +76,9 @@ export function Composer(props: {
         borderUnderlay={props.borderUnderlay}
         readOnly={props.readOnly}
         class={props.class}
-        modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
+        modelControlsVisible={
+          (!connection || connection.state() === "available") && (!props.model.model.loading || !!props.model.model.preview)
+        }
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}

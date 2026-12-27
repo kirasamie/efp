@@ -95,16 +95,23 @@ export function createNewSessionComposerAdapter(props: {
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
   const controls = createComposerControls({ model })
 
+  const destination = () => ({
+    root: props.root(),
+    worktree: props.worktree(),
+    branch: props.branch(),
+    mcp: props.mcp.capture(),
+  })
+
   const adapter: NewSessionComposerAdapter = {
     kind: "new-session",
+    destination,
     state,
     ready: prompt.ready,
     controls,
     working: () => false,
     submitted: props.submitted,
     start(selection, submission, message) {
-      const projectDirectory = props.root()
-      const worktree = props.worktree()
+      const { root: projectDirectory, worktree, branch, mcp } = destination()
       const directory = worktree === "main" ? projectDirectory : worktree
       const sessionID = Session.ID.create()
       const settled = Promise.withResolvers<Started>()
@@ -115,9 +122,9 @@ export function createNewSessionComposerAdapter(props: {
           sessionID,
           workspace:
             worktree === "create"
-              ? { type: "new", projectDirectory, branch: props.branch() }
+              ? { type: "new", projectDirectory, branch }
               : { type: "existing", directory },
-          mcp: props.mcp.capture(),
+          mcp,
           toggling: worktree !== "create" && props.mcp.toggling(directory),
         },
         (attempt) => {

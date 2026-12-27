@@ -99,7 +99,45 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "patch rejected: empty patch" })
               }
               const prepared: Prepared[] = []
+              // Keep the first disk version for each path. Later hunks may consume an earlier hunk's virtual output.
+              const revisions = new Map<string, { target: FileAccess.Target; expected: string | null }>()
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
+              const destination = Effect.fnUntraced(function* (target: FileAccess.Target, source?: FileAccess.Target) {
+                const key = FileAccess.key(target)
+                const pending = updates.get(key)
+                if (pending) return pending.content ?? undefined
+                const snapshot = yield* FileMutation.destinationSnapshot(target).pipe(
+                  Effect.mapError(
+                    (error) => new ToolFailure({ message: `Cannot preview ${target.resource}: ${errorMessage(error)}` }),
+                  ),
+                )
+                revisions.set(key, { target, expected: snapshot?.revision ?? null })
+                if (!snapshot) return
+                // A case-only rename can name one file or two distinct files on a case-sensitive filesystem.
+                const realpath = target.environment.files.realpath
+                if (
+                  source &&
+                  revisions.get(FileAccess.key(source))?.expected &&
+                  realpath &&
+                  target.environment.id === source.environment.id &&
+                  target.absolute.toLowerCase() === source.absolute.toLowerCase() &&
+                  (yield* realpath(target.absolute)) === (yield* realpath(source.absolute))
+                )
+                  return
+                return snapshot.text
+              })
+              // Never attach the displaced destination text to the model-facing tool result.
+              const patchFiles: (typeof FileDiff.Info.Type)[] = []
+              const prepare = (change: Prepared, displaced?: string) => {
+                prepared.push(change)
+                if (displaced === undefined || change.type === "delete") {
+                  patchFiles.push(patchFile(change))
+                  return
+                }
+                const move = change.type === "update" ? change.moveTarget : undefined
+                if (move) patchFiles.push(approvalDiff(change.target, change.before, "", "deleted"))
+                patchFiles.push(approvalDiff(move ?? change.target, displaced, change.content, "modified"))
+              }
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
                 if (!target.externalDirectory) return target
@@ -114,13 +152,11 @@ export const Plugin = {
                   const target = yield* resolveTarget(hunk.path)
                   const file = FileAccess.key(target)
                   if (hunk.type === "add") {
-                    prepared.push({
-                      ...hunk,
-                      target,
-                      content: hunk.contents,
-                      before: "",
-                      after: Bom.split(hunk.contents).text,
-                    })
+                    const displaced = yield* destination(target)
+                    prepare(
+                      { ...hunk, target, content: hunk.contents, before: "", after: Bom.split(hunk.contents).text },
+                      displaced,
+                    )
                     updates.set(file, { target, content: hunk.contents })
                     return
                   }
@@ -134,7 +170,10 @@ export const Plugin = {
                     const before =
                       previous !== undefined
                         ? Bom.split(previous).text
-                        : (yield* FileMutation.readText(target.environment.files, target.absolute).pipe(
+                        : (yield* FileMutation.readReviewedText(target.environment.files, target.absolute).pipe(
+                            Effect.tap((content) =>
+                              Effect.sync(() => revisions.set(file, { target, expected: content.revision })),
+                            ),
                             Effect.mapError(
                               (error) =>
                                 new ToolFailure({
@@ -142,7 +181,7 @@ export const Plugin = {
                                 }),
                             ),
                           )).text
-                    prepared.push({ ...hunk, target, before, after: "" })
+                    prepare({ ...hunk, target, before, after: "" })
                     updates.set(file, { target, content: null })
                     return
                   }
@@ -166,6 +205,7 @@ export const Plugin = {
                             }),
                         ),
                       )
+                      revisions.set(file, { target, expected: content.revision })
                       return Bom.join(content.text, content.bom)
                     }))
                   const before = Bom.split(original).text
@@ -175,15 +215,9 @@ export const Plugin = {
                   })
                   const move = hunk.movePath ? yield* resolveTarget(hunk.movePath) : undefined
                   const moveTarget = move && FileAccess.key(move) !== file ? move : undefined
+                  const displaced = moveTarget ? yield* destination(moveTarget, target) : undefined
                   const next = Patch.joinBom(update.content, update.bom)
-                  prepared.push({
-                    ...hunk,
-                    target,
-                    content: next,
-                    before,
-                    after: update.content,
-                    moveTarget,
-                  })
+                  prepare({ ...hunk, target, content: next, before, after: update.content, moveTarget }, displaced)
                   if (moveTarget) {
                     updates.set(file, { target, content: null })
                     updates.set(FileAccess.key(moveTarget), { target: moveTarget, content: next })
@@ -193,7 +227,6 @@ export const Plugin = {
                 }).pipe(Effect.mapError(toolFailure(`Unable to prepare patch at ${hunk.path}`)))
               }
 
-              const patchFiles = prepared.map((change) => patchFile(change))
               const targets = prepared.flatMap((change) => [
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
@@ -209,6 +242,13 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
+
+              // Check every original and move destination before applying even the first hunk.
+              for (const { target, expected } of revisions.values()) {
+                yield* FileMutation.verifyApproval(target, expected).pipe(
+                  Effect.mapError((error) => new ToolFailure({ message: error.message })),
+                )
+              }
 
               yield* Effect.forEach(
                 prepared,
@@ -307,6 +347,10 @@ function errorMessage(error: unknown) {
     return error.actual === "directory" ? "path is a directory" : `path is ${error.actual}`
   if (error instanceof Environment.Failed) return errorMessage(error.cause)
   return error instanceof Error ? error.message : String(error)
+}
+
+function approvalDiff(target: FileAccess.Target, before: string, after: string, status: "deleted" | "modified") {
+  return { ...fileDiff(target.absolute, before, after, status), file: target.resource }
 }
 
 function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info.Type {

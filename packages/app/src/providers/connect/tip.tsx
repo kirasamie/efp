@@ -6,6 +6,9 @@ import { createMemo, createSignal, Show, type Accessor } from "solid-js"
 import { useProviders } from "@/providers/catalog/providers"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
+import { useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { createPresence } from "@/runtime/presence"
@@ -18,6 +21,10 @@ export const ProviderTipSchema = Persistence.struct({
 
 // Undefined directory reads the server's default Location.
 export function createProviderTip(directory: Accessor<string | undefined>) {
+  // The built-in Desktop service has its own setup flow and credential store.
+  if (usePlatform().efpProviderConnection && ServerConnection.builtin(useServer().conn))
+    return { directory, visible: () => false, dismiss: () => {} }
+
   const providers = useProviders(directory)
 
   const [state, setState, , ready] = persisted(Persist.global("new-session.provider-tip"), ProviderTipSchema, {

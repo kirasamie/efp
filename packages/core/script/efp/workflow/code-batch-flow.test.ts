@@ -74,7 +74,8 @@ test("batch resumes between developers, binds credentials and repairs a rejected
           { target: "implementation", criteria: ["Update all modules"] },
           { groups: [{ goal: "First pair", ids: [1, 3] }, { goal: "Second pair", ids: [2, 4] }] },
           calls > 6 ? { file1: [{ before: "= 10", after: "= 11" }], file2: [] } :
-            { file1: [{ before: "= 1", after: "= 10" }], file2: [{ before: "", after: "export const three = 3" }] },
+            { file1: [{ before: "const one", after: "const one" }, { before: "= 1", after: "= 10" }],
+              file2: [{ before: "", after: "export const three = 3" }] },
           calls > 6 ? { file1: [], file2: [] } : { file1: [{ before: "", after: "export const twenty = 20" }],
             file2: [{ before: "", after: "export const four = 4" }] },
           { verdict: "accept", comment: "All four" },

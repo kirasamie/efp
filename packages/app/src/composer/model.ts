@@ -16,6 +16,7 @@ import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData, useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
 import { useServerSDK } from "@/runtime/server/client"
 import { readLocalImage } from "@/runtime/server/image"
 import { showToast } from "@/shell/notifications/toast"
@@ -64,7 +65,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const command = useCommand()
   const language = useLanguage()
   const platform = usePlatform()
-  const providerAvailable = () => !platform.efpProviderConnection || platform.efpProviderConnection.state() === "available"
+  const connection = ServerConnection.builtin(server.conn) ? platform.efpProviderConnection : undefined
+  const providerAvailable = () => !connection || connection.state() === "available"
   const sendAvailable = () => available() && providerAvailable()
   const serverSDK = useServerSDK()
   const tabs = useTabs()
@@ -302,6 +304,28 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const submission = createComposerSubmit({
     adapter,
     mode,
+    // Applying a Desktop profile can precede the location's first fresh model catalog.
+    // Pin the destination even if a cold location hasn't resolved a model or agent yet.
+    pendingRoute: () => {
+      if (connection?.state() !== "available") return
+      const preferred = connection.preferred()
+      const controls = adapter.controls()
+      const key = controls.model.selection.key() ?? preferred
+
+      return {
+        identity: JSON.stringify([
+          connection.revision(),
+          sdk().directory,
+          adapter.kind === "new-session" ? adapter.destination?.() : adapter.session().id,
+          key?.providerID,
+          key?.modelID,
+          mode(),
+          prompt.context.items(),
+        ]),
+        agent: controls.agents.current,
+        preferred: !!key && key.providerID === preferred?.providerID && key.modelID === preferred.modelID,
+      }
+    },
     commands: () => data.location.command.list({ directory: sdk().directory }),
     editor: () => editor,
     queueScroll: () => requestAnimationFrame(() => editor?.scrollIntoView({ block: "nearest" })),
@@ -319,11 +343,16 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
     ready: (sessionID) => plugins.ready(server.key, sessionID),
     notify: {
-      missingSelection: () =>
-        showToast({
+      missingSelection: (reason) => {
+        if (reason === "changed") return showToast({ title: language.t("prompt.toast.routeChanged") })
+
+        if (reason === "timeout") return showToast({ title: language.t("prompt.toast.modelTimeout") })
+
+        return showToast({
           title: language.t("prompt.toast.modelAgentRequired.title"),
           description: language.t("prompt.toast.modelAgentRequired.description"),
-        }),
+        })
+      },
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
       failed: (kind, error) =>
         showToast({

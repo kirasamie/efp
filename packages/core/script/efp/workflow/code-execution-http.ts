@@ -267,7 +267,7 @@ export function codeExecutionHttp(
         (entry) => store.code.checkpoint(runId, startedAt, entry), reservation.checkpoint, options.providerOptions,
         reservation.reservedBranch, connections).pipe(
         Effect.timeoutOrElse({
-          duration: reservation.receipt.batch ? "8 minutes" : "100 seconds",
+          duration: reservation.receipt.batch ? "8 minutes" : "5 minutes",
           orElse: () => Effect.succeed({ ...reservation.receipt, phase: undefined, status: "failed", failure: "execution-timeout" } satisfies CodeReceipt),
         }),
         Effect.onExit((exit) => finish(retained ?? (Exit.isSuccess(exit) ? exit.value : {

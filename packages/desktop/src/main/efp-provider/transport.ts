@@ -6,12 +6,13 @@ import {
   ProviderModelReasoningEffort,
   ProviderModelType,
 } from "@opencode/schema/efp-desktop-provider"
-import { Effect, Option, Redacted, Schema } from "effect"
+import { Effect, Option, Redacted, Schema, type Types } from "effect"
 import { calibrateEffort, type EffortProbeRequest } from "./effort-probe"
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
 const maxBodyBytes = 2 * 1024 * 1024
+
 const maxCatalogBytes = 4 * 1024 * 1024
 
 /** Validate each catalog entry independently so one broken item cannot hide usable IDs. */
@@ -22,8 +23,12 @@ const CatalogEntry = Schema.Struct({
   top_provider: Schema.optionalKey(Schema.Unknown),
   pricing: Schema.optionalKey(Schema.Unknown),
   supported_parameters: Schema.optionalKey(Schema.Unknown),
+  context_length: Schema.optionalKey(Schema.Unknown),
+  max_completion_tokens: Schema.optionalKey(Schema.Unknown),
 })
+
 const decodeEntry = Schema.decodeUnknownOption(CatalogEntry)
+
 const CatalogReply = Schema.fromJsonString(Schema.Struct({ data: Schema.Array(Schema.Unknown) }))
 
 /** Validates only the completion response fields needed to identify a working key. */
@@ -56,15 +61,20 @@ async function readBody(body: ReadableStream<Uint8Array> | null, maxBytes: numbe
   const decoder = new TextDecoder()
   let size = 0
   let text = ""
+
   try {
     while (true) {
       const { done, value } = await reader.read()
+
       if (done) return text + decoder.decode()
       size += value.byteLength
+
       if (size > maxBytes) {
         void reader.cancel().catch(() => undefined)
+
         return undefined
       }
+
       text += decoder.decode(value, { stream: true })
     }
   } finally {
@@ -84,9 +94,11 @@ const request = Effect.fnUntraced(function* (
   const response = yield* Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(url, { ...init, redirect: "error", signal })
+
       if (response.ok) return { status: response.status, text: await readBody(response.body, maxBytes) }
 
       void response.body?.cancel().catch(() => undefined)
+
       return { status: response.status }
     },
     catch: () => unavailable,
@@ -96,18 +108,35 @@ const request = Effect.fnUntraced(function* (
       orElse: () => Effect.fail<ProviderFailure>("timeout"),
     }),
   )
+
   if (response.status === 401 || response.status === 403) return yield* Effect.fail<ProviderFailure>("unauthorized")
+
   if (response.status === 429) return yield* Effect.fail<ProviderFailure>("rate-limited")
+
   if (classifyCalibrationRejection && [400, 404, 422].includes(response.status))
     return yield* Effect.fail<ProviderFailure>("calibration-no-match")
+
   if (response.text === undefined) return yield* Effect.fail(unavailable)
+
   return response.text
 })
 
 const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+
 const decodeType = Schema.decodeUnknownOption(ProviderModelType)
+
+const decodeArray = Schema.decodeUnknownOption(Schema.Array(Schema.Unknown))
+
+const decodePrice = Schema.decodeUnknownOption(Schema.Union([Schema.String, Schema.Finite]))
+
+const decodeCurrency = Schema.decodeUnknownOption(Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/)))
+
+const decodeLimit = Schema.decodeUnknownOption(Schema.Int.check(Schema.isGreaterThan(0)))
+
 const decodeModality = Schema.decodeUnknownOption(ProviderModelModality)
+
 const decodeStatus = Schema.decodeUnknownOption(ProviderModelCapability)
+
 const decodeReasoningEffort = Schema.decodeUnknownOption(ProviderModelReasoningEffort)
 
 /** Normalizes catalog text pricing to a per-million-token representation. */
@@ -116,74 +145,113 @@ function textPrice(item: typeof CatalogEntry.Type): ProviderModel["textPrice"] {
   const perMillion = Option.getOrUndefined(decodeRecord(top?.pricing))
   const perToken = Option.getOrUndefined(decodeRecord(item.pricing))
   const source = perMillion ?? perToken
-  const input = perMillion ? source?.prompt_per_million : source?.prompt
-  const output = perMillion ? source?.completion_per_million : source?.completion
-  if ((typeof input !== "string" && typeof input !== "number") ||
-    (typeof output !== "string" && typeof output !== "number") ||
-    String(input).trim() === "" || String(output).trim() === "") return
+  const input = Option.getOrUndefined(decodePrice(perMillion ? source?.prompt_per_million : source?.prompt))
+  const output = Option.getOrUndefined(decodePrice(perMillion ? source?.completion_per_million : source?.completion))
+
+  if (input === undefined || output === undefined || !String(input).trim() || !String(output).trim()) return
+
   const scale = perMillion ? 1 : 1_000_000
   const inputPerMillion = Number(input) * scale
   const outputPerMillion = Number(output) * scale
+
   if (!Number.isFinite(inputPerMillion) || !Number.isFinite(outputPerMillion) || inputPerMillion < 0 || outputPerMillion < 0)
     return
-  const currency = source?.currency
-  return {
-    inputPerMillion, outputPerMillion,
-    ...(typeof currency === "string" && /^[A-Z]{3}$/.test(currency) ? { currency } : {}),
-  }
+  const currency = Option.getOrUndefined(decodeCurrency(source?.currency))
+
+  return currency ? { inputPerMillion, outputPerMillion, currency } : { inputPerMillion, outputPerMillion }
 }
 
-/** Keeps only recognized catalog values without dropping a usable ID when metadata varies. */
-function catalogValues<A>(value: unknown, decode: (input: unknown) => Option.Option<A>) {
-  if (!Array.isArray(value)) return undefined
-  const recognized = Array.from(new Set(value.flatMap((item) => Option.toArray(decode(item)))))
+/** Ignore unrecognized values while preserving the original catalog order. */
+function catalogValues<T, A>(items: Option.Option<readonly T[]>, decode: (item: T) => Option.Option<A>) {
+  if (Option.isNone(items)) return undefined
+
+  const recognized = Array.from(new Set(items.value.flatMap((item) => Option.toArray(decode(item)))))
+
   return recognized.length ? recognized : undefined
 }
 
 /** Normalizes capability facts from nested and parameter-list catalog representations. */
 function catalogFacts(item: typeof CatalogEntry.Type): ProviderModel {
   const architecture = Option.getOrUndefined(decodeRecord(item.architecture))
-  const inputModalities = catalogValues(architecture?.input_modalities, decodeModality)
-  const outputModalities = catalogValues(architecture?.output_modalities, decodeModality)
+  const inputModalities = catalogValues(decodeArray(architecture?.input_modalities), decodeModality)
+  const outputModalities = catalogValues(decodeArray(architecture?.output_modalities), decodeModality)
   const provider = Option.getOrUndefined(decodeRecord(item.top_provider))
   const facts = Option.getOrUndefined(decodeRecord(provider?.capabilities))
+
   const declaredTools = Option.getOrUndefined(
     decodeRecord(facts?.tools).pipe(Option.flatMap((fact) => decodeStatus(fact.status))),
   )
+
   const parameterTools = Array.isArray(item.supported_parameters) && item.supported_parameters.includes("tools")
   // An explicit capability status takes priority over a broader list of accepted parameters.
   const tools = declaredTools ?? (facts?.tools === undefined && parameterTools ? "supported" : undefined)
   const declaredType = Option.getOrUndefined(decodeType(item.type))
+
   const type = declaredType ?? (
     item.type === undefined && parameterTools && inputModalities?.includes("text") && outputModalities?.includes("text")
       ? "chat"
       : undefined
   )
+
   const jsonSchemaStrict = Option.getOrUndefined(
     decodeRecord(facts?.json_schema_strict).pipe(Option.flatMap((fact) => decodeStatus(fact.status))),
   )
+
   const reasoning = Option.getOrUndefined(decodeRecord(facts?.reasoning_effort))
   const reasoningEffort = Option.getOrUndefined(decodeStatus(reasoning?.status))
+
   const reasoningEffortValues =
-    reasoningEffort === "supported" ? catalogValues(reasoning?.values, decodeReasoningEffort) : undefined
+    reasoningEffort === "supported" ? catalogValues(decodeArray(reasoning?.values), decodeReasoningEffort) : undefined
+
   const price = textPrice(item)
-  return {
-    id: item.id,
-    ...(type ? { type } : {}),
-    ...(inputModalities ? { inputModalities } : {}),
-    ...(outputModalities ? { outputModalities } : {}),
-    ...(price ? { textPrice: price } : {}),
-    ...(tools || jsonSchemaStrict || reasoningEffort
-      ? {
-          capabilities: {
-            ...(tools ? { tools } : {}),
-            ...(jsonSchemaStrict ? { jsonSchemaStrict } : {}),
-            ...(reasoningEffort ? { reasoningEffort } : {}),
-            ...(reasoningEffortValues ? { reasoningEffortValues } : {}),
-          },
-        }
-      : {}),
+
+  const contextLength = Option.getOrUndefined(decodeLimit(provider?.context_length)) ??
+    Option.getOrUndefined(decodeLimit(item.context_length))
+
+  const maxCompletionTokens = Option.getOrUndefined(decodeLimit(provider?.max_completion_tokens)) ??
+    Option.getOrUndefined(decodeLimit(item.max_completion_tokens))
+
+  const model: Types.Mutable<ProviderModel> = { id: item.id }
+
+  if (type) model.type = type
+
+  if (inputModalities) model.inputModalities = inputModalities
+
+  if (outputModalities) model.outputModalities = outputModalities
+
+  if (price) model.textPrice = price
+
+  if (tools || jsonSchemaStrict || reasoningEffort) {
+    const capabilities: Types.Mutable<NonNullable<ProviderModel["capabilities"]>> = {}
+
+    if (tools) capabilities.tools = tools
+
+    if (jsonSchemaStrict) capabilities.jsonSchemaStrict = jsonSchemaStrict
+
+    if (reasoningEffort) capabilities.reasoningEffort = reasoningEffort
+
+    if (reasoningEffortValues) capabilities.reasoningEffortValues = reasoningEffortValues
+    model.capabilities = capabilities
   }
+
+  if (contextLength) model.contextLength = contextLength
+
+  if (maxCompletionTokens) model.maxCompletionTokens = maxCompletionTokens
+
+  return model
+}
+
+/** Catalog modalities and supported reasoning levels are sets. Preserve their original display order. */
+function catalogKey(model: ProviderModel) {
+  return JSON.stringify({
+    ...model,
+    inputModalities: model.inputModalities?.toSorted(),
+    outputModalities: model.outputModalities?.toSorted(),
+    capabilities: model.capabilities && {
+      ...model.capabilities,
+      reasoningEffortValues: model.capabilities.reasoningEffortValues?.toSorted(),
+    },
+  })
 }
 
 /** Lists unique model IDs and declared facts using the saved endpoint and its authorization policy. */
@@ -193,6 +261,7 @@ export const catalogModels = Effect.fnUntraced(function* (
   key: Redacted.Redacted<string> | undefined,
 ) {
   const secret = key === undefined ? undefined : Redacted.value(key)
+
   const text = yield* request(
     fetch,
     endpoint,
@@ -200,27 +269,41 @@ export const catalogModels = Effect.fnUntraced(function* (
     { method: "GET", headers: secret === undefined ? {} : { Authorization: "Bearer " + secret } },
     maxCatalogBytes,
   )
+
   const reply = yield* Schema.decodeUnknownEffect(CatalogReply)(text).pipe(
     Effect.mapError((): ProviderFailure => "catalog-unavailable"),
   )
+
   const models = new Map<string, ProviderModel>()
+
   for (const raw of reply.data) {
     const item = Option.getOrUndefined(decodeEntry(raw))
+
     if (!item) continue
+
     if (!/^[!-~]{1,256}$/.test(item.id) || (secret !== undefined && item.id.includes(secret)))
       continue
     const facts = catalogFacts(item)
     const previous = models.get(item.id)
-    // Keep a conflicted ID usable in Manual while withholding facts that could admit it to Auto.
-    models.set(item.id, previous && JSON.stringify(previous) !== JSON.stringify(facts) ? { id: item.id, conflicting: true } : facts)
+
+    if (!previous) {
+      models.set(item.id, facts)
+    } else if (!previous.conflicting && catalogKey(previous) !== catalogKey(facts)) {
+      // Keep a conflicted ID usable in Manual while withholding facts that could admit it to Auto.
+      models.set(item.id, { id: item.id, conflicting: true })
+    }
   }
+
   if (reply.data.length && !models.size) return yield* Effect.fail<ProviderFailure>("catalog-unavailable")
+
   return Array.from(models.values())
 })
 
 /** A keyless local request must omit the Authorization header entirely. */
 export function completionHeaders(secret: string | undefined) {
-  return { "Content-Type": "application/json", ...(secret === undefined ? {} : { Authorization: "Bearer " + secret }) }
+  const headers = { "Content-Type": "application/json" }
+
+  return secret === undefined ? headers : { ...headers, Authorization: "Bearer " + secret }
 }
 
 /** Checks a saved credential with one fixed message and a four-token output cap. */
@@ -240,6 +323,7 @@ export const probeModel = Effect.fnUntraced(function* (
       stream: false,
     }),
   })
+
   yield* Schema.decodeUnknownEffect(ProbeReply)(text).pipe(Effect.mapError((): ProviderFailure => "request-failed"))
 })
 
@@ -251,6 +335,7 @@ export const calibrateCatalogModel = Effect.fnUntraced(function* (
   modelId: string,
 ) {
   const secret = key && Redacted.value(key)
+
   /** Sends a probe through the same bounded transport used by the saved connection. */
   const send = Effect.fnUntraced(function* (probe: EffortProbeRequest) {
     const text = yield* request(fetch, baseUrl + "/chat/completions", "request-failed", {
@@ -261,9 +346,12 @@ export const calibrateCatalogModel = Effect.fnUntraced(function* (
       (failure) => failure === "calibration-no-match",
       () => Effect.succeed(undefined),
     ))
+
     if (text === undefined) return undefined
     const decoded = Option.getOrUndefined(Schema.decodeUnknownOption(CalibrationReply)(text))
+
     return decoded?.choices[0].message
   })
+
   return yield* calibrateEffort(send, "high", (id) => secret === undefined || !id.includes(secret))
 })

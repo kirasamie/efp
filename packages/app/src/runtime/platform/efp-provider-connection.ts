@@ -29,6 +29,7 @@ export function transitionProviderConnection(state: ProviderConnectionState, eve
     case "failed": return "failed"
     case "read":
       if (state !== "checking") return state
+
       return connectionFromProfile(event.profile)
     case "applied": return connectionFromProfile(event.profile)
   }
@@ -37,6 +38,7 @@ export function transitionProviderConnection(state: ProviderConnectionState, eve
 /** Distinguishes a missing key from a connected API that needs a model assignment. */
 function connectionFromProfile(profile: ProviderProfile | null): ProviderConnectionState {
   if (!profile || (!profile.hasKey && !isLocalProviderUrl(profile.baseUrl))) return "required"
+
   return hasSelectableProviderModel(profile) ? "available" : "model-required"
 }
 
@@ -53,13 +55,17 @@ export function desktopChatDefault(profile: ProviderProfile | null) {
 export function createProviderConnection(api: NonNullable<Platform["efpProvider"]>) {
   const [state, setState] = createSignal<ProviderConnectionState>("checking")
   const [preferred, setPreferred] = createSignal<ReturnType<typeof desktopChatDefault>>()
+  const [revision, setRevision] = createSignal<string>()
+
   const dispatch = (event: ProviderConnectionEvent) => batch(() => {
     if (event.type === "applied" || (event.type === "read" && state() === "checking")) {
       setPreferred(desktopChatDefault(event.profile))
+      setRevision(event.profile?.revision)
     }
 
     return setState((current) => transitionProviderConnection(current, event))
   })
+
   let generation = 0
   let timeout: ReturnType<typeof setTimeout> | undefined
 
@@ -70,6 +76,7 @@ export function createProviderConnection(api: NonNullable<Platform["efpProvider"
     const current = ++generation
     setState("checking")
     clearTimeout(timeout)
+
     const finish = (profile: ProviderProfile | null) => {
       if (current !== generation) return
       clearTimeout(timeout)
@@ -85,5 +92,6 @@ export function createProviderConnection(api: NonNullable<Platform["efpProvider"
     generation++
     clearTimeout(timeout)
   })
-  return { state, dispatch, preferred, refresh }
+
+  return { state, dispatch, preferred, revision, refresh }
 }

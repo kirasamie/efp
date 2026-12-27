@@ -13,11 +13,15 @@ export function editablePath(path: string) {
 export function decodeSource(bytes: Uint8Array): Source | undefined {
   if (bytes.length > limit || bytes.includes(0)) return
   const bom = bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191
+
   try {
     const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+
     if (/[\x00-\x08\x0e-\x1f\x7f]/.test(raw)) return
     const eol = raw.includes("\r\n") ? "\r\n" : "\n"
+
     if (/\r(?!\n)/.test(raw) || (eol === "\r\n" && /(^|[^\r])\n/.test(raw))) return
+
     return { text: raw.replaceAll("\r\n", "\n"), bom, eol }
   } catch {
     return
@@ -52,44 +56,67 @@ function open(base: Source, draft = base.text): EditorState {
 /** Files observed after a save may include a subsequent edit by a different user or agent. */
 function observe(state: EditorState, disk: Source): EditorState {
   if (!("base" in state)) return open(disk)
+
   if (state.draft === disk.text) return open(disk)
+
   if (state.base.text === disk.text && state.base.bom === disk.bom && state.base.eol === disk.eol)
-    return state.status === "conflict" ? open(disk, state.draft) : state
-  if (state.draft === state.base.text) return open(disk)
+    return state.status === "conflict" || state.status === "saving" ? open(disk, state.draft) : state
+
+  if (state.draft === state.base.text && state.status !== "conflict" && state.status !== "saving") return open(disk)
+
   return { status: "conflict", base: state.base, draft: state.draft, disk }
 }
 
 /** Reject late responses and never let a watcher discard a dirty document. */
 export function transitionEditor(state: EditorState, event: EditorEvent): EditorState {
   if (state.status === "disposed") return state
+
   if (event.type === "dispose") return { status: "disposed" }
+
   if (event.type === "observed") return state.status === "saving" ? state : observe(state, event.disk)
+
   if (!("base" in state)) {
     if (event.type === "unavailable" || event.type === "readonly") return { status: event.type }
+
     if (event.type === "retry") return { status: "loading" }
+
     return state
   }
+
   if (event.type === "edit") {
     if (event.text === state.draft) return state
+
     if (state.status === "saving" || state.status === "conflict") return { ...state, draft: event.text }
+
     return open(state.base, event.text)
   }
+
   if (state.status === "conflict") {
     if (event.type === "use-disk") return open(state.disk)
+
     if (event.type === "keep-draft") return open(state.disk, state.draft)
+
     return state
   }
+
   if (state.status === "saving") {
     if (!("token" in event) || state.token !== event.token) return state
+
     if (event.type === "saved") return open({ ...state.base, text: state.submitted }, state.draft)
+
     if (event.type === "failed") return { status: "failed", base: state.base, draft: state.draft }
-    if (event.type === "conflict") return observe(open(state.base, state.draft), event.disk)
+
+    if (event.type === "conflict") return observe(state, event.disk)
+
     return state
   }
+
   if (event.type === "save" && state.draft !== state.base.text)
     return { ...state, status: "saving", token: event.token, submitted: state.draft }
+
   if (event.type === "unavailable" || event.type === "readonly")
     return state.draft !== state.base.text ? { ...state, status: "failed" } : { status: event.type }
+
   return state
 }
 
@@ -97,6 +124,7 @@ export function transitionEditor(state: EditorState, event: EditorEvent): Editor
 export function editorView(state: EditorState) {
   const saving = state.status === "saving"
   const dirty = "base" in state && (state.draft !== state.base.text || saving || state.status === "conflict")
+
   return {
     dirty,
     saving,

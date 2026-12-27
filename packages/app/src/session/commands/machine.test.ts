@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { Schema } from "effect"
+import { EfpSessionTracePage } from "@opencode/schema/efp-session-trace"
+import { startTrace, traceView, transitionTrace } from "./trace-machine"
 import {
   CLOSE_TAB_GUARD_QUIET_MS,
   SESSION_DIALOG_LOAD_TIMEOUT_MS,
@@ -31,6 +34,31 @@ function replayGuard(events: CloseTabGuardEvent[], from: CloseTabGuardState = cr
     return steps
   }, [])
 }
+
+test("session activity advances across filtered events and ignores late pages after retry and close", () => {
+  const page = Schema.decodeUnknownSync(EfpSessionTracePage)
+  const filtered = page({ events: [], through: 10, more: true })
+  const next = transitionTrace(startTrace(), { type: "loaded", attempt: 1, page: filtered })
+  expect(traceView(next).request).toEqual({ attempt: 2, after: 10 })
+  const failed = transitionTrace(next, { type: "failed", attempt: 2 })
+  expect(traceView(failed).failed).toBe(true)
+  const retry = transitionTrace(failed, { type: "load" })
+  expect(transitionTrace(retry, { type: "loaded", attempt: 2, page: filtered })).toBe(retry)
+
+  const result = page({
+    events: [{ kind: "process.failed", sequence: 12, occurredAt: 2000, operationId: "test", category: "test", exitCode: 2 }],
+    through: 13,
+    more: false,
+  })
+
+  const loaded = transitionTrace(retry, { type: "loaded", attempt: 3, page: result })
+  expect(traceView(loaded).events).toEqual(result.events)
+  const refresh = transitionTrace(loaded, { type: "load" })
+  expect(traceView(refresh).request?.after).toBe(13)
+  const closed = transitionTrace(refresh, { type: "disposed" })
+  expect(traceView(closed).events).toEqual([])
+  expect(transitionTrace(closed, { type: "loaded", attempt: 4, page: result })).toBe(closed)
+})
 
 describe("transitionSessionCommands", () => {
   test("a repeated /compact while one admits runs once, so a failure is reported once", () => {

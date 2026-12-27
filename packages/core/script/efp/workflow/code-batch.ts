@@ -99,7 +99,7 @@ function replaceAnchors(source: Source, edits: readonly (typeof Edit.Type)[]) {
     // An empty anchor has exactly one meaning in the wire contract: a single append at EOF.
     const index = before ? original.indexOf(before) : original.length
     if ((!before && edits.length !== 1) || index < 0 || index !== original.lastIndexOf(before) ||
-      before === after || after.includes("\0") || after.includes("\r")) throw new CodeFailure("invalid-proposal")
+      after.includes("\0") || after.includes("\r")) throw new CodeFailure("invalid-proposal")
     return { start: index, end: index + before.length, after }
   }).sort((a, b) => a.start - b.start)
   let result = ""
@@ -110,6 +110,8 @@ function replaceAnchors(source: Source, edits: readonly (typeof Edit.Type)[]) {
     position = range.end
   }
   result += original.slice(position)
+  // A worker can echo unchanged context alongside a real edit. Check the net change before normalizing EOF.
+  if (result === original) throw new CodeFailure("invalid-proposal")
   if ((source.create || original.endsWith("\n")) && !result.endsWith("\n")) result += "\n"
   if (!result.trim() || result === original || Buffer.byteLength(result) > 96_000) throw new CodeFailure("invalid-proposal")
   return result.replaceAll("\n", newline)
@@ -146,7 +148,8 @@ export async function proposeBatch(task: string, criteria: readonly string[], gr
       "Return one JSON object with exactly these required keys and arrays of edits: " + JSON.stringify(format),
       "For a new file use one edit with before empty and after containing the entire new code.",
       "For existing code use SHORT exact unique anchors from the ORIGINAL text, including indentation.",
-      "Include the anchor in after for insertions. A single empty before appends at EOF, e.g. new CSS rules.",
+      "Each edit replaces ONLY its before string. To change one condition replace just that line, never duplicate the surrounding function.",
+      'For insertions preserve the matched text. To append tests or CSS at EOF use exactly one edit with before="" (no space or newline).',
       "Edits cannot overlap. Add SEPARATE edits for required imports if using new symbols in existing code.",
       "Do not repeat unrelated blocks. Use line breaks encoded as JSON escapes. No commands, credentials or fences.",
       ...(revising ? ["These are the PREVIOUS proposals. Apply only the corrections in feedback. For any already correct file return its required key with an empty array []. Do not duplicate existing work."] : []),

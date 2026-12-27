@@ -580,6 +580,7 @@ async function run() {
     const recovered = await request(session + "/message")
     assert.equal(recovered.status, 200)
     assert.match(recovered.result, /fixture ok/)
+    assert.deepEqual(await completedTrace(id), complete, "Restart must preserve the recorded edit and test evidence")
     await eventually("diff after restart", async () => (await diff()).result.includes("hello"))
     assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
     const previewFile = join(project, "preview.ts")

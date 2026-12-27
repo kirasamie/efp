@@ -9,6 +9,7 @@ export * as WriteTool from "./write.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 
@@ -59,7 +60,15 @@ export const Plugin = {
               Effect.map((written) => ({
                 output: `${written.existed ? "Wrote" : "Created"} file successfully: ${written.resource}`,
               })),
-              Effect.mapError((error) => new ToolFailure({ message: `Unable to write ${input.path}`, error })),
+              Effect.mapError((error) =>
+                new ToolFailure({
+                  message:
+                    error instanceof FileMutation.ApprovalConflict || error instanceof FileMutation.InvalidUtf8Error
+                      ? error.message
+                      : `Unable to write ${input.path}`,
+                  error,
+                }),
+              ),
             ),
         }),
       )

@@ -54,10 +54,12 @@ const runGit = async (directory: string, args: readonly string[], signal: AbortS
     "-c", "core.longpaths=true",
     "-c", "core.hooksPath=" + (process.platform === "win32" ? "NUL" : "/dev/null"),
     "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+    ...(args[0] === "checkout-index" ? ["-c", "checkout.workers=4"] : []),
     ...args,
   ], {
     env: gitEnvironment(), signal, maxBuffer, windowsHide: true,
-    timeout: args[0] === "restore" || (args[0] === "worktree" && args[1] === "remove") ? 60_000 : 10_000,
+    timeout: args[0] === "checkout-index" ? 210_000
+      : args[0] === "restore" || (args[0] === "worktree" && args[1] === "remove") ? 60_000 : 10_000,
   })).stdout
 
 /** Read the immutable proposal, never the operator's subsequently edited working copy. */
@@ -183,13 +185,15 @@ export async function withCodeWorkspace<A>(
     await beforeCheckout?.(directory)
     signal.throwIfAborted()
     registering = true
-    const checkout = AbortSignal.timeout(35_000)
-    await git(root, ["worktree", "add", "--no-checkout", directory, branch], checkout)
+    // On Windows a cold checkout of this repository takes longer than the small Git queries.
+    await git(root, ["worktree", "add", "--no-checkout", directory, branch], AbortSignal.timeout(15_000))
     registering = false
+    signal.throwIfAborted()
+    const checkout = AbortSignal.any([signal, AbortSignal.timeout(225_000)])
     if ((await git(directory, ["rev-parse", "--verify", "HEAD"], checkout)).trim() !== baseRevision)
       throw new Error("Worktree checkout does not match the admitted revision")
     await git(directory, ["read-tree", baseRevision], checkout)
-    await git(directory, ["checkout-index", "--all"], checkout)
+    await git(directory, ["checkout-index", "--all", "--index"], checkout)
     preparing = false
     signal.throwIfAborted()
     // Keep the entire index for exact selections. Only the analyst's discovery list is truncated.

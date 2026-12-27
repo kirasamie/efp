@@ -396,14 +396,24 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              expect(
-                yield* executeTool(
-                  registry,
-                  call(
-                    "*** Begin Patch\n*** Update File: old.txt\n*** Move to: nested/moved.txt\n@@\n-before\n+after\n*** End Patch",
-                  ),
+              const settled = yield* executeTool(
+                registry,
+                call(
+                  "*** Begin Patch\n*** Update File: old.txt\n*** Move to: nested/moved.txt\n@@\n-before\n+after\n*** End Patch",
                 ),
-              ).toMatchObject({ status: "completed" })
+              )
+              expect(settled).toMatchObject({ status: "completed" })
+              expect(assertions[0]?.metadata).toMatchObject({
+                files: [
+                  { file: "old.txt", status: "deleted", patch: expect.stringContaining("-before") },
+                  {
+                    file: "nested/moved.txt",
+                    status: "modified",
+                    patch: expect.stringContaining("-existing\n+after"),
+                  },
+                ],
+              })
+              expect(JSON.stringify(settled)).not.toContain("-existing")
               expect(yield* exists(source)).toBe(false)
               expect(yield* Effect.promise(() => fs.readFile(destination, "utf8"))).toBe("after\n")
             }),
@@ -481,6 +491,9 @@ describe("PatchTool", () => {
             call("*** Begin Patch\n*** Update File: same.txt\n*** Move to: Same.txt\n@@\n-before\n+after\n*** End Patch"),
           ),
         ).toMatchObject({ status: "completed" })
+        expect(assertions[0]?.metadata).toMatchObject({
+          files: [{ file: "Same.txt", status: "modified", patch: expect.stringContaining("-before\n+after") }],
+        })
         expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual(["Same.txt"])
         expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "Same.txt"), "utf8"))).toBe("after\n")
       }),
@@ -699,6 +712,8 @@ describe("PatchTool", () => {
               "@@",
               "-a",
               "+A",
+              "*** Add File: moved.txt",
+              "+temporary",
               "*** Update File: old.txt",
               "*** Move to: moved.txt",
               "@@",
@@ -713,6 +728,7 @@ describe("PatchTool", () => {
           ),
         )
         expect(settled).toMatchObject({ status: "completed" })
+        expect(assertions[0]?.metadata?.diff).toContain("-temporary\n+A\n+B\n+c")
         expect(yield* Effect.promise(() => fs.readFile(same, "utf8"))).toBe("after\n")
         expect(yield* exists(source)).toBe(false)
         expect(yield* Effect.promise(() => fs.readFile(destination, "utf8"))).toBe("A\nB\nC\n")
@@ -1203,12 +1219,17 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              expect(
-                yield* executeTool(
-                  registry,
-                  call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
-                ),
-              ).toMatchObject({ status: "completed" })
+              const settled = yield* executeTool(
+                registry,
+                call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
+              )
+              expect(settled).toMatchObject({ status: "completed" })
+              expect(assertions[0]?.metadata).toMatchObject({
+                files: [
+                  { file: "existing.txt", status: "modified", patch: expect.stringContaining("-sentinel\n+replacement") },
+                ],
+              })
+              expect(JSON.stringify(settled)).not.toContain("sentinel")
               expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
             }),
           ),
@@ -1217,7 +1238,7 @@ describe("PatchTool", () => {
     }),
   )
 
-  it.live("overwrites an add target that appears during permission approval", () =>
+  it.live("refuses stale approval before the first hunk when a later add target appears", () =>
     withTempDir((tmp) => {
       reset()
       const target = path.join(tmp.path, "appeared.txt")
@@ -1227,10 +1248,14 @@ describe("PatchTool", () => {
           expect(
             yield* executeTool(
               registry,
-              call("*** Begin Patch\n*** Add File: appeared.txt\n+replacement\n*** End Patch"),
+              call("*** Begin Patch\n*** Add File: first.txt\n+first\n*** Add File: appeared.txt\n+replacement\n*** End Patch"),
             ),
-          ).toMatchObject({ status: "completed" })
-          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
+          ).toMatchObject({
+            status: "error",
+            error: { type: "tool.execution", message: expect.stringContaining("Re-read the file") },
+          })
+          expect(yield* exists(path.join(tmp.path, "first.txt"))).toBe(false)
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("winner\n")
         }),
       )
     }),

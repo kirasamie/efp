@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createRequire } from "node:module"
+import { posix } from "node:path"
 import ts from "typescript"
 
 // Run from the trusted installation. Never import code, project settings or plugins from the candidate checkout.
@@ -39,10 +40,47 @@ function checkTestBindings(path, text) {
   }
 }
 
+/** Check relative imports against the other staged modules without reading config, dependencies or plug-ins. */
+function checkModuleBindings(modules) {
+  if (modules.size < 2) return
+  const host = {
+    getSourceFile: (name) => modules.get(name),
+    fileExists: (name) => modules.has(name),
+    readFile: (name) => modules.get(name)?.text,
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (name) => name,
+    getDefaultLibFileName: () => "lib.d.ts",
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    writeFile: () => { throw new Error("Unexpected emit") },
+    resolveModuleNames: (names, origin) => names.map((specifier) => {
+      if (!/^\.\.?\//.test(specifier)) return
+      const path = posix.resolve(posix.dirname(origin), specifier)
+      const stem = path.replace(/\.jsx?$/, "")
+      const resolvedFileName = [path, stem + ".ts", stem + ".tsx", stem + "/index.ts", stem + "/index.tsx"]
+        .find((candidate) => modules.has(candidate))
+      return resolvedFileName ? { resolvedFileName, isExternalLibraryImport: false } : undefined
+    }),
+  }
+  const program = ts.createProgram([...modules.keys()], {
+    noLib: true, noEmit: true, types: [], module: ts.ModuleKind.ESNext,
+    target: ts.ScriptTarget.ESNext, jsx: ts.JsxEmit.Preserve, allowSyntheticDefaultImports: false,
+  }, host)
+  const brokenImports = new Set([1192, 2305, 2306, 2459, 2613, 2614, 2724])
+  for (const source of modules.values()) {
+    for (const error of program.getSemanticDiagnostics(source)) {
+      if (!brokenImports.has(error.code)) continue
+      console.error("Incompatible staged imports TS" + error.code)
+      process.exitCode = 1
+    }
+  }
+}
+
 /** Check only actual staged blobs, without evaluating the edited files or following links. */
 function verify() {
   const paths = git("diff", "--cached", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--").split("\0").filter(Boolean)
   if (paths.length < 1 || paths.length > 12) throw new Error("Unexpected patch scope")
+  const modules = new Map()
   for (const path of paths) {
     if (!/\.(?:[cm]?[tj]sx?|json|css)$/i.test(path)) throw new Error("No parser configured")
     const text = git("show", "--no-ext-diff", "--no-textconv", ":" + path)
@@ -57,6 +95,10 @@ function verify() {
       JSON.parse(text)
       continue
     }
+    if (/\.tsx?$/i.test(path)) {
+      const name = "/" + path
+      modules.set(name, ts.createSourceFile(name, text, ts.ScriptTarget.ESNext, true))
+    }
     checkTestBindings(path, text)
     const result = ts.transpileModule(text, {
       fileName: path, reportDiagnostics: true,
@@ -68,6 +110,7 @@ function verify() {
       process.exitCode = 1
     }
   }
+  checkModuleBindings(modules)
   if (!process.exitCode) console.log("Parsed staged files:", paths.length)
 }
 

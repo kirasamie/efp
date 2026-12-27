@@ -107,6 +107,10 @@ export const ProviderModel = Schema.Struct({
   id: Schema.String,
   /** Conflicting rows may be selected by exact ID but never qualify for automatic probes. */
   conflicting: Schema.optionalKey(Schema.Literal(true)),
+  /** Advertised context window in tokens. */
+  contextLength: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  /** Advertised output limit in tokens. */
+  maxCompletionTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   type: Schema.optionalKey(ProviderModelType),
   inputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
   outputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
