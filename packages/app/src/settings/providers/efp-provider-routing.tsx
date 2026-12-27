@@ -3,6 +3,7 @@ import { efpDesktopEfforts, type EfpDesktopEffort } from "@opencode/schema/efp-d
 import { Button } from "@opencode/ui/button"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
+import { hasVeniceTemplate } from "./efp-provider-presets"
 
 const roles = ["decision", "worker", "review"] as const
 type Role = (typeof roles)[number]
@@ -45,6 +46,15 @@ export function EfpProviderRouting(props: {
   const directory = props.directory
   const [draft, setDraft] = createSignal(directory.routing)
   const saved = createMemo(() => assignments(directory, props.selected))
+  const template = createMemo<ProviderRouting | undefined>(() => {
+    if (!hasVeniceTemplate(props.selected)) return
+    const { decision, worker } = saved()
+    if (!efpDesktopEfforts.every((effort) => decision[effort]) || !worker.standard || !worker.high) return
+    return { decision, worker, review: {} }
+  })
+  const applied = (value: ProviderRouting) => roles.every((role) =>
+    efpDesktopEfforts.every((effort) => directory.routing[role][effort] === value[role][effort])
+  )
   const models = new Map(directory.models.map((item) => {
     const index = directory.profiles.findIndex((profile) => profile.revision === item.revision)
     return [item.id, `${index + 1} · ${item.name} · ${item.modelId}`] as const
@@ -84,6 +94,22 @@ export function EfpProviderRouting(props: {
       >
         <legend class="text-12-medium text-v2-text-text-base">{language.t("settings.efpProvider.routing")}</legend>
         <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.routingHint")}</p>
+        <Show when={template()}>
+          {(value) => (
+            <div class="flex flex-col items-start gap-1 text-11-regular text-v2-text-text-base">
+              <Show when={!applied(value())} fallback={<p>{language.t("settings.efpProvider.veniceApplied")}</p>}>
+                <p>{language.t("settings.efpProvider.veniceOverrideHint")}</p>
+                <Button
+                  type="button"
+                  data-action="efp-routing-venice"
+                  onClick={() => props.onApply(value())}
+                >
+                  {language.t("settings.efpProvider.veniceOverride")}
+                </Button>
+              </Show>
+            </div>
+          )}
+        </Show>
         <div class="flex flex-wrap gap-2">
           <Button
             type="button"

@@ -236,9 +236,16 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
             source.delivery !== "queue"
           )
             return yield* new LifecycleConflict({ id: request.sourceID })
+          // Editing queued text preserves the original review role even when both roles share the same model.
+          const payload = request.item.payload
+          const role = source.payload.metadata?.efpAutoReview
+          const metadata =
+            source.payload.efpModelPin?.autoEffort && (role !== undefined || payload.metadata?.efpAutoReview !== undefined)
+              ? { ...payload.metadata, efpAutoReview: role }
+              : payload.metadata
           return yield* admit({
             ...request,
-            item: { ...request.item, payload: { ...request.item.payload, efpModelPin: source.payload.efpModelPin } },
+            item: { ...request.item, payload: { ...payload, efpModelPin: source.payload.efpModelPin, metadata } },
           })
         }),
       ),

@@ -1,5 +1,15 @@
 import { Schema } from "effect"
 
+/** Approved media preset data shared by the Desktop adapter and its settings preview. */
+export const efpVeniceMedia = {
+  low: { edit: "qwen-image-2-1-turbo-edit", generate: "chroma", video: "480p" },
+  standard: { edit: "qwen-edit-uncensored", generate: "qwen-image-2-1-turbo", video: "720p" },
+  high: { edit: "qwen-image-2-1-pro-edit", generate: "qwen-image-2-1-pro", video: "1080p" },
+} as const
+
+/** Compatibility alias for the original manual image-edit command, independent of chat model choice. */
+export const efpDesktopImageCommand = efpVeniceMedia.standard.edit
+
 /** A bounded model identifier proposed by the approved Desktop profile. */
 export const EfpDesktopModelId = Schema.String.check(Schema.isPattern(/^[!-~]{1,256}$/))
 
@@ -34,6 +44,9 @@ export const efpDesktopProviderId = "efp-desktop"
 /** The model route uses a fixed logical origin. Only the Desktop broker can resolve it. */
 export const efpDesktopModelUrl = "https://efp-desktop.invalid/v1"
 
+/** Bound Desktop operation. Project settings cannot choose the broker origin or inject headers. */
+export type EfpDesktopMedia = (body: string, signal: AbortSignal) => Promise<Response>
+
 /** Holds the approved model identity and an in-memory transport unavailable to project settings. */
 export interface EfpDesktopModel {
   readonly revision: string
@@ -42,5 +55,6 @@ export interface EfpDesktopModel {
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
   readonly autoReviewModels?: EfpDesktopAutoModels
+  readonly media?: EfpDesktopMedia
   readonly fetch: typeof globalThis.fetch
 }

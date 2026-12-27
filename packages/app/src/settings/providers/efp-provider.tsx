@@ -28,6 +28,7 @@ import { transitionProviderSettings, type ProviderSettingsState } from "./efp-pr
 import { acceptProviderCatalogSnapshot, selectProviderCatalogModels, type LiveProviderCatalog } from "./efp-catalog-view"
 import { initializeAutoSettings } from "./efp-auto-setup"
 import { venice } from "./efp-provider-presets"
+import { EfpProviderMedia } from "./efp-provider-media"
 import { EfpProviderRouting } from "./efp-provider-routing"
 
 const errorKeys = {
@@ -140,6 +141,9 @@ export function EfpProviderSettings(props: {
   }
   const canRetainKey = () => savedEndpoint() && profile()?.hasKey === true
   const invalidated = () => invalidRevision() !== undefined && profile()?.revision === invalidRevision()
+  const mediaEndpoint = () => baseUrl().trim() === venice.endpoint
+  const otherMediaConnection = () => savedEndpoint() && !invalidated() && profile()?.baseUrl !== venice.endpoint &&
+    directory()?.profiles.some((item) => item.baseUrl === venice.endpoint && item.hasKey)
   const currentSnapshot = () => {
     const saved = snapshot()
     return !invalidated() && savedEndpoint() && saved?.revision === profile()?.revision ? saved : undefined
@@ -158,10 +162,10 @@ export function EfpProviderSettings(props: {
     setName(venice.name)
     setBaseUrl(venice.endpoint)
     setAssignmentMode("manual")
-    setModel(venice.high)
-    setApprovedModels([venice.low, venice.standard].join("\n"))
-    setAutoModels({ low: venice.low, standard: venice.standard, high: venice.high })
-    setAutoWorkerModels({ standard: venice.low, high: venice.standard })
+    setModel(venice.decision.high)
+    setApprovedModels([venice.decision.low, venice.decision.standard].join("\n"))
+    setAutoModels(venice.decision)
+    setAutoWorkerModels(venice.worker)
     setLiveCatalog(undefined)
     dispatch({ type: "reset" })
   }
@@ -444,6 +448,14 @@ export function EfpProviderSettings(props: {
             spellcheck={false}
             required={!canRetainKey() && !isLocalProviderUrl(baseUrl())}
           />
+          <Show when={mediaEndpoint() && !invalidated()}>
+            <EfpProviderMedia ready={canRetainKey()} />
+          </Show>
+          <Show when={otherMediaConnection()}>
+            <p class="text-12-medium text-v2-text-text-base" data-component="efp-provider-media-linked">
+              {language.t("settings.efpProvider.mediaLinked")}
+            </p>
+          </Show>
           <TextField
             data-action="efp-provider-name"
             label={language.t("settings.efpProvider.name")}

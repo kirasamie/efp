@@ -19,7 +19,7 @@ type Bootstrap = {
   readonly autoReviewModels?: EfpDesktopAutoModels
 }
 
-/** Sends only the native chat request to the authenticated broker, preserving cancellation and streaming. */
+/** Keeps chat and media on separate fixed routes of the authenticated Desktop broker. */
 export function createEfpDesktopModel(
   bootstrap: Bootstrap,
   fetch: (url: string, init?: RequestInit) => Promise<Response> = globalThis.fetch,
@@ -37,6 +37,21 @@ export function createEfpDesktopModel(
     autoModels: bootstrap.autoModels,
     autoWorkerModels: bootstrap.autoWorkerModels,
     autoReviewModels: bootstrap.autoReviewModels,
+    media: (body, signal) =>
+      fetch(broker.origin + "/v1/efp/media", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + Redacted.value(bootstrap.token),
+          "Content-Type": "application/json",
+          "X-EFP-Profile-Revision": bootstrap.revision,
+        },
+        redirect: "error",
+        body,
+        // Media jobs can outlive Bun's default idle timeout. The broker owns the job deadline.
+        signal: AbortSignal.any([signal, AbortSignal.timeout(16 * 60_000)]),
+        // The loopback broker token and local attachment must never travel through an ambient HTTP proxy.
+        ...{ timeout: false, proxy: false },
+      }),
     fetch: Object.assign(
       async (input: string | URL | Request, init?: RequestInit) => {
         const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -54,7 +69,7 @@ export function createEfpDesktopModel(
           signal: request.signal,
           body: request.body,
           // Node and Bun accept this Fetch option for a streaming request body.
-          ...{ duplex: "half" as const },
+          ...{ duplex: "half" as const, proxy: false },
         })
       },
       { preconnect: () => {} },

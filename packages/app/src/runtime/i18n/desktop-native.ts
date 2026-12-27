@@ -337,6 +337,17 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.efpArchive.show": "Show in Folder",
   "desktop.efpArchive.failed": "EFP could not download and verify the update. Your current version is unchanged.",
   "desktop.efpArchive.busy": "Too many requests. EFP will check for updates again later.",
+  "desktop.efpMedia.title": "EFP · Venice",
+  "desktop.efpMedia.context": "Project · {{project}}\nSession · {{session}}",
+  "desktop.efpMedia.edit": "Send the image and instructions to Venice for editing? Estimated cost ${{usd}}",
+  "desktop.efpMedia.generate": "Generate one image with Venice? Estimated cost ${{usd}}",
+  "desktop.efpMedia.video": "Generate a video with Venice? Estimated cost ${{usd}}",
+  "desktop.efpMedia.source": "Project file for upload · {{path}}",
+  "desktop.efpMedia.noSource": "Only the description will be sent.",
+  "desktop.efpMedia.notice": "Venice may process the request through another provider. EFP saves a new file without replacing the original.",
+  "desktop.efpMedia.instruction": "Description to send",
+  "desktop.efpMedia.cancel": "Cancel",
+  "desktop.efpMedia.send": "Send · ≈ ${{usd}}",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

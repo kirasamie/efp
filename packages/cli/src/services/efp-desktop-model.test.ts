@@ -15,6 +15,7 @@ test("forwards the exact chat body and streams the reply, with credentials scope
   const model = createEfpDesktopModel(fixture, async (input, init) => {
     expect(input).toBe(fixture.url + "/v1/chat/completions")
     expect(init?.redirect).toBe("error")
+    expect(init).toMatchObject({ proxy: false })
     const headers = new Headers(init?.headers)
     expect(headers.get("authorization")).toBe("Bearer fixture-broker-token")
     expect(headers.get("x-efp-profile-revision")).toBe(fixture.revision)
@@ -31,6 +32,19 @@ test("forwards the exact chat body and streams the reply, with credentials scope
   expect(model.modelId).toBe(fixture.modelId)
   expect(model.modelIds).toEqual(fixture.modelIds)
   expect(await response.text()).toBe("data: fixture\n\n")
+})
+
+test("the private media transport keeps the broker lease off proxies and out of the public chat route", async () => {
+  const model = createEfpDesktopModel(fixture, async (url, init) => {
+    expect(url).toBe(fixture.url + "/v1/efp/media")
+    expect(init).toMatchObject({ proxy: false, method: "POST", redirect: "error", body: "{}" })
+    expect(new Headers(init?.headers).get("x-efp-profile-revision")).toBe(fixture.revision)
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-broker-token")
+    return new Response(null, { status: 409 })
+  })
+  if (!model.media) throw Error("No dedicated transport")
+  expect((await model.media("{}", new AbortController().signal)).status).toBe(409)
+  await expect(model.fetch(efpDesktopModelUrl + "/efp/media", { method: "POST", body: "{}" })).rejects.toThrow("approved chat route")
 })
 
 test("rejects workspace URL changes and non-chat methods before contacting the broker", async () => {

@@ -209,10 +209,13 @@ export const make = Effect.fn("Session.make")(function* () {
               const effort = ref && managed?.autoEffort(ref.id)
               const route = effort === undefined ? undefined : managed?.connection?.route(effort)
               // Only explicit Desktop submissions select a task role, never injected prompts or delegated work.
-              const decision =
-                requested && route?.review && isEfpReviewRequest(input.text, input.metadata?.displayText)
-                  ? route.review
-                  : route?.decision
+              const review = requested && route?.review && isEfpReviewRequest(input.text, input.metadata?.displayText)
+              const decision = review ? route.review : route?.decision
+              // The same physical ID may serve both roles. Retain the admission decision across restarts.
+              const metadata =
+                route?.review && route.review === route.decision
+                  ? { ...item.payload.metadata, efpAutoReview: review === true }
+                  : item.payload.metadata
               const efpModelPin =
                 input.efpDelegation ??
                 (!startsTurn
@@ -233,7 +236,7 @@ export const make = Effect.fn("Session.make")(function* () {
               return yield* admission.admit({
                 id: messageID,
                 sessionID: session.id,
-                item: { ...item, payload: { ...item.payload, efpModelPin } },
+                item: { ...item, payload: { ...item.payload, efpModelPin, metadata } },
               })
             }).pipe(
               instances.provide(session),

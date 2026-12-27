@@ -9,6 +9,8 @@ import { DesktopProvider, type ProviderRecord } from "./service"
 import { makePool, type RoutingStore } from "./pool"
 import { readDesktopAutoPolicy } from "./model-policy"
 import { readCatalogSnapshot, replaceCatalogSnapshot } from "./catalog-store"
+import { mediaHost } from "./media-live"
+import { veniceMediaAdapter } from "./media-venice"
 
 /** Decodes the one stored profile without including the ciphertext in diagnostics. */
 const ProfileJson = Schema.fromJsonString(ProviderProfile)
@@ -80,6 +82,7 @@ async function requireVault() {
 }
 
 const policies = readDesktopAutoPolicy(process.env.EFP_DESKTOP_AUTO_POLICY)
+const media = veniceMediaAdapter(mediaHost(use => withDatabase(0, use)))
 
 /** Reuse the original provider and credential verification boundary independently per slot. */
 const dependencies = (slot: number) => DesktopProvider.Dependencies.of({
@@ -104,6 +107,7 @@ const dependencies = (slot: number) => DesktopProvider.Dependencies.of({
         catch: (): ProviderFailure => "storage-unavailable",
       }),
     fetch: (url, init) => fetch(url, init),
+    media,
     autoPolicy: (baseUrl) => policies.get(baseUrl),
     catalogStore: catalogStore(slot),
   })

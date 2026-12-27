@@ -25,6 +25,7 @@ import { selectVerifiedEfforts, type VerifiedEffortCandidate } from "./effort-se
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
 import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
+import type { MediaAdapter, MediaFailure, MediaOperation } from "./media"
 
 const StoredCredential = Schema.fromJsonString(
   Schema.Struct({
@@ -62,6 +63,8 @@ export class Dependencies extends Context.Service<
     readonly encrypt: (key: Redacted.Redacted<string>) => Effect.Effect<Uint8Array, ProviderFailure>
     readonly decrypt: (encrypted: Uint8Array) => Effect.Effect<Redacted.Redacted<string>, ProviderFailure>
     readonly fetch: (url: string, init: RequestInit) => Promise<Response>
+    /** A local adapter owns its provider-specific policy and native approvals. */
+    readonly media?: MediaAdapter
     readonly autoPolicy?: (baseUrl: string) => DesktopAutoPolicy | undefined
     readonly catalogStore?: {
       readonly read: (revision: string) => Effect.Effect<ProviderCatalogSnapshot | null, ProviderFailure>
@@ -82,6 +85,10 @@ export class Service extends Context.Service<
     readonly saveRouting?: (input: ProviderRoutingSave) => Effect.Effect<ProviderDirectory, ProviderFailure>
     /** Checks sealed provider metadata before it can affect a cross-connection assignment. */
     readonly verify?: (revision: string) => Effect.Effect<void, ProviderFailure>
+    /** The exact endpoint recognized by this connection's media adapter, if installed. */
+    readonly mediaOrigin?: string
+    /** Perform one media operation without handing the key to the sidecar or renderer. */
+    readonly media?: MediaOperation
     /** Replaces a profile and checks that a retained key stays at its saved destination. */
     readonly save: (input: ProviderSave) => Effect.Effect<ProviderProfile, ProviderFailure>
     /** Loads selectable model IDs from the saved API. */
@@ -411,6 +418,16 @@ export const make = Effect.gen(function* () {
     })
 
     return Service.of({
+      ...(deps.media && { mediaOrigin: deps.media.origin }),
+      media: (revision, input, signal) => Effect.gen(function* () {
+        const adapter = deps.media
+        if (!adapter) return yield* Effect.fail<MediaFailure>("not-configured")
+        const current = yield* configured(revision).pipe(Effect.mapError((): MediaFailure => "stale-profile"))
+        if (current.profile.baseUrl !== adapter.origin) return yield* Effect.fail<MediaFailure>("not-configured")
+        const auth = yield* credential(current).pipe(Effect.mapError((): MediaFailure => "stale-profile"))
+        if (!auth.key || auth.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
+        return yield* adapter.run(input, auth.key, deps.fetch, signal)
+      }),
       verify: (revision) => configured(revision).pipe(Effect.flatMap(credential), Effect.asVoid),
       read: () => writes.withPermit(readProfile),
       save: (input) => writes.withPermit(save(input)),

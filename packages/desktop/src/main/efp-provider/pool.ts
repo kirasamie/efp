@@ -6,6 +6,7 @@ import { Effect, Option, Redacted, Schema, Semaphore } from "effect"
 import { DesktopProvider } from "./service"
 import { planRoutes, type Connection } from "./routes"
 import { normalizeBaseUrl } from "./model-policy"
+import type { MediaFailure } from "./media"
 
 /** Storage for authenticated user choices, independent of each provider's credential. */
 export interface RoutingStore {
@@ -100,6 +101,17 @@ export const makePool = Effect.fnUntraced(function* (
     probe: (revision, modelId) => lookup(revision).pipe(Effect.flatMap(s => s.probe(revision, modelId))),
     refreshCatalogIfDue: Effect.forEach(slots, service =>
       service.refreshCatalogIfDue.pipe(Effect.catch(() => Effect.void)), { discard: true }),
+    // Pin the whole directory through consent and dispatch. A different chat provider may own the turn.
+    media: (revision, input, signal) => gate.withPermit(Effect.gen(function* () {
+      const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
+      if (current.directory.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
+      const connections = yield* list.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
+      const targets = connections.filter(({ slot, profile }) => profile.hasKey && profile.baseUrl === slots[slot]?.mediaOrigin)
+      const target = targets.length === 1 ? targets[0] : undefined
+      const run = target && slots[target.slot]?.media
+      if (!target || !run) return yield* Effect.fail<MediaFailure>("not-configured")
+      return yield* run(target.profile.revision, input, signal)
+    })),
     complete: (revision, modelId, body, signal) => gate.withPermit(Effect.gen(function* () {
       const snapshot = yield* view
       if (snapshot.directory.revision !== revision) return yield* stale
