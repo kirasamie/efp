@@ -93,6 +93,7 @@ const modes = {
     "./script/efp/workflow/research-provider.test.ts",
     "./script/efp/workflow/desktop-trace-source.test.ts",
     "./script/efp/workflow/desktop-trace-flow.test.ts",
+    "../app/efp-workflow/model/run-summary.test.ts",
     "../app/efp-workflow/ui/routing-preview-machine.test.ts",
     "../app/efp-workflow/ui/run-clarification-machine.test.ts",
     "../app/efp-workflow/ui/workflow-notices.test.ts",
