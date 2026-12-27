@@ -40,6 +40,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { startDragOut } from "@/runtime/platform/drag-out"
 import { same } from "@/runtime/persistence/equality"
 import { Persist, persisted, removePersisted } from "@/runtime/persistence/storage"
+import { isEfpWebWorkspace } from "@/runtime/server/client"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { isServerIncompatible } from "@/runtime/server/health-machine"
@@ -101,6 +102,8 @@ import { ui } from "./ui"
 
 type Attached = {
   sessions: Accessor<readonly SessionRef[]>
+  /** Reject stale clients and sessions that no longer belong to the paired checkout. */
+  webWorkspace?: (session: MountedSession) => boolean
   current: Accessor<MountedSession | undefined>
   tabs: Tabs
   screen: Accessor<SessionScreen | undefined>
@@ -323,7 +326,6 @@ export function createHostApis() {
       platform.platform === "desktop"
         ? {
             os: platform.os ?? "linux",
-            workspaceEditor: !!platform.efpProvider,
             zoom: () => platform.webviewZoom?.() ?? 1,
             launch: (path, app) => platform.openPath?.(path, app) ?? Promise.resolve(),
             reveal: (path) => platform.revealPath?.(path) ?? Promise.resolve(false),
@@ -392,10 +394,22 @@ export function createHostApis() {
         })
       },
     }),
-    sessions: () => ({
-      list: () => current()?.sessions() ?? [],
-      current: () => current()?.current(),
-    }),
+    sessions: (_plugin, _owner, _context, _register, builtin) => {
+      const managed = platform.platform === "desktop" && !!platform.efpProvider
+      const web = platform.platform === "web" ? platform.efpWeb : undefined
+
+      return {
+        list: () => current()?.sessions() ?? [],
+        current: () => current()?.current(),
+        workspaceEditor:
+          builtin && (managed || web)
+            ? {
+                canEdit: (session) => (managed ? session.server.builtin : current()?.webWorkspace?.(session) === true),
+                track: web?.track,
+              }
+            : undefined,
+      }
+    },
     // Before the interface mounts, no tabs are listed and writes wait for it.
     tabs: () => ({
       list: () => current()?.tabs.list() ?? [],
@@ -1180,6 +1194,23 @@ export function createPluginAttachment(apis: HostApis) {
 
   const mounted: Attached = {
     sessions,
+    webWorkspace(session) {
+      const location = session.location
+
+      if (!location || location.workspaceID !== undefined || location.directory !== session.directory) return false
+      const conn = connection(session.server.id)
+
+      if (!conn || !isEfpWebWorkspace(platform.efpWeb, conn, session.directory)) return false
+      const live = global.serverCtx(ServerConnection.key(conn))
+
+      return (
+        !!live &&
+        session.server.connected &&
+        session.server.compatible &&
+        live.sdk.api === session.server.client &&
+        live.sdk.url === session.server.id
+      )
+    },
     current,
     tabs: shell,
     run,

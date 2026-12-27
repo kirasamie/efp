@@ -1,7 +1,8 @@
 import type { Context, MountedSession, SessionScreen } from "@opencode/plugin/gui"
+import type { BuiltinWorkspaceEditor } from "@opencode/plugin/gui/builtin"
 import { uuid } from "@opencode/util/uuid"
 import { Effect } from "effect"
-import { untrack } from "solid-js"
+import { onCleanup, untrack } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { loadSource, saveSource, type Target } from "./editor-api"
 import type { EditorSnapshot } from "./editor-code"
@@ -13,7 +14,7 @@ export function documentKey(session: MountedSession, path: string) {
 }
 
 /** Scope asynchronous reads, saves and tab decisions to the document that requested them. */
-export function createEditorDocuments(ctx: Context) {
+export function createEditorDocuments(ctx: Context, workspace: BuiltinWorkspaceEditor) {
   const [documents, setDocuments] = createStore<Record<string, EditorState>>({})
   const history = new Map<string, EditorSnapshot>()
   const state = (key: string): EditorState => documents[key] ?? { status: "loading" }
@@ -34,8 +35,19 @@ export function createEditorDocuments(ctx: Context) {
     if (documents[key] && !dirty(key)) setDocuments(produce((items) => { delete items[key] }))
   }
 
+  const hasDrafts = () => Object.keys(documents).some(dirty)
+
   const leave = (event: BeforeUnloadEvent) => {
-    if (Object.keys(documents).some(dirty)) event.preventDefault()
+    if (hasDrafts()) event.preventDefault()
+  }
+
+  if (workspace.track) {
+    onCleanup(
+      workspace.track(() => ({
+        dirty: hasDrafts(),
+        writing: Object.values(documents).some((item) => editorView(item).saving),
+      })),
+    )
   }
 
   window.addEventListener("beforeunload", leave, { signal: ctx.signal })
@@ -61,7 +73,19 @@ export function createEditorDocuments(ctx: Context) {
     send(key, result)
   }
 
+  /** Recheck the live client and root after any confirmation dialog, before starting the write. */
   const save = async (key: string, target: Target, screen: SessionScreen) => {
+    const current = ctx.sessions.current()
+
+    if (
+      !current ||
+      !workspace.canEdit(current) ||
+      current.server.client !== target.client ||
+      current.directory !== target.directory ||
+      screen.file.root !== target.directory ||
+      documentKey(current, target.path) !== key
+    ) return false
+
     const token = uuid()
     const pending = send(key, { type: "save", token })
 
@@ -136,9 +160,10 @@ export function createEditorDocuments(ctx: Context) {
 
       if (view.dirty && view.draft === value.text) history.set(key, value)
     },
-    /** Only the managed sidecar can implement the guarded update endpoint locally. */
+    canEdit: workspace.canEdit,
+    /** Require a scoped workspace and the digest needed for conditional writes. */
     available: (session: MountedSession, path: string) =>
-      session.server.builtin && !!globalThis.crypto?.subtle && editablePath(path),
+      workspace.canEdit(session) && !!globalThis.crypto?.subtle && editablePath(path),
   }
 }
 

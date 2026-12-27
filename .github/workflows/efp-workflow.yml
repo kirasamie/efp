@@ -42,6 +42,8 @@ jobs:
       - name: Build integrated OpenCode web client
         if: ${{ github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main') }}
         run: bun run --cwd packages/app build
+      - name: Stage the EFP Web client for this exact revision
+        run: npm run build:efp:web -- --stage
       - name: Verify workflow service for checked-out revision
         env:
           EFP_REVISION: ${{ github.sha }}
@@ -51,6 +53,14 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused http://127.0.0.1:4318/health | jq -e --arg sha "$EFP_REVISION" '.status == "ok" and .revision == $sha'
+      - name: Retain the checked Web client for a separate rollout
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: EFP-Web-${{ github.sha }}
+          path: dist/efp-web/releases/${{ github.sha }}/
+          if-no-files-found: error
+          include-hidden-files: true
   desktop:
     needs: workflow
     # Manual rebuilds and release candidates must pass the checks on this same SHA.

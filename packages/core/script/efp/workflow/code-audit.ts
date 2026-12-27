@@ -18,11 +18,13 @@ const runtimeFailures = new Set([
   "provider-timeout", "provider-unavailable", "provider-invalid-response", "provider-unconfigured",
 ])
 
-/** Reject local paths rather than changing the patch that the reviewer would evaluate. */
-function containsLocalPath(value: string, root: string, directory: string) {
+/** Inspect the original value. In code a complete one-backslash argument is not a UNC server name. */
+function containsLocalPath(value: string, root: string, directory: string, diff = false) {
   const normalized = value.replaceAll("\\", "/").toLowerCase()
+  const unc = diff ? value.replace(/\((["'\x60])\\\\\1\)/g, "()") : value
   return [root, directory].some((path) => normalized.includes(path.replaceAll("\\", "/").toLowerCase())) ||
-    /\b[a-z]:[\\/]|(?:^|[\s"'\x60(=:+-])(?:\\\\[^\\\s]|\/(?:home|users|private|opt|usr|tmp|var|etc|mnt|root|volumes|workspace|srv|run|proc|data)\/)/i.test(value)
+    /\b[a-z]:[\\/]|(?:^|[\s"'\x60(=:+-])\/(?:home|users|private|opt|usr|tmp|var|etc|mnt|root|volumes|workspace|srv|run|proc|data)\//i.test(value) ||
+    /(?:^|[\s"'\x60(=:+-])\\{2,}[^\\\s]/.test(unc)
 }
 
 /** Reviews only the tested staged diff in a fresh session and preserves paid usage even on a failed verdict. */
@@ -57,8 +59,10 @@ export const auditCodeExecution = Effect.fnUntraced(function* (
   return yield* Effect.gen(function* () {
     const directory = yield* verify
     const keys = [config, ...Object.values(connections ?? {})].map((source) => Redacted.value(source.key))
-    const unsafe = (value: string) => keys.some((key) => hasSecret(value, key)) || containsLocalPath(value, repoRoot, directory)
-    if ([run.task, diff, ...criteria, receipt.repair?.comment ?? ""].some(unsafe) || checks.some(({ label }) => label.startsWith("/") || unsafe(label))) {
+    const unsafe = (value: string, patch = false) =>
+      keys.some((key) => hasSecret(value, key)) || containsLocalPath(value, repoRoot, directory, patch)
+    if (unsafe(diff, true) || [run.task, ...criteria, receipt.repair?.comment ?? ""].some((text) => unsafe(text)) ||
+        checks.some(({ label }) => label.startsWith("/") || unsafe(label))) {
       return failed("source-unavailable")
     }
     const runtime = yield* CodeRuntime

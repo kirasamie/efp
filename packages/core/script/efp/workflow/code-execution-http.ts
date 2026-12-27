@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Fiber, Redacted, Schema, type Scope } from "effect"
 import type { CodeRuntime } from "./code-runtime"
 import { WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workflow"
-import { CodeBatch, CodeEffort, CodeHumanReviewInput, CodeModels, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
+import { CodeBatch, CodeEffort, CodeHumanReviewInput, CodeModels, CodeRetest, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
 import { exposesCodeKey, type CodeConnections } from "./code-connections"
 import { auditCodeExecution } from "./code-audit"
 import { RoutingService } from "./routing-service"
@@ -30,6 +30,7 @@ const decodeCodeAction = Schema.decodeUnknownEffect(
     Schema.Struct({ action: Schema.Literal("suggest") }),
     Schema.Struct({ action: Schema.Literal("replace"), model: CodeModels.fields.developer }),
     CodeHumanReviewInput,
+    CodeRetest,
   ]),
   { onExcessProperty: "error" },
 )
@@ -122,8 +123,9 @@ export function codeExecutionHttp(
       const reviewed = yield* store.code.review(run.repoId, runId, input).pipe(Effect.mapError(startFailure))
       return receiptResponse(reviewed)
     }
-    if (input?.action === "test") {
-      if (previous?.verification) return receiptResponse(previous)
+    if (input?.action === "test" || input?.action === "retest") {
+      const retest = input.action === "retest" ? input : undefined
+      if (previous?.verification && !retest) return receiptResponse(previous)
       const config = options.verificationConfig
       if (config.state === "invalid") return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
       if (config.state !== "configured") return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
@@ -141,7 +143,7 @@ export function codeExecutionHttp(
         return { ...command, label: label === command.label ? label : "Проверка " + (index + 1) }
       })
       return yield* Effect.gen(function* () {
-        const reserved = yield* store.code.beginVerification(run.repoId, runId, commands.map(({ label }) => label)).pipe(
+        const reserved = yield* store.code.beginVerification(run.repoId, runId, commands.map(({ label }) => label), retest).pipe(
           Effect.mapError(startFailure),
         )
         if (!reserved.fresh) return receiptResponse(reserved.receipt)

@@ -1,0 +1,166 @@
+import { createHash } from "node:crypto"
+import { mkdir, realpath, stat } from "node:fs/promises"
+import { homedir } from "node:os"
+import { isAbsolute, join, relative, resolve } from "node:path"
+import { createInterface } from "node:readline"
+import { parseArgs } from "node:util"
+import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
+import { createWebAccess } from "./access"
+import { createWorkspaceProxy } from "./proxy"
+import { openWebChannel } from "./release"
+import { startWebSidecar } from "./sidecar"
+
+function options() {
+  const { positionals, values } = parseArgs({
+    args: process.argv.slice(2),
+    allowPositionals: true,
+    options: {
+      port: { type: "string", default: "4319" },
+      origin: { type: "string" },
+      "model-url": { type: "string" },
+      model: { type: "string" },
+      tools: { type: "boolean" },
+    },
+  })
+  if (positionals.length !== 1 || !isAbsolute(positionals[0]))
+    throw new Error("Specify a single absolute project directory.")
+  if (!/^(?:0|[1-9]\d{0,4})$/.test(values.port) || Number(values.port) > 65535) throw new Error("Invalid Web port.")
+  const remote = values.origin !== undefined ? webOrigin(values.origin) : undefined
+  if (values.origin !== undefined && !remote?.startsWith("https://"))
+    throw new Error("Use a canonical HTTPS origin behind a trusted reverse proxy.")
+  const baseURL = values["model-url"]
+  if (baseURL !== undefined || values.model !== undefined || values.tools) {
+    if (!baseURL || !values.model) throw new Error("Specify both --model-url and --model for local inference.")
+  }
+  return {
+    directory: positionals[0],
+    port: Number(values.port),
+    remote,
+    model: baseURL && values.model ? { id: values.model, baseURL, tools: values.tools === true } : undefined,
+  }
+}
+
+function inside(parent: string, child: string) {
+  const path = relative(parent, child)
+  return !isAbsolute(path) && !/^\.\.(?:[\\/]|$)/.test(path)
+}
+
+async function workspace(directory: string) {
+  const root = await realpath(directory)
+  if (!(await stat(root)).isDirectory() || root === resolve(root, ".."))
+    throw new Error("Select the project directory, not the disk root.")
+  const base = process.env.XDG_DATA_HOME || process.env.LOCALAPPDATA || join(homedir(), ".local/share")
+  const scope = createHash("sha256").update(root).digest("hex").slice(0, 32)
+  const target = resolve(base, "EFP", "web", scope)
+  if (inside(root, target) || inside(target, root)) throw new Error("The project overlaps its private Web profile.")
+  await mkdir(target, { recursive: true, mode: 0o700 })
+  const home = await realpath(target)
+  if (inside(root, home) || inside(home, root)) throw new Error("Web profile and project must stay separate.")
+  return { root, home, scope }
+}
+
+function responseHeaders(response: Response) {
+  response.headers.set("x-content-type-options", "nosniff")
+  response.headers.set("referrer-policy", "no-referrer")
+  response.headers.set("cross-origin-resource-policy", "same-origin")
+  response.headers.set("x-frame-options", "DENY")
+  response.headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()")
+  if (!response.headers.has("cache-control")) response.headers.set("cache-control", "no-store")
+  return response
+}
+
+async function start() {
+  const input = options()
+  const channel = await openWebChannel().catch(() => {
+    throw new Error("Build the EFP Web client first with npm run build:efp:web in the checkout.")
+  })
+  const { root, home, scope } = await workspace(input.directory)
+  const cli = await startWebSidecar({ root, home, model: input.model })
+  try {
+    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization })
+    const gateway = Bun.serve({
+      hostname: "127.0.0.1",
+      port: input.port,
+      development: false,
+      maxRequestBodySize: 32 * 1024 * 1024,
+      idleTimeout: 75,
+      async fetch(request, server) {
+        if (!access.permits(request)) return responseHeaders(new Response(null, { status: 403 }))
+        const url = new URL(request.url)
+        const path = url.pathname
+        if (path === "/efp/pair" && !url.search) return responseHeaders(access.pair(request))
+        if (path.startsWith("/api/") || path.startsWith("/efp/")) {
+          const until = access.authorize(request)
+          if (!until) return responseHeaders(new Response(null, { status: 401, headers: { "x-efp-auth": "required" } }))
+          if (path.startsWith("/api/")) {
+            if (path === "/api/event" && request.method === "GET") {
+              server.timeout(request, 0)
+              const signal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, until - Date.now()))])
+              return responseHeaders(await proxy(new Request(request, { signal })))
+            }
+            return responseHeaders(await proxy(request))
+          }
+          if (request.method !== "GET" || url.search) return responseHeaders(new Response(null, { status: 404 }))
+          const { revision, protocol } = await channel.current()
+          if (path === "/efp/version") return responseHeaders(Response.json({ revision, protocol }))
+          if (path === "/efp/session")
+            return responseHeaders(
+              Response.json({
+                origin: origin.origin,
+                directory: root,
+                scope,
+                revision,
+                protocol,
+              }),
+            )
+          return responseHeaders(new Response(null, { status: 404 }))
+        }
+        if (!["GET", "HEAD"].includes(request.method)) return responseHeaders(new Response(null, { status: 405 }))
+        return responseHeaders(await channel.serve(request, path))
+      },
+      error() {
+        return responseHeaders(new Response(null, { status: 503 }))
+      },
+    })
+    const origin = new URL(input.remote ?? "http://127.0.0.1:" + gateway.port)
+    const access = createWebAccess(origin)
+    const issue = () => console.info("EFP pairing code (5 min)", access.issue())
+    console.info("EFP Web", origin.origin)
+    console.info("Loopback listener", "127.0.0.1:" + gateway.port)
+    console.info("Type pair to issue another single-use code, or stop to close this workspace.")
+    issue()
+    const terminal = createInterface({ input: process.stdin, terminal: false })
+    let closing = false
+    async function stop() {
+      if (closing) return
+      closing = true
+      terminal.close()
+      await gateway.stop(true)
+      await cli.close()
+      process.exit(0)
+    }
+    terminal.on("line", (input) => {
+      if (input.trim() === "pair" && !closing) issue()
+      if (input.trim() === "stop") void stop()
+    })
+    process.once("SIGINT", () => void stop())
+    process.once("SIGTERM", () => void stop())
+  } catch (error) {
+    await cli.close()
+    throw error
+  }
+}
+
+try {
+  await start()
+} catch (error) {
+  const message = error instanceof Error ? error.message : ""
+  const safe =
+    /^(Build the EFP|Specify |Invalid Web|Use a canonical|Select the project|The project overlaps|Web profile)/.test(
+      message,
+    )
+  console.error(
+    safe ? message : "Unable to start EFP Web. Check the directory, local model settings and available port.",
+  )
+  process.exitCode = 1
+}

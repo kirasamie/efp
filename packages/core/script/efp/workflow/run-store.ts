@@ -33,6 +33,7 @@ import {
   type CodeModelPhase,
   type CodeProgress,
   type CodeVerification,
+  type CodeRetest,
 } from "./code-receipt"
 import { SqlClient } from "effect/sql"
 import { randomUUID } from "node:crypto"
@@ -130,7 +131,7 @@ export class RunStore extends Context.Service<
       readonly finish: (run: WorkflowRun, providerId: string, receipt: CodeReceipt) =>
         Effect.Effect<CodeReceipt, RunStoreError>
       /** Reserves an explicit test request exactly once for the saved patch in this repository. */
-      readonly beginVerification: (repoId: string, runId: string, labels: readonly string[]) =>
+      readonly beginVerification: (repoId: string, runId: string, labels: readonly string[], retest?: CodeRetest) =>
         Effect.Effect<{ fresh: boolean; receipt: CodeReceipt }, RunStoreError | RunCommandError>
       /** Persists test progress and terminal evidence only while the matching claim is active. */
       readonly saveVerification: (runId: string, verification: CodeVerification) => Effect.Effect<void, RunStoreError>
@@ -778,7 +779,7 @@ const storeLayer = Layer.effect(
             .pipe(Effect.mapError(storeError)),
       },
       code: {
-        beginVerification: (repoId, runId, labels) => sql.withTransaction(Effect.gen(function* () {
+        beginVerification: (repoId, runId, labels, retest) => sql.withTransaction(Effect.gen(function* () {
           const run = yield* get(repoId, runId)
           if (!run) return yield* new RunCommandError({ code: "run-not-found" })
           const previous = yield* readCode(runId)
@@ -786,12 +787,22 @@ const storeLayer = Layer.effect(
               !previous.diff || !previous.worktree || previous.revision !== run.baseRevision) {
             return yield* new RunCommandError({ code: "invalid-transition" })
           }
-          if (previous.verification) return { fresh: false, receipt: previous }
+          const first = previous.previousVerification ?? previous.verification
+          if (retest) {
+            if (previous.profile !== "opencode-v2" || previous.attemptId !== runId || previous.tree !== retest.tree ||
+                first?.status !== "failed" || first.failure !== "test-failed" || first.startedAt !== retest.startedAt ||
+                first.finishedAt === undefined || !first.commands.some((c) => c.status === "failed" && c.exitCode !== undefined && c.exitCode !== 0))
+              return yield* new RunCommandError({ code: "invalid-transition" })
+            if (previous.previousVerification) return { fresh: false, receipt: previous }
+            if (previous.audit || previous.publication || first.commands.length !== labels.length ||
+                first.commands.some((command, index) => command.label !== labels[index]))
+              return yield* new RunCommandError({ code: "invalid-transition" })
+          } else if (previous.verification) return { fresh: false, receipt: previous }
           if (previous.humanReview) return yield* new RunCommandError({ code: "invalid-transition" })
           if (run.status !== "accepted") return yield* new RunCommandError({ code: "invalid-transition" })
 
           const startedAt = yield* Clock.currentTimeMillis
-          const receipt = yield* updateVerification(runId, previous, {
+          const receipt = yield* updateVerification(runId, first ? { ...previous, previousVerification: first } : previous, {
             status: "running",
             startedAt,
             commands: labels.map((label) => ({ label, status: "pending" })),

@@ -1,0 +1,140 @@
+.efp-web-pair {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: grid;
+  padding: clamp(16px, 5vw, 48px);
+  overflow: auto;
+  background-color: var(--v2-background-bg-deep);
+  background-image: radial-gradient(circle, var(--v2-border-border-muted) 0.8px, transparent 1px);
+  background-size: 19px 19px;
+  color: var(--v2-text-text-base);
+}
+
+.efp-web-panel,
+.efp-web-update {
+  background: var(--v2-background-bg-base);
+  border: 1px solid var(--v2-border-border-muted);
+  border-radius: 16px;
+  box-shadow: var(--v2-elevation-raised);
+}
+
+.efp-web-panel {
+  width: min(100%, 420px);
+  margin: auto;
+  padding: clamp(20px, 4vw, 32px);
+  line-height: 1.55;
+  min-width: 0;
+}
+
+.efp-web-panel header {
+  flex-wrap: wrap;
+  margin-bottom: 32px;
+  font-size: 15px;
+}
+
+.efp-web-mark {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  font-size: 18px;
+  font-weight: 720;
+  line-height: 1;
+  background: var(--v2-text-text-base);
+  color: var(--v2-background-bg-base);
+  border-radius: 9px;
+}
+
+.efp-web-status {
+  color: var(--v2-text-text-muted);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.efp-web-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: var(--v2-icon-icon-success, var(--v2-text-text-base));
+}
+
+.efp-web-panel h1 {
+  font-size: clamp(20px, 4vw, 24px);
+  font-weight: 580;
+  line-height: 1.25;
+  letter-spacing: -0.035em;
+  margin-bottom: 6px;
+}
+
+.efp-web-origin {
+  font: 12px var(--font-family-mono);
+  overflow-wrap: anywhere;
+}
+
+.efp-web-panel p,
+.efp-web-update p {
+  margin-top: 12px;
+  color: var(--v2-text-text-muted);
+}
+
+.efp-web-error {
+  color: var(--v2-text-text-critical, var(--v2-text-text-base));
+}
+
+.efp-web-panel form {
+  margin-top: 20px;
+  display: grid;
+  gap: 14px;
+}
+
+.efp-web-panel form button {
+  justify-content: center;
+}
+
+.efp-web-panel details {
+  margin-top: 22px;
+  border-top: 1px solid var(--v2-border-border-muted);
+  padding-top: 16px;
+}
+
+.efp-web-panel summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.efp-web-update {
+  position: fixed;
+  z-index: 120;
+  inset-inline-end: 14px;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  width: min(calc(100vw - 28px), 350px);
+  padding: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--v2-text-text-base);
+  overflow-wrap: anywhere;
+}
+
+.efp-web-update p {
+  margin-top: 4px;
+}
+
+.efp-web-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  gap: 8px;
+}
+
+.efp-web-later {
+  position: fixed;
+  inset-inline-end: 12px;
+  bottom: 10px;
+  z-index: 100;
+  box-shadow: var(--v2-elevation-raised);
+  border-radius: 8px;
+}

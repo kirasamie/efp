@@ -1,4 +1,5 @@
 import { usePlugin, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
+import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { uuid } from "@opencode/util/uuid"
@@ -7,13 +8,19 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { createEntry, entryWriterLayer } from "./tree-create-api"
 import { creationFolder, createView, transitionCreate, type CreateState, type Entry } from "./tree-create-machine"
 
-/** Render creation controls for one local workspace visit, above its live tree. */
+/** Render creation controls for one authorized workspace visit, above its live tree. */
 export function TreeCreate(props: { session: MountedSession; screen: SessionScreen; open: (path: string) => void }) {
   const ctx = usePlugin()
+  const workspace = builtinContext(ctx).sessions.workspaceEditor
   const tree = props.screen.file.tree
   const lifetime = new AbortController()
   const [state, setState] = createSignal<CreateState>({ status: "idle", parent: "" })
   const view = createMemo(() => createView(state()))
+
+  if (workspace?.track) {
+    onCleanup(workspace.track(() => ({ dirty: view().name.length > 0, writing: view().busy })))
+  }
+
   const send = (event: Parameters<typeof transitionCreate>[1]) => setState((prev) => transitionCreate(prev, event))
   onCleanup(() => {
     lifetime.abort()
@@ -66,7 +73,7 @@ export function TreeCreate(props: { session: MountedSession; screen: SessionScre
         session?.visit === props.session.visit &&
         session.directory === directory &&
         props.screen.file.root === directory &&
-        session.server.builtin &&
+        workspace?.canEdit(session) &&
         session.server.client === client
       )
     }

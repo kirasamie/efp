@@ -7,9 +7,13 @@ const states = { pending: "Ожидает запуска", running: "В рабо
 /** Explains a verification failure without displaying an internal path or raw exception. */
 function failureLabel(code: string | undefined) {
   if (code === "worktree-mismatch") return "Файлы отличаются от сохранённой правки. Создай новый запуск с актуальным заданием."
+
   if (code === "test-timeout") return "Проверка превысила лимит времени."
+
   if (code === "interrupted") return "Проверка прервалась. Её успех не подтверждён."
+
   if (code === "test-unavailable") return "Команда проверки недоступна на сервере."
+
   return "Проверка завершилась с ошибкой. Посмотри результат команды."
 }
 
@@ -28,21 +32,31 @@ export function VerificationPanel(props: { runId: string; receipt: CodeExecution
   })
 
   /** Reconciles an uncertain start with a read and never repeats a process launch automatically. */
-  async function load(start: boolean) {
+  async function load(start: boolean, retry?: { tree: string; startedAt: number }) {
     if (busy() || controller.signal.aborted) return
     clearTimeout(poll)
     setBusy(true)
     setError(undefined)
+
     try {
-      const request = Effect.flatMap(CodeExecutionClient, (client) => start ? client.test(props.runId) : client.read(props.runId))
+      const request = Effect.flatMap(CodeExecutionClient, (client) => {
+        if (retry) return client.retest(props.runId, retry.tree, retry.startedAt)
+
+        return start ? client.test(props.runId) : client.read(props.runId)
+      })
         .pipe(Effect.timeout("12 seconds"), Effect.result)
+
       const result = await runtime.runPromise(request, { signal: controller.signal })
+
       if (controller.signal.aborted) return
+
       if (Result.isFailure(result)) {
         if (start) setUnconfirmed(true)
         setError("Не удалось подтвердить состояние проверки. Обнови его перед следующей отправкой.")
+
         return
       }
+
       setUnconfirmed(false)
       props.onReceipt(result.success)
     } catch {
@@ -55,11 +69,25 @@ export function VerificationPanel(props: { runId: string; receipt: CodeExecution
     }
   }
 
+  function retryTarget() {
+    const receipt = props.receipt
+    const failed = receipt.verification
+
+    if (receipt.profile !== "opencode-v2" || receipt.attemptId !== props.runId || !receipt.tree ||
+        receipt.humanReview || receipt.previousVerification || receipt.audit || receipt.publication ||
+        failed?.status !== "failed" || failed.failure !== "test-failed" || failed.startedAt === undefined ||
+        !failed.commands.some((command) => command.status === "failed" && command.exitCode !== undefined && command.exitCode !== 0))
+      return
+
+    return { tree: receipt.tree, startedAt: failed.startedAt }
+  }
+
   createEffect(() => {
     const status = props.receipt.verification?.status
     const pending = busy()
     const failed = error()
     clearTimeout(poll)
+
     if (status === "running" && !pending && !failed) poll = setTimeout(() => void load(false), 2_000)
   })
 
@@ -77,6 +105,19 @@ export function VerificationPanel(props: { runId: string; receipt: CodeExecution
       }>
         {(verification) => <>
           <p role="status">{states[verification().status]}</p>
+          <Show when={props.receipt.previousVerification}>{(first) =>
+            <details>
+              <summary>Первая проверка завершилась ошибкой</summary>
+              <For each={first().commands}>{(command) =>
+                <p>{command.label} · {states[command.status]}</p>
+              }</For>
+            </details>
+          }</Show>
+          <Show when={retryTarget()} keyed>{(target) => <>
+            <p>Если исправили саму проверку, её можно повторить один раз на той же правке. Модели повторно не вызываются.</p>
+            <button type="button" class="button" disabled={!props.canStart || busy() || unconfirmed()}
+              onClick={() => void load(true, target)}>Повторить проверки</button>
+          </>}</Show>
           <Show when={verification().failure}>{(failure) => <p class="error-notice">{failureLabel(failure())}</p>}</Show>
           <For each={verification().commands}>{(command) => (
             <div>

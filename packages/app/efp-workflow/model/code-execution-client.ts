@@ -179,11 +179,13 @@ const CodeExecution = Schema.Struct({
   branch: Schema.optionalKey(Schema.String),
   worktree: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
+  tree: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/))),
   check: Schema.optionalKey(Schema.Literal("passed")),
   review: Schema.optionalKey(Schema.Literal("accepted")),
   diff: Schema.optionalKey(Schema.String),
   humanReview: Schema.optionalKey(HumanReview),
   verification: Schema.optionalKey(CodeVerification),
+  previousVerification: Schema.optionalKey(CodeVerification),
   audit: Schema.optionalKey(CodeAudit),
   verificationConfigured: Schema.optionalKey(Schema.Boolean),
   failure: Schema.optionalKey(Schema.String),
@@ -229,6 +231,8 @@ export class CodeExecutionClient extends Context.Service<
     readonly stop: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
     readonly review: (runId: string, input: HumanReviewInput) => Effect.Effect<CodeExecution, GitStartError>
     readonly test: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
+    /** Repeats failed local checks once, pinned to the original receipt and staged tree. */
+    readonly retest: (runId: string, tree: string, startedAt: number) => Effect.Effect<CodeExecution, GitStartError>
     /** Starts the final review only on a separate operator request. */
     readonly audit: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
   }
@@ -239,7 +243,8 @@ const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeExecution = Schema.decodeUnknownEffect(CodeExecution)
 
 type CodeAction = HumanReviewInput | { action: "start"; models?: ModelSelection; effort?: CodeSelection["effort"]; batch?: CodeSelection["batch"] } |
-  { action: "test" | "stop" | "pause" | "resume" | "audit" | "suggest" } | { action: "replace"; model: string }
+  { action: "test" | "stop" | "pause" | "resume" | "audit" | "suggest" } | { action: "replace"; model: string } |
+  { action: "retest"; tree: string; startedAt: number }
 
 /** Validates the run identifier before addressing the local HTTP endpoint. */
 function request(runId: string, method: "GET" | "POST", input?: CodeAction) {
@@ -287,5 +292,6 @@ export const codeExecutionHttpLayer = Layer.succeed(CodeExecutionClient, {
   stop: (runId) => request(runId, "POST", { action: "stop" }),
   review: (runId, input) => request(runId, "POST", input),
   test: (runId) => request(runId, "POST", { action: "test" }),
+  retest: (runId, tree, startedAt) => request(runId, "POST", { action: "retest", tree, startedAt }),
   audit: (runId) => request(runId, "POST", { action: "audit" }),
 })

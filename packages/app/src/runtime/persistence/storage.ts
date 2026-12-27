@@ -512,10 +512,13 @@ export function removePersisted(
 
   const desktop = platform?.platform === "desktop" ? platform.storage : undefined
 
+  const browserStorage = (name?: string) =>
+    localStorageView(platform?.efpWeb ? "efp." + platform.efpWeb.scope + "." + (name ?? "default") : name)
+
   const open = (name: string | undefined): SyncStorage | AsyncStorage | undefined => {
     if (desktop) return desktop(name)
 
-    return localStorageView(name)
+    return browserStorage(name)
   }
 
   const copies = target.copyFrom ?? []
@@ -538,6 +541,8 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
   platformOverride?: Platform,
 ): PersistedWithReady<S["Type"]> {
   const platform = platformOverride ?? usePlatform()
+  const scope = platform.efpWeb ? "efp." + platform.efpWeb.scope + "." : ""
+  const browserStorage = (name?: string) => localStorageView(scope ? scope + (name ?? "default") : name)
   const config = resolveTarget(Predicate.isString(target) ? { key: target } : target, platform)
 
   const initialized = Persistence.withInitial(schema, initial)
@@ -570,7 +575,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
 
     if (isDesktop) return platform.storage?.(config.storage)
 
-    return localStorageView(config.storage)
+    return browserStorage(config.storage)
   })()
 
   const workspaceAliases = config.workspaceStorageAliases ?? []
@@ -581,11 +586,11 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
       const current = currentStorage as LocalStorageView
 
       const sources: RelocationSource<SyncStorage>[] = [
-        ...workspaceAliases.map((storage) => ({ storage: localStorageView(storage) })),
-        ...(config.previousKey ? [{ storage: localStorageView(), key: config.previousKey }] : []),
+        ...workspaceAliases.map((storage) => ({ storage: browserStorage(storage) })),
+        ...(config.previousKey ? [{ storage: browserStorage(), key: config.previousKey }] : []),
         ...(config.copyFrom ?? []).flatMap((copy) => [
-          { storage: copy.storage ? localStorageView(copy.storage) : current, key: copy.key, pick: copy.pick },
-          ...(config.storage ? [{ storage: localStorageView(), key: copy.key, pick: copy.pick }] : []),
+          { storage: copy.storage ? browserStorage(copy.storage) : current, key: copy.key, pick: copy.pick },
+          ...(config.storage ? [{ storage: browserStorage(), key: copy.key, pick: copy.pick }] : []),
         ]),
       ]
 
@@ -617,15 +622,15 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     const previousDraftStorage = draft
       ? isDesktop
         ? platform.storage?.(config.storage)
-        : localStorageView(config.storage)
+        : browserStorage(config.storage)
       : undefined
 
-    const previousStorage = config.previousKey ? (isDesktop ? platform.storage?.() : localStorageView()) : undefined
+    const previousStorage = config.previousKey ? (isDesktop ? platform.storage?.() : browserStorage()) : undefined
 
     const relocationSources = [
       previousDraftStorage ? { storage: previousDraftStorage } : undefined,
       ...workspaceAliases.map((name) => ({
-        storage: isDesktop ? platform.storage?.(name) : localStorageView(name),
+        storage: isDesktop ? platform.storage?.(name) : browserStorage(name),
       })),
       previousStorage && config.previousKey ? { storage: previousStorage, key: config.previousKey } : undefined,
       ...(config.copyFrom ?? []).flatMap((copy) => [
@@ -633,13 +638,13 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
           storage: copy.storage
             ? isDesktop
               ? platform.storage?.(copy.storage)
-              : localStorageView(copy.storage)
+              : browserStorage(copy.storage)
             : current,
           key: copy.key,
           pick: copy.pick,
         },
         config.storage
-          ? { storage: isDesktop ? platform.storage?.() : localStorageView(), key: copy.key, pick: copy.pick }
+          ? { storage: isDesktop ? platform.storage?.() : browserStorage(), key: copy.key, pick: copy.pick }
           : undefined,
       ]),
     ].flatMap((source): RelocationSource<AsyncStorage>[] =>
@@ -677,7 +682,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
 
   const channel =
     config.sync && typeof BroadcastChannel !== "undefined"
-      ? new BroadcastChannel(`opencode.persist:${config.storage ?? "default"}:${config.key}`)
+      ? new BroadcastChannel(`opencode.persist:${scope}${config.storage ?? "default"}:${config.key}`)
       : undefined
 
   if (channel) onCleanup(() => channel.close())

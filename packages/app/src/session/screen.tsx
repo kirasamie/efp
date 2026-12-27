@@ -47,6 +47,7 @@ import { ActiveSessionComposerRegion, createActiveSessionRegion } from "./compos
 import { SessionIdentityHeader, SessionLocation } from "./session-identity-header"
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
 import { usePlatform } from "@/runtime/platform/platform"
+import { isEfpWebWorkspace } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import { reviewGlyphFill, SessionReviewToggle } from "./header/session-header-actions"
 import { createTimelineCache } from "./timeline/cache"
@@ -123,8 +124,17 @@ function SessionScreenContent(props: {
   })
 
   const layout = useLayout()
+
+  const workspace = createMemo(
+    () =>
+      !!platform.efpProvider ||
+      (!!platform.efpWeb && isEfpWebWorkspace(platform.efpWeb, server.conn, session.workspace.directory())),
+  )
+
   const screen = createSessionScreenLayout(session, {
-    efp: !!platform.efpProvider,
+    get efp() {
+      return workspace()
+    },
     wide: region.wide,
     panel: region.pane("side").selected,
     widths: layout.panelWidth,
@@ -156,14 +166,18 @@ function SessionScreenContent(props: {
   const sideVisible = createMemo(() => isDesktop() && screen.side.open())
 
   // Only react to an opening or a new target. Clearing the strip must still let the user close the last tab.
-  if (platform.efpProvider) {
+  if (platform.efpProvider || platform.efpWeb) {
     createEffect(
-      on([session.layout.tabKey, sideVisible, layout.ready, region.workspaceTab], ([key, visible, ready, launcher]) => {
-        if (!key || !visible || !ready) return
-        const tabs = session.layout.tabs()
-        const initial = workspaceLauncher(tabs.tabs(), launcher)
-        if (initial) tabs.previewTab(initial)
-      }),
+      on(
+        [session.layout.tabKey, sideVisible, layout.ready, region.workspaceTab, workspace],
+        ([key, visible, ready, launcher, enabled]) => {
+          if (!enabled || !key || !visible || !ready) return
+          const tabs = session.layout.tabs()
+          const initial = workspaceLauncher(tabs.tabs(), launcher)
+
+          if (initial) tabs.previewTab(initial)
+        },
+      ),
     )
   }
 

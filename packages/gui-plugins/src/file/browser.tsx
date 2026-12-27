@@ -278,8 +278,7 @@ export function SessionFileBrowserTab(props: {
                 <Show
                   when={
                     !props.mobile &&
-                    !!shared.editors &&
-                    props.session.server.builtin &&
+                    shared.editors?.canEdit(props.session) &&
                     file.root === props.session.directory
                   }
                 >

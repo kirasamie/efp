@@ -5,8 +5,12 @@ import desktopPlugin, { channel } from "./vite.js"
 import { icons } from "./vite.icons"
 import { serviceWorker } from "./vite.pwa"
 
+const webRevision = process.env.EFP_WEB_REVISION
+
+if (webRevision !== undefined && !/^[a-f0-9]{40}$/.test(webRevision)) throw new Error("Invalid EFP Web revision")
+
 const sentry =
-  process.env.SENTRY_AUTH_TOKEN && process.env.SENTRY_ORG && process.env.SENTRY_PROJECT
+  !webRevision && process.env.SENTRY_AUTH_TOKEN && process.env.SENTRY_ORG && process.env.SENTRY_PROJECT
     ? sentryVitePlugin({
         authToken: process.env.SENTRY_AUTH_TOKEN,
         org: process.env.SENTRY_ORG,
@@ -39,18 +43,26 @@ const testFixtureInput = [
   "e2e/utils/windows-menu.html",
 ]
 
-const build: UserConfig["build"] = { assetsDir: "_assets", target: "esnext", sourcemap: true }
+const build: UserConfig["build"] = {
+  assetsDir: webRevision ? "_assets/" + webRevision : "_assets",
+  target: "esnext",
+  sourcemap: !webRevision,
+}
 
 if (process.env.VITE_OPENCODE_TEST_FIXTURES === "1") build.rolldownOptions = { input: testFixtureInput }
 
 export default defineConfig({
+  ...(webRevision && {
+    envDir: false,
+    define: { "import.meta.env.VITE_EFP_WEB_REVISION": JSON.stringify(webRevision) },
+  }),
   // SAFETY: the plugins are typed against the different Vite versions their packages depend on, but all of them only
   // use hooks this Vite runs.
   plugins: [
     basePath,
     desktopPlugin,
     icons(channel),
-    serviceWorker(fileURLToPath(new URL("./dist", import.meta.url))),
+    !webRevision && serviceWorker(fileURLToPath(new URL("./dist", import.meta.url))),
     sentry,
   ] as any,
   server: {

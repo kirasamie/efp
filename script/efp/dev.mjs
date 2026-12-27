@@ -113,6 +113,24 @@ function runBun(command, childEnv = env) {
   return result.status ?? 1
 }
 
+/** Keep Web builds and the paired workspace independent of Desktop, Workflow and provider credentials. */
+function runWeb(mode) {
+  const child = Object.fromEntries(Object.entries(env).filter(([key]) =>
+    /^(?:path|pathext|systemroot|windir|comspec|systemdrive|tmp|temp|tmpdir|homedrive|homepath|userprofile|home|localappdata|xdg_data_home|lang|lc_all)$/i.test(key),
+  ))
+  const flags = ["--no-env-file", "--no-install"]
+  const directory = "packages/core/script/efp/web/"
+  if (mode === "web") {
+    const [root, ...options] = args
+    if (!root || root.startsWith("--")) {
+      console.error("Expected a project directory, optionally followed by --port or --origin.")
+      return 1
+    }
+    return runBun([...flags, directory + "server.ts", resolve(caller, root), ...options], child)
+  }
+  return runBun([...flags, directory + "build.ts", mode === "web-build" ? "build" : "activate", ...args], child)
+}
+
 /** Both CLIs address the same local Workflow. Only publication needs gh's config directories. */
 function runWorkflowCli(mode) {
   const child = Object.fromEntries(Object.entries(env).filter(([key]) =>
@@ -234,6 +252,7 @@ if (mode === "desktop" || mode === "desktop-demo" || mode === "desktop-build") c
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
+else if (mode === "web" || mode === "web-build" || mode === "web-activate") process.exitCode = runWeb(mode)
 else if (mode === "workflow-task" || mode === "workflow-pr") process.exitCode = runWorkflowCli(mode)
 else {
   const cmd = modes[mode]

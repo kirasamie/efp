@@ -44,6 +44,14 @@ export type FatalRendererErrorLog = {
 }
 
 type PlatformBase = {
+  /** Available only after the Web gateway has paired this browser with one server and project. */
+  efpWeb?: {
+    origin: string
+    directory: string
+    scope: string
+    /** Keep incomplete edits and writes alive when a release is offered. */
+    track: (check: () => { dirty: boolean; writing: boolean }) => () => void
+  }
   requestMicrophone?(): Promise<boolean>
   setVoiceCallActive?(active: boolean): Promise<void>
   /** Local AI API settings, available in the EFP desktop only. */

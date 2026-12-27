@@ -127,7 +127,8 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   const layout = ctx.layout
   const storage = ctx.storage
   const desktop = ctx.desktop
-  const editors = builtinContext(ctx).desktop?.workspaceEditor ? createEditorDocuments(ctx) : undefined
+  const workspace = builtinContext(ctx).sessions.workspaceEditor
+  const editors = workspace ? createEditorDocuments(ctx, workspace) : undefined
   const [handoff, setHandoff] = storage.memory<Handoff>("handoff", { initial: { sessions: {} } })
   const preference = desktop ? ctx.stores.app : undefined
   const [openInApp, setOpenInApp] = createSignal(createOpenInAppState())

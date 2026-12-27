@@ -70,6 +70,14 @@ const CodeVerification = Schema.Struct({
 })
 export type CodeVerification = typeof CodeVerification.Type
 
+/** Identifies one failed check on an unchanged tree, without authorizing another model call. */
+export const CodeRetest = Schema.Struct({
+  action: Schema.Literal("retest"),
+  tree: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)),
+  startedAt: Schema.Int,
+})
+export type CodeRetest = typeof CodeRetest.Type
+
 /** Stores OpenCode identities and optional measured usage, never prompt or response text. */
 const CodeSession = Schema.Struct({
   role: Schema.Literals(["decision", "developer", "reviewer"]),
@@ -223,6 +231,7 @@ export const CodeReceipt = Schema.Struct({
   diff: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxCodeReviewDiffBytes))),
   humanReview: Schema.optionalKey(CodeHumanReview),
   verification: Schema.optionalKey(CodeVerification),
+  previousVerification: Schema.optionalKey(CodeVerification),
   verificationConfigured: Schema.optionalKey(Schema.Boolean),
   failure: Schema.optionalKey(Schema.String),
   startedAt: Schema.optionalKey(Schema.Int),

@@ -548,8 +548,12 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
 
   const identity = createMemo(() => {
     const p = path()
-    if (!p || !shared.editors || layout.narrow() || !shared.editors.available(props.session, p)) return
+
+    if (!p || !shared.editors || layout.narrow() || props.screen.file.root !== props.session.directory) return
+
+    if (!shared.editors.available(props.session, p)) return
     const id = documentKey(props.session, p)
+
     if (current()?.content?.type === "text" || shared.editors.dirty(id)) return id
   })
 
