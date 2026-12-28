@@ -5,6 +5,8 @@ export function resolveView(value: string | null, hash: string): View {
   if (value === "runs" || value === "events" || value === "report" || value === "mvp") return value
   if (value === "demo-runs") return "runs"
   if (value === "agents") return "report"
+  if (value === "history") return "runs"
+  if (value === "journal") return "events"
   return value === "debug" || hash === "#journal" ? "events" : "pipeline"
 }
 
