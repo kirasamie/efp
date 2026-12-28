@@ -128,11 +128,13 @@ async function stop(child: Child) {
   }
 }
 
-/** Start the EFP CLI on a private ephemeral loopback port and return its server-only Basic credential. */
+/** The private CLI address and credential expire as soon as the child exits or shutdown begins. */
 export async function startWebSidecar(options: SidecarOptions) {
   const dirs = await profile(options)
   const password = randomBytes(32).toString("base64url")
   const relay = options.model && startModelRelay(options.model)
+  const lifetime = new AbortController()
+  const abort = () => lifetime.abort()
   const spawn = () =>
     Bun.spawn(
       [
@@ -155,6 +157,7 @@ export async function startWebSidecar(options: SidecarOptions) {
         stdin: "pipe",
         stdout: "pipe",
         stderr: "ignore",
+        onExit: abort,
         env: {
           ...systemPaths(),
           ...dirs,
@@ -173,18 +176,28 @@ export async function startWebSidecar(options: SidecarOptions) {
   try {
     const child = spawn()
     const closeRelay = () => relay?.close()
-    void child.exited.then(closeRelay, closeRelay).catch(() => undefined)
+    void child.exited.finally(abort).finally(closeRelay).catch(() => undefined)
     let closing: Promise<void> | undefined
-    const close = () => (closing ??= stop(child).finally(closeRelay))
-    const timeout = AbortSignal.timeout(45_000)
+    const close = () => {
+      abort()
+      return (closing ??= stop(child).finally(closeRelay))
+    }
+    const startup = AbortSignal.any([lifetime.signal, AbortSignal.timeout(45_000)])
     try {
+      startup.throwIfAborted()
       const endpoint = await Promise.race([
         ready(child),
         new Promise<never>((_, reject) => {
-          timeout.addEventListener("abort", () => reject(timeout.reason), { once: true })
+          startup.addEventListener("abort", () => reject(startup.reason), { once: true })
         }),
       ])
-      return { endpoint, authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64"), close }
+      startup.throwIfAborted()
+      return {
+        endpoint,
+        authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64"),
+        signal: lifetime.signal,
+        close,
+      }
     } catch {
       await close()
       throw new Error("EFP Web server did not become ready")

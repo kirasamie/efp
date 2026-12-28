@@ -7,12 +7,18 @@ interface WorkspaceOptions {
   readonly root: string
   readonly endpoint: URL
   readonly authorization: string
+  readonly signal: AbortSignal
 }
 
 /** One isolated local process owns all sessions, credentials and events for this project. */
 class Workspace extends Context.Service<
   Workspace,
-  { readonly root: string; readonly origin: string; readonly credential: Redacted.Redacted<string> }
+  {
+    readonly root: string
+    readonly origin: string
+    readonly credential: Redacted.Redacted<string>
+    readonly signal: AbortSignal
+  }
 >()("EFP/Web/Workspace") {}
 
 const decodeJSON = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
@@ -53,7 +59,8 @@ const jsonBody = (stream: ReadableStream<Uint8Array>, status: number) =>
 
 /** Forward only the wire fields needed by the OpenCode client. */
 const proxy = Effect.fnUntraced(function* (request: Request) {
-  const { root, origin, credential } = yield* Workspace
+  const { root, origin, credential, signal: lifetime } = yield* Workspace
+  if (lifetime.aborted) return failure(503)
   const url = new URL(request.url)
   const route = url.pathname
   if (request.headers.has("upgrade") || !webRoute(request.method, route)) return failure(403)
@@ -67,6 +74,7 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     try: () => inWorkspace(root, request, url, input),
     catch: () => failure(403),
   })
+  if (lifetime.aborted) return failure(503)
   if (!allowed) return failure(403)
   // No raw configuration document, source path or inherited environment belongs in the browser.
   const startup = webStartup(route, root)
@@ -90,11 +98,15 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     }
   }
   const create = request.method === "POST" && route === "/api/session"
-  const signal = event ? request.signal : AbortSignal.any([request.signal, AbortSignal.timeout(60_000)])
+  const signal = AbortSignal.any([lifetime, request.signal, ...(event ? [] : [AbortSignal.timeout(60_000)])])
+  // The child can exit between the location check and the write. Never reuse its credentials after that.
   const send = (target: URL, method: string, body?: string) =>
     Effect.tryPromise({
-      try: () => fetch(target, { method, headers, body, credentials: "omit", proxy: false, redirect: "error", signal }),
-      catch: () => failure(request.signal.aborted ? 499 : 502),
+      try: () => {
+        signal.throwIfAborted()
+        return fetch(target, { method, headers, body, credentials: "omit", proxy: false, redirect: "error", signal })
+      },
+      catch: () => failure(lifetime.aborted ? 503 : request.signal.aborted ? 499 : 502),
     })
 
   if (
@@ -166,6 +178,7 @@ export function createWorkspaceProxy(options: WorkspaceOptions): (request: Reque
     root,
     origin: endpoint.origin,
     credential: Redacted.make(options.authorization),
+    signal: options.signal,
   })
   return (request) =>
     proxy(request).pipe(

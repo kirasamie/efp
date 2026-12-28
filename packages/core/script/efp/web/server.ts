@@ -10,6 +10,8 @@ import { createWorkspaceProxy } from "./proxy"
 import { openWebChannel, webChannel } from "./release"
 import { startWebSidecar } from "./sidecar"
 
+const cliExited = "EFP Web CLI exited unexpectedly. The workspace has been closed."
+
 function options() {
   const { positionals, values } = parseArgs({
     args: process.argv.slice(2),
@@ -79,15 +81,22 @@ async function start() {
   })
   const { root, home, scope } = await workspace(input.directory)
   const cli = await startWebSidecar({ root, home, model: input.model })
+  const shutdown = new AbortController()
+  const stop = () => shutdown.abort()
+  const signal = AbortSignal.any([cli.signal, shutdown.signal])
+  let gateway: Bun.Server<undefined> | undefined
+  let terminal: ReturnType<typeof createInterface> | undefined
   try {
-    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization })
-    const gateway = Bun.serve({
+    signal.throwIfAborted()
+    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization, signal })
+    gateway = Bun.serve({
       hostname: "127.0.0.1",
       port: input.port,
       development: false,
       maxRequestBodySize: 32 * 1024 * 1024,
       idleTimeout: 75,
       async fetch(request, server) {
+        if (signal.aborted) return responseHeaders(new Response(null, { status: 503 }))
         if (!access.permits(request)) return responseHeaders(new Response(null, { status: 403 }))
         const url = new URL(request.url)
         const path = url.pathname
@@ -125,6 +134,7 @@ async function start() {
         return responseHeaders(new Response(null, { status: 503 }))
       },
     })
+    signal.throwIfAborted()
     const origin = new URL(input.remote ?? "http://127.0.0.1:" + gateway.port)
     const access = createWebAccess(origin)
     const issue = () => console.info("EFP pairing code (5 min)", access.issue())
@@ -132,33 +142,37 @@ async function start() {
     console.info("Loopback listener", "127.0.0.1:" + gateway.port)
     console.info("Type pair to issue another single-use code, or stop to close this workspace.")
     issue()
-    const terminal = createInterface({ input: process.stdin, terminal: false })
-    let closing = false
-    async function stop() {
-      if (closing) return
-      closing = true
-      terminal.close()
-      await gateway.stop(true)
-      await cli.close()
-      process.exit(0)
-    }
+    terminal = createInterface({ input: process.stdin, terminal: false })
     terminal.on("line", (input) => {
-      if (input.trim() === "pair" && !closing) issue()
-      if (input.trim() === "stop") void stop()
+      if (input.trim() === "pair" && !signal.aborted) issue()
+      if (input.trim() === "stop") stop()
     })
-    process.once("SIGINT", () => void stop())
-    process.once("SIGTERM", () => void stop())
-  } catch (error) {
-    await cli.close()
-    throw error
+    process.once("SIGINT", stop)
+    process.once("SIGTERM", stop)
+    if (!signal.aborted) {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+    }
+    if (cli.signal.aborted) throw new Error(cliExited)
+  } finally {
+    stop()
+    process.off("SIGINT", stop)
+    process.off("SIGTERM", stop)
+    terminal?.close()
+    try {
+      await gateway?.stop(true)
+    } finally {
+      await cli.close()
+    }
   }
 }
 
 try {
   await start()
+  process.exit(0)
 } catch (error) {
   const message = error instanceof Error ? error.message : ""
   const safe =
+    message === cliExited ||
     /^(Build the EFP|Specify |Invalid Web|Use a canonical|Select the project|The project overlaps|Web profile)/.test(
       message,
     )
