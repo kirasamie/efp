@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto"
-import { mkdir, realpath, stat } from "node:fs/promises"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync } from "node:fs"
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { createInterface } from "node:readline"
@@ -27,6 +28,7 @@ function options() {
       model: { type: "string" },
       tools: { type: "boolean" },
       "desktop-stdio": { type: "boolean" },
+      container: { type: "boolean" },
     },
   })
   if (positionals.length !== 1 || !isAbsolute(positionals[0]))
@@ -37,6 +39,12 @@ function options() {
     throw new Error("Use a canonical HTTPS origin behind a trusted reverse proxy.")
   const baseURL = values["model-url"]
   const desktop = values["desktop-stdio"] === true
+  const container = values.container === true
+  if (
+    container &&
+    (process.platform !== "linux" || !existsSync("/.dockerenv") || desktop || remote || values.port !== "4319")
+  )
+    throw new Error("Invalid Web container settings.")
   if (desktop && (remote || baseURL || values.model || values.tools || process.stdin.isTTY))
     throw new Error("Invalid Web Desktop launch.")
   if (baseURL !== undefined || values.model !== undefined || values.tools) {
@@ -44,6 +52,7 @@ function options() {
   }
   return {
     directory: positionals[0],
+    container,
     desktop,
     port: Number(values.port),
     remote,
@@ -56,7 +65,16 @@ function inside(parent: string, child: string) {
   return !isAbsolute(path) && !/^\.\.(?:[\\/]|$)/.test(path)
 }
 
-async function workspace(directory: string) {
+/** Independent Compose projects reuse /workspace and the same browser origin. Bind drafts to the profile volume. */
+async function volumeScope(home: string) {
+  const file = join(home, "browser-scope")
+  if (!existsSync(file)) await writeFile(file, randomBytes(16).toString("hex"), { flag: "wx", mode: 0o600 })
+  const scope = await readFile(file, "utf8")
+  if (!/^[0-9a-f]{32}$/.test(scope)) throw new Error("Web profile scope is invalid.")
+  return scope
+}
+
+async function workspace(directory: string, container: boolean) {
   const root = await realpath(directory)
   const channel = await realpath(webChannel)
   if (inside(root, channel) || inside(channel, root))
@@ -70,7 +88,7 @@ async function workspace(directory: string) {
   await mkdir(target, { recursive: true, mode: 0o700 })
   const home = await realpath(target)
   if (inside(root, home) || inside(home, root)) throw new Error("Web profile and project must stay separate.")
-  return { root, home, scope }
+  return { root, home, scope: container ? await volumeScope(home) : scope }
 }
 
 function responseHeaders(response: Response) {
@@ -92,17 +110,18 @@ async function start() {
   const channel = await openWebChannel().catch(() => {
     throw new Error("Build the EFP Web client first with npm run build:efp:web in the checkout.")
   })
-  const { root, home, scope } = await workspace(input.directory)
+  const { root, home, scope } = await workspace(input.directory, input.container)
   shutdown.signal.throwIfAborted()
   const cli = await startWebSidecar({ root, home, model: input.model, broker })
   const signal = AbortSignal.any([cli.signal, shutdown.signal])
   let gateway: Bun.Server<undefined> | undefined
+  let control: Bun.Server<undefined> | undefined
   let terminal: ReturnType<typeof createInterface> | undefined
   try {
     signal.throwIfAborted()
     const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization, signal })
     gateway = Bun.serve({
-      hostname: "127.0.0.1",
+      hostname: input.container ? "0.0.0.0" : "127.0.0.1",
       port: input.port,
       development: false,
       maxRequestBodySize: 32 * 1024 * 1024,
@@ -165,7 +184,24 @@ async function start() {
     const access = createWebAccess(origin)
     const oauth = createOAuth(origin, access.grant, undefined, oauthClients(origin, saved))
     const pairing = !input.remote || !oauth.providers.length
-    if (input.desktop) {
+    if (input.container) {
+      // Compose publishes the gateway only on loopback. Never print a pairing secret to container logs.
+      control = Bun.serve({
+        unix: "/tmp/efp-control.sock",
+        development: false,
+        maxRequestBodySize: 1024,
+        fetch(request) {
+          if (request.method !== "POST" || request.body) return new Response(null, { status: 403 })
+          const path = new URL(request.url).pathname
+          if (path === "/pair") return new Response(access.issue())
+          if (path !== "/revoke") return new Response(null, { status: 404 })
+          access.revokeAll()
+          oauth.cancel()
+          return new Response("Revoked")
+        },
+      })
+      console.info("EFP Web", origin.origin, "· docker compose exec web efp-pair")
+    } else if (input.desktop) {
       console.info(JSON.stringify({ origin: origin.origin, code: access.issue(), desktopCode: access.desktopCode() }))
       terminal = createInterface({ input: process.stdin, terminal: false })
       terminal.on("line", (line) => {
@@ -207,7 +243,7 @@ async function start() {
     process.off("SIGTERM", stop)
     terminal?.close()
     try {
-      await gateway?.stop(true)
+      await Promise.all([control?.stop(true), gateway?.stop(true)])
     } finally {
       await cli.close()
     }
