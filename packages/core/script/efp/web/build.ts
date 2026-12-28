@@ -6,7 +6,12 @@ import { activateRelease, releasePath, stageRelease, webChannel } from "./releas
 
 const root = resolve(import.meta.dir, "../../../../..")
 const app = resolve(root, "packages/app")
-const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true }).trim()
+// Trust only the checkout containing this launcher, including shared Windows workspaces.
+const git = (...args: string[]) =>
+  execFileSync("git", [
+    "--no-optional-locks", "-c", "safe.directory=" + root.replaceAll("\\", "/"),
+    "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", ...args,
+  ], { cwd: root, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim()
 
 function cleanHead() {
   const sha = git("rev-parse", "HEAD")
