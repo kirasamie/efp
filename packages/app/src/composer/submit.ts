@@ -87,6 +87,7 @@ type Gate = { open: Promise<void>; cancel: () => void }
 const waiting = new Map<string, Set<Gate>>()
 
 type ComposerSubmitInput = {
+  pendingRoute?: () => SubmitSnapshot["pendingRoute"]
   adapter: ComposerAdapter
   mode: Accessor<"normal" | "shell">
   commands: Accessor<readonly { name: string }[] | undefined>
@@ -105,7 +106,7 @@ type ComposerSubmitInput = {
    */
   ready?: (sessionID: string) => Promise<void>
   notify: {
-    missingSelection: () => void
+    missingSelection: (reason?: "changed" | "timeout") => void
     unqueueable: () => void
     // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejected send is opaque; the notifier formats it
     failed: (kind: "shell" | "command" | "prompt", error: unknown) => void
@@ -181,6 +182,8 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     }
 
     if (effect.type === "notify.missing-selection") return input.notify.missingSelection()
+
+    if (effect.type === "notify.route-changed") return input.notify.missingSelection("changed")
 
     if (effect.type === "notify.unqueueable") return input.notify.unqueueable()
 
@@ -340,6 +343,21 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     clearSubmission(input, effect, gates.get(effect.attempt))
   }
 
+  // Give an activated route a bounded wait even if the previous catalog was already marked ready.
+  createEffect(() => {
+    const current = state()
+
+    if (current.type !== "held" || !current.snapshot.pendingRoute) return
+
+    const timeout = setTimeout(() => {
+      if (state() !== current) return
+      dispatch({ type: "hold.changed", attempt: current.attempt })
+      input.notify.missingSelection("timeout")
+    }, 10_000)
+
+    onCleanup(() => clearTimeout(timeout))
+  })
+
   // A held send goes through once the Location's agents and models load. One still in the composer ends if the draft
   // changes first; a shown one already left it.
   createEffect(() => {
@@ -349,6 +367,13 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
 
     if (!current.shown && JSON.stringify(input.adapter.state.current()) !== current.snapshot.serialized)
       return untrack(() => dispatch({ type: "hold.changed", attempt: current.attempt }))
+
+    if (current.snapshot.pendingRoute) {
+      const route = input.pendingRoute?.()
+      untrack(() => dispatch({ type: "hold.route", attempt: current.attempt, route }))
+
+      if (state() !== current || !currentSelection(input)) return
+    }
 
     if (!input.adapter.controls().model.loading)
       untrack(() =>
@@ -427,6 +452,8 @@ function snapshot(input: ComposerSubmitInput, alternate: boolean, first = false)
   const queueFirst = first && mode === "normal" && input.adapter.kind === "active-session" && input.adapter.working()
 
   const context = target.context.items().map(cloneContextItem)
+  const selection = currentSelection(input)
+  const pendingRoute = selection ? undefined : input.pendingRoute?.()
 
   return {
     draft: {
@@ -447,8 +474,9 @@ function snapshot(input: ComposerSubmitInput, alternate: boolean, first = false)
     alternate,
     delivery: queueFirst ? "queue" : (input.delivery?.(alternate) ?? "steer"),
     first: queueFirst,
-    selection: currentSelection(input),
-    loading: input.adapter.controls().model.loading,
+    selection,
+    loading: !!pendingRoute?.preferred || input.adapter.controls().model.loading,
+    pendingRoute,
     retry: target.retry.current(),
     id: SessionMessage.ID.create(),
     commands: input.commands(),
@@ -978,6 +1006,7 @@ async function admitPrompt(
   let committed: Promise<unknown> | undefined
 
   const selectedModel = selectionModel(value.selection)
+
   const admission = {
     id: value.id,
     sessionID: session.id,

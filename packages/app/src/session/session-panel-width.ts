@@ -56,3 +56,13 @@ export function clampSessionPanelWidth(input: {
 
   return Math.min(width, sessionPanelWidthMax({ ...input, available: input.available }))
 }
+
+/** Keep the editor first on EFP desktop, preserving the user's explicit divider position. */
+export function sessionChatLayout(input: { efp: boolean; desktop: boolean; resized: boolean; width: number }) {
+  const editorFirst = input.efp && input.desktop
+
+  return {
+    edge: editorFirst ? ("start" as const) : ("end" as const),
+    width: editorFirst && !input.resized ? 420 : input.width,
+  }
+}

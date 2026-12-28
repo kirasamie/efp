@@ -12,6 +12,7 @@ type ApprovedModel = {
   readonly modelIds?: ReadonlyArray<string>
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
+  readonly autoReviewModels?: EfpDesktopAutoModels
   readonly revision: string
 }
 

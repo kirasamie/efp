@@ -37,6 +37,9 @@ const Completion = Schema.fromJsonString(
           prompt_tokens: Schema.Natural,
           completion_tokens: Schema.Natural,
           total_tokens: Schema.Natural,
+          prompt_tokens_details: Schema.optionalKey(Schema.Unknown),
+          cost: Schema.optionalKey(Schema.Unknown),
+          cost_rub: Schema.optionalKey(Schema.Unknown),
         }),
       ),
     ),
@@ -53,16 +56,21 @@ export interface ProviderTextConnection {
   readonly endpoint: string
   readonly key: Redacted.Redacted<string>
   readonly reasoningFormat?: typeof ReasoningFormat.Type
+  readonly currency?: string
 }
 
 /** Adds the exact legacy probe model to the trusted connection. */
 export interface ProviderTextConfig extends ProviderTextConnection {
   readonly model: string
+  /** Selected by a catalog capability or an operator for a specific model. */
+  readonly responseFormat?: "json_schema" | "json_object"
 }
 
 /** Supplies trusted instructions and a bounded output for an exact role model. */
 export interface ProviderTextGeneration {
   readonly system?: string
+  /** The trusted role contract. Validate again locally even with constrained generation. */
+  readonly output?: Schema.Constraint
   readonly maxTokens?: number
   readonly reasoning?: "low" | "medium" | "high"
 }
@@ -87,6 +95,9 @@ export interface ProviderTextResult {
     readonly inputTokens: number
     readonly outputTokens: number
     readonly totalTokens: number
+    readonly cachedTokens?: number
+    readonly cost?: number
+    readonly currency?: string
   } | null
 }
 
@@ -116,6 +127,10 @@ export function readProviderTextConnection(
   const key = env.AI_API_KEY?.trim()
   const baseUrl = env.AI_API_BASE_URL?.trim()
   const reasoningFormat = env.AI_API_REASONING_FORMAT?.trim() || "none"
+  const currency = env.AI_API_CURRENCY?.trim().toUpperCase()
+  const responseFormat = env.AI_API_RESPONSE_FORMAT?.trim()
+  if (responseFormat && (!env.AI_MODEL_ID?.trim() || (responseFormat !== "json_schema" && responseFormat !== "json_object"))) return
+  if (currency && !/^[A-Z]{3}$/.test(currency)) return
   if (!provider || !key || !baseUrl || !Schema.is(ReasoningFormat)(reasoningFormat)) return
 
   const endpoint = URL.parse(baseUrl)
@@ -131,7 +146,7 @@ export function readProviderTextConnection(
   }
 
   endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, "")}/chat/completions`
-  return { provider, endpoint: endpoint.href, key: Redacted.make(key), reasoningFormat }
+  return { provider, endpoint: endpoint.href, key: Redacted.make(key), reasoningFormat, ...(currency && { currency }) }
 }
 
 /** Supplies the explicit model used by the standalone provider probe. */
@@ -140,7 +155,25 @@ export function readProviderTextConfig(
 ): ProviderTextConfig | undefined {
   const connection = readProviderTextConnection(env)
   const model = env.AI_MODEL_ID?.trim()
-  if (connection && model) return { ...connection, model }
+  const responseFormat = env.AI_API_RESPONSE_FORMAT?.trim()
+  if (!connection || !model) return
+  if (responseFormat === "json_schema" || responseFormat === "json_object") return { ...connection, model, responseFormat }
+  return { ...connection, model }
+}
+
+const hasCached = Schema.is(Schema.Struct({ cached_tokens: Schema.Natural }))
+const validCost = Schema.is(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+
+/** Ignore unsupported optional measurements. Only the explicit ruble field carries its own unit. */
+function measurements(usage: NonNullable<typeof Completion.Type["usage"]>, currency?: string) {
+  const details = usage.prompt_tokens_details
+  const price = validCost(usage.cost_rub) ? { cost: usage.cost_rub, currency: "RUB" }
+    : currency && validCost(usage.cost) ? { cost: usage.cost, currency } : undefined
+  return {
+    inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens, totalTokens: usage.total_tokens,
+    ...(hasCached(details) && details.cached_tokens <= usage.prompt_tokens && { cachedTokens: details.cached_tokens }),
+    ...price,
+  }
 }
 
 /** Creates an interruptible request to one configured provider and timeout. */
@@ -163,6 +196,17 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
           ? { reasoning_effort: reasoning }
           : {}
 
+    const format = !generation.output || !config.responseFormat ? undefined
+      : config.responseFormat === "json_object" ? { type: "json_object" }
+      : {
+          type: "json_schema",
+          json_schema: {
+            name: "workflow_response", strict: true,
+            schema: Schema.toJsonSchemaDocument(generation.output, {
+              onExcessProperty: "error", referencePolicy: () => undefined,
+            }).schema,
+          },
+        }
     const response = yield* Effect.tryPromise({
       try: async (signal) => {
         const reply = await request(config.endpoint, {
@@ -182,6 +226,7 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
               ? { max_tokens: maxCompletionTokens }
               : { max_completion_tokens: generation.maxTokens }),
             ...reasoningParameters,
+            ...(format && { response_format: format }),
             stream: false,
           }),
           signal,
@@ -216,9 +261,7 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
     const usage = completion.usage
     return {
       text,
-      usage: usage
-        ? { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens, totalTokens: usage.total_tokens }
-        : null,
+      usage: usage ? measurements(usage, config.currency) : null,
     }
   })
 

@@ -151,6 +151,13 @@ export type ComposerSubmissionHandle = {
 
 export type NewSessionComposerAdapter = ComposerAdapterBase & {
   kind: "new-session"
+  /** The draft tab owns these choices even while its location's catalogs are loading. */
+  destination?: () => {
+    root: string
+    worktree: string
+    branch: string | undefined
+    mcp: Readonly<Record<string, boolean>>
+  }
   start: (
     selection: ComposerSelection,
     submission: ComposerSubmissionHandle,

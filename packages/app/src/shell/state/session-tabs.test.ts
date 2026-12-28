@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   appendSessionTab,
+  workspaceLauncher,
   closeSessionTab,
   moveSessionTab,
   openSessionTab,
@@ -11,6 +12,13 @@ import {
 } from "./session-tabs"
 
 const OPEN = "file:open"
+
+test("an empty workspace uses its plugin launcher without replacing a restored tab", () => {
+  expect(workspaceLauncher({ all: [] }, "another:launcher")).toBe("another:launcher")
+  expect(workspaceLauncher({ all: [] }, undefined)).toBeUndefined()
+  expect(workspaceLauncher({ all: ["file://work.ts"] }, OPEN)).toBeUndefined()
+  expect(workspaceLauncher({ all: [], active: "pinned:diff" }, OPEN)).toBeUndefined()
+})
 
 const SECOND = "file:open:2"
 

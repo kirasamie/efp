@@ -1,11 +1,13 @@
 name: triage-pr-standards
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize]
 
 jobs:
   check-standards:
+    # Fork PRs use the read-only EFP PR template validator. Do not write from a fork workflow.
+    if: github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -44,7 +46,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               path: '.github/TEAM_MEMBERS',
-              ref: 'dev'
+              ref: pr.base.sha
             });
             const members = Buffer.from(file.content, 'base64').toString().split('\n').map(l => l.trim()).filter(Boolean);
             if (members.includes(login)) {
@@ -174,6 +176,7 @@ jobs:
             console.log('PR meets all standards');
 
   check-compliance:
+    if: github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -212,7 +215,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               path: '.github/TEAM_MEMBERS',
-              ref: 'dev'
+              ref: pr.base.sha
             });
             const members = Buffer.from(file.content, 'base64').toString().split('\n').map(l => l.trim()).filter(Boolean);
             if (members.includes(login)) {

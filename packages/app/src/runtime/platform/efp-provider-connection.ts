@@ -1,5 +1,6 @@
-import { createSignal, onCleanup } from "solid-js"
-import type { ProviderProfile } from "@opencode/schema/efp-desktop-provider"
+import { batch, createSignal, onCleanup, untrack } from "solid-js"
+import { isLocalProviderUrl, type ProviderProfile } from "@opencode/schema/efp-desktop-provider"
+import { efpDesktopAutoModelId, efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import type { Platform } from "./platform"
 
 /** Local credential availability for the desktop chat. */
@@ -28,6 +29,7 @@ export function transitionProviderConnection(state: ProviderConnectionState, eve
     case "failed": return "failed"
     case "read":
       if (state !== "checking") return state
+
       return connectionFromProfile(event.profile)
     case "applied": return connectionFromProfile(event.profile)
   }
@@ -35,17 +37,61 @@ export function transitionProviderConnection(state: ProviderConnectionState, eve
 
 /** Distinguishes a missing key from a connected API that needs a model assignment. */
 function connectionFromProfile(profile: ProviderProfile | null): ProviderConnectionState {
-  if (!profile?.hasKey) return "required"
+  if (!profile || (!profile.hasKey && !isLocalProviderUrl(profile.baseUrl))) return "required"
+
   return hasSelectableProviderModel(profile) ? "available" : "model-required"
+}
+
+/** Only the activated combined profile can choose a default for a fresh local chat. */
+export function desktopChatDefault(profile: ProviderProfile | null) {
+  if (connectionFromProfile(profile) !== "available" || !profile) return
+  const effort = (["standard", "low", "high"] as const).find((level) => profile.autoModels?.[level])
+  const modelID = effort ? efpDesktopAutoModelId(effort) : profile.modelId ?? profile.modelIds?.[0]
+
+  return modelID ? { providerID: efpDesktopProviderId, modelID } : undefined
 }
 
 /** Shares the credential check across chat and settings in one window. */
 export function createProviderConnection(api: NonNullable<Platform["efpProvider"]>) {
   const [state, setState] = createSignal<ProviderConnectionState>("checking")
-  const dispatch = (event: ProviderConnectionEvent) => setState((current) => transitionProviderConnection(current, event))
-  const finish = (profile: ProviderProfile | null) => dispatch({ type: "read", profile })
-  const timeout = setTimeout(() => finish(null), 5_000)
-  void api.read().then(finish, () => finish(null)).finally(() => clearTimeout(timeout))
-  onCleanup(() => clearTimeout(timeout))
-  return { state, dispatch }
+  const [preferred, setPreferred] = createSignal<ReturnType<typeof desktopChatDefault>>()
+  const [revision, setRevision] = createSignal<string>()
+
+  const dispatch = (event: ProviderConnectionEvent) => batch(() => {
+    if (event.type === "applied" || (event.type === "read" && state() === "checking")) {
+      setPreferred(desktopChatDefault(event.profile))
+      setRevision(event.profile?.revision)
+    }
+
+    return setState((current) => transitionProviderConnection(current, event))
+  })
+
+  let generation = 0
+  let timeout: ReturnType<typeof setTimeout> | undefined
+
+  // Other windows can replace the built-in server. Ignore older reads and let an in-flight
+  // activation in this window publish its own result.
+  function refresh() {
+    if (untrack(state) === "activating") return
+    const current = ++generation
+    setState("checking")
+    clearTimeout(timeout)
+
+    const finish = (profile: ProviderProfile | null) => {
+      if (current !== generation) return
+      clearTimeout(timeout)
+      dispatch({ type: "read", profile })
+    }
+
+    timeout = setTimeout(() => finish(null), 5_000)
+    void api.read().then(finish, () => finish(null))
+  }
+
+  refresh()
+  onCleanup(() => {
+    generation++
+    clearTimeout(timeout)
+  })
+
+  return { state, dispatch, preferred, revision, refresh }
 }

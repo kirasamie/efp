@@ -3,6 +3,7 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import {
   EfpDesktopAdditionalModels,
+  type EfpDesktopMedia,
   EfpDesktopAutoModels,
   EfpDesktopModelId,
 } from "@opencode/schema/efp-desktop-runtime"
@@ -38,6 +39,9 @@ export const AppOptions = Schema.Struct({
       modelId: EfpDesktopModelId,
       modelIds: Schema.optional(EfpDesktopAdditionalModels),
       autoModels: Schema.optional(EfpDesktopAutoModels),
+      autoWorkerModels: Schema.optional(EfpDesktopAutoModels),
+      autoReviewModels: Schema.optional(EfpDesktopAutoModels),
+      media: Schema.optional(Schema.declare((input): input is EfpDesktopMedia => typeof input === "function")),
       fetch: Schema.declare((input): input is typeof globalThis.fetch => typeof input === "function"),
     }),
   ),

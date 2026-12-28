@@ -1,16 +1,19 @@
-import { randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 
 import { Effect, Exit, Redacted, Schema } from "effect"
 import { DesktopProvider } from "./service"
+import { decodeMediaRequest, type MediaFailure } from "./media"
 
 const maxRequestBytes = 1024 * 1024
 const maxResponseBytes = 8 * 1024 * 1024
 const maxRequests = 4
 const requestTimeMs = 180_000
 const path = "/v1/chat/completions"
+const mediaPath = "/v1/efp/media"
+const mediaRequestLimit = 13_350_000
 /** Accepts compatible chat fields while dropping aggregator-specific routing overrides. */
 const TargetModel = Schema.Struct({
   model: Schema.String,
@@ -39,6 +42,7 @@ export const startDesktopModelBroker = Effect.gen(function* () {
   const token = Redacted.make(randomBytes(32).toString("base64url"))
   const expected = Buffer.from("Bearer " + Redacted.value(token))
   let activeRequests = 0
+  let activeMedia = false
 
   const server = yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -82,29 +86,56 @@ export const startDesktopModelBroker = Effect.gen(function* () {
     const supplied = Buffer.from(request.headers.authorization ?? "")
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
       return reply(response, 401, "unauthorized")
-    if (request.method !== "POST" || request.url !== path) return reply(response, 404, "not-found")
+    const media = request.url === mediaPath
+    if (request.method !== "POST" || (!media && request.url !== path)) return reply(response, 404, "not-found")
     const revision = request.headers["x-efp-profile-revision"]
     if (typeof revision !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/.test(revision))
       return reply(response, 400, "invalid-request")
     if (request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
       return reply(response, 415, "invalid-request")
-    if (Number(request.headers["content-length"]) > maxRequestBytes) return reply(response, 413, "request-too-large")
+    const limit = media ? mediaRequestLimit : maxRequestBytes
+    if (Number(request.headers["content-length"]) > limit) return reply(response, 413, "request-too-large")
+    if (media && (activeMedia || activeRequests >= maxRequests)) return mediaError(response, "busy")
     if (activeRequests >= maxRequests) return reply(response, 429, "broker-busy")
 
     activeRequests++
+    if (media) activeMedia = true
     const controller = new AbortController()
     const close = () => controller.abort()
     const timeout = setTimeout(() => {
       if (response.headersSent) response.destroy()
+      else if (media) mediaError(response, "unconfirmed")
       else reply(response, 504, "provider-timeout")
       controller.abort()
-    }, requestTimeMs)
+    }, media ? 900_000 : requestTimeMs)
     response.once("close", close)
     try {
-      const content = await requestBody(request, controller.signal)
+      const content = await requestBody(request, controller.signal, limit)
       if (content === undefined) return reply(response, 413, "request-too-large")
-      const body: unknown = JSON.parse(content)
-      const selected = decodeTarget(body)
+      if (media) {
+        const input = decodeMediaRequest(content)
+        if (!input) return mediaError(response, "invalid-input")
+        if (!provider.media) return mediaError(response, "not-configured")
+        const result = await Effect.runPromiseExit(provider.media(revision, input, controller.signal), {
+          signal: controller.signal,
+        })
+        if (response.writableEnded || response.destroyed) return
+        if (Exit.isFailure(result))
+          return mediaError(response, result.cause.reasons.find(reason => reason._tag === "Fail")?.error ?? "unconfirmed")
+        const { type, model, usd, bytes } = result.value
+        response.writeHead(200, {
+          "Content-Type": type,
+          "Content-Length": bytes.length,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-EFP-Media-Model": model,
+          "X-EFP-Media-Usd": String(usd),
+          "X-EFP-Media-Sha256": createHash("sha256").update(bytes).digest("hex"),
+        })
+        response.end(bytes)
+        return
+      }
+      const selected = decodeTarget(JSON.parse(content))
       if (selected._tag === "None") return reply(response, 400, "invalid-request")
 
       const result = await Effect.runPromiseExit(
@@ -146,6 +177,7 @@ export const startDesktopModelBroker = Effect.gen(function* () {
     } catch (error) {
       if (!response.writableEnded && !response.destroyed) {
         if (response.headersSent) response.destroy()
+        else if (media) mediaError(response, error instanceof SyntaxError ? "invalid-input" : "unconfirmed")
         else reply(response, error instanceof SyntaxError ? 400 : 502, "invalid-request")
       }
     } finally {
@@ -153,25 +185,38 @@ export const startDesktopModelBroker = Effect.gen(function* () {
       response.removeListener("close", close)
       controller.abort()
       activeRequests--
+      if (media) activeMedia = false
     }
   }
 })
 
 /** Reads only a bounded JSON request, leaving the connection available for a 413 response. */
-async function requestBody(request: IncomingMessage, signal: AbortSignal) {
+async function requestBody(request: IncomingMessage, signal: AbortSignal, limit: number) {
   const pieces: Buffer[] = []
   let length = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     if (signal.aborted) return
     const bytes = Buffer.from(chunk)
     length += bytes.length
-    if (length > maxRequestBytes) {
+    if (length > limit) {
       request.pause()
       return
     }
     pieces.push(bytes)
   }
   return Buffer.concat(pieces, length).toString("utf8")
+}
+
+/** Only this fixed failure vocabulary crosses the authenticated media channel. */
+function mediaError(response: ServerResponse, code: MediaFailure) {
+  const statuses = {
+    "invalid-input": 400, "cancelled": 403, "not-configured": 409, "stale-profile": 409,
+    "already-requested": 409, "rejected": 422, "busy": 429, "rate-limited": 429,
+    "unavailable": 503, "unconfirmed": 502,
+  }
+  if (response.writableEnded || response.destroyed) return
+  response.setHeader("X-EFP-Media-Error", code)
+  reply(response, statuses[code], code)
 }
 
 /** Reports only normalized error codes and never includes upstream error text. */

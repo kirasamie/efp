@@ -54,7 +54,10 @@ let active: ReturnType<typeof fixture>
 
 mock.module("@solidjs/router", () => ({ useParams: () => active.state.route }))
 
-mock.module("@/runtime/server/current", () => ({ useData: () => active.data }))
+mock.module("@/runtime/server/current", () => ({
+  useData: () => active.data,
+  useServer: () => ({ conn: active.conn }),
+}))
 
 mock.module("@/runtime/server/client", () => ({ useServerSDK: () => active.sdk }))
 
@@ -79,7 +82,10 @@ mock.module("@/shell/state/layout", () => ({ useLayout: () => undefined }))
 
 mock.module("@/runtime/platform/platform", () => ({
   usePlatform: () => ({
-    platform: "web",
+    platform: active.desktop ? "desktop" : "web",
+    efpProviderConnection: active.desktop
+      ? { state: () => "available", preferred: () => ({ providerID: "efp-desktop", modelID: "efp-auto:standard" }) }
+      : undefined,
     openExternal() {},
     restart: async () => {},
     notify: async () => {},
@@ -105,7 +111,13 @@ afterEach(() =>
     .forEach((dispose) => dispose()),
 )
 
-function fixture(input: { session?: Commit; agents?: Agent[]; config?: ConfigModel; preferred?: string } = {}) {
+function fixture(input: {
+  session?: Commit
+  agents?: Agent[]
+  config?: ConfigModel
+  preferred?: string
+  desktop?: "builtin" | "remote"
+} = {}) {
   const directory = `/selection-test/${crypto.randomUUID()}`
 
   // SAFETY: fixture transitions clear the route as well as selecting session IDs.
@@ -148,6 +160,8 @@ function fixture(input: { session?: Commit; agents?: Agent[]; config?: ConfigMod
   const configLoads: string[] = []
 
   const result = {
+    desktop: input.desktop,
+    conn: input.desktop === "builtin" ? { type: "sidecar", variant: "base" } : { type: "http" },
     prompt: createMemoryComposerState(),
     directory,
     state,
@@ -484,6 +498,30 @@ test("uses historical message selection only when durable and local selection ar
   local.model.variant.set("high")
   local.session.restore({ sessionID: "ses_a", agent: "build", model: key("c") })
   expect(selection(local)).toEqual({ agent: "plan", model: "b", variant: "high" })
+})
+
+test("the built-in Desktop keeps the intended model during catalog reload without affecting remote servers", () => {
+  const f = fixture({ desktop: "builtin" })
+  f.setPreferences("recent", [key("b")])
+  const { local, composer } = f.mount(true)
+  const preferred = { providerID: "efp-desktop", modelID: "efp-auto:standard" }
+  expect(local.model.key()).toEqual(preferred)
+  expect(composer?.key()).toEqual(preferred)
+  expect(local.model.current()).toBeUndefined()
+  expect(composer?.current()).toBeUndefined()
+
+  f.set("config", "provider/missing")
+  expect(local.model.key()?.modelID).toBe("missing")
+  expect(composer?.key()?.modelID).toBe("missing")
+  f.set("agents", [agent("build", key("explicit"))])
+  expect(local.model.key()?.modelID).toBe("explicit")
+  expect(composer?.key()?.modelID).toBe("explicit")
+
+  const remote = fixture({ desktop: "remote" })
+  remote.setPreferences("recent", [key("b")])
+  const chat = remote.mount(true)
+  expect(chat.local.model.current()?.id).toBe("b")
+  expect(chat.composer?.current()?.id).toBe("b")
 })
 
 test("sessions without a selection fall through agent, global, recent, and connected defaults", () => {

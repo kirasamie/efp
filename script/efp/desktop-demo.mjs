@@ -1,8 +1,9 @@
 import { spawn, spawnSync } from "node:child_process"
-import { cp, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { clearWorkflowEnvironment } from "../../packages/desktop/script/efp-environment.mjs"
 import { demoInstallMarker, inspectDemoRelease, isDemoVersion, newestFirst, selectDemoRelease } from "../../packages/desktop/script/efp-demo-release.mjs"
 export { demoManifest, isDemoVersion } from "../../packages/desktop/script/efp-demo-release.mjs"
 
@@ -45,7 +46,31 @@ async function publish(root, input) {
   }
 }
 
-/** Keeps the newest two complete releases and removes older versions only when idle. */
+const historyFile = ".efp-launches.json"
+
+/** Only explicit, previously launched versions are eligible as the rollback preference. */
+async function launches(root) {
+  const file = join(root, historyFile)
+  try {
+    const info = await lstat(file)
+    if (!info.isFile() || info.size > 256) return []
+    const versions = JSON.parse(await readFile(file, "utf8"))
+    return Array.isArray(versions) && versions.length <= 2 && versions.every(isDemoVersion) ? versions : []
+  } catch {
+    return []
+  }
+}
+
+/** A check or failed spawn must never change the rollback target. */
+async function rememberLaunch(root, version) {
+  const prior = await launches(root)
+  if (prior[0] === version) return
+  const file = join(root, historyFile + "." + process.pid)
+  await writeFile(file, JSON.stringify([version, ...prior].slice(0, 2)), { flag: "wx" })
+  await rename(file, join(root, historyFile))
+}
+
+/** Keep the newest release and the last one actually launched. Never delete unmarked directories. */
 async function prune(root) {
   const { version: latest } = await selectDemoRelease(root, undefined, () => {}, true)
   const result = spawnSync(join(process.env.SystemRoot ?? "C:/Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"), [
@@ -58,16 +83,22 @@ async function prune(root) {
     return
   }
   const older = (await readdir(root)).filter(isDemoVersion).sort(newestFirst)
-  let retainedPrevious = false
+  let rollback
+  for (const version of await launches(root)) {
+    if (version === latest || !older.includes(version)) continue
+    const installed = await selectDemoRelease(root, version, () => {}, true).catch(() => undefined)
+    if (installed) {
+      rollback = version
+      break
+    }
+  }
   for (const version of older) {
     if (newestFirst(version, latest) <= 0) continue
     const directory = join(root, version)
-    const candidate = await inspectDemoRelease(directory).catch(() => undefined)
+    const candidate = await selectDemoRelease(root, version, () => {}, true).catch(() => undefined)
     if (candidate?.version !== version || await realpath(directory).catch(() => undefined) !== directory) continue
-    if (!retainedPrevious) {
-      retainedPrevious = true
-      continue
-    }
+    rollback ??= version
+    if (version === rollback) continue
     if (processes.some((file) => resolve(file).toLowerCase().startsWith(directory.toLowerCase() + sep))) {
       console.warn(`Keeping EFP Desktop ${version} while it is running`)
       continue
@@ -100,11 +131,13 @@ async function run(command, input) {
   const release = await selectDemoRelease(root, input)
   console.log(`EFP Desktop ${release.version}`)
   if (command === "check") return
-  const child = spawn(release.executable, [], { stdio: "inherit", windowsHide: true, env: {
-    ...process.env,
-    EFP_DESKTOP_DEMO_RELEASES: input === undefined ? root : "",
-  } })
+  const env = { ...process.env, EFP_DESKTOP_DEMO_RELEASES: input === undefined ? root : "" }
+  clearWorkflowEnvironment(env)
+  const child = spawn(release.executable, [], { stdio: "inherit", windowsHide: true, env })
   await new Promise((done, reject) => {
+    child.once("spawn", () => {
+      void rememberLaunch(root, release.version).catch(() => console.warn("Could not save Desktop launch history."))
+    })
     child.once("error", reject)
     child.once("exit", (code) => {
       process.exitCode = code ?? 1

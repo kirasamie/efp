@@ -8,6 +8,7 @@ import { panelKey } from "@/runtime/plugin/panel-keys"
 import {
   clampSessionPanelWidth,
   SIDE_PANE_WIDTH_MIN,
+  sessionChatLayout,
   sessionPanelWidthCss,
   sessionPanelWidthMax,
   sidePanelWidthCss,
@@ -22,7 +23,7 @@ export type PanelWidths = { get(panel: string): number | undefined; set(panel: s
  */
 export function createSessionScreenLayout(
   session: SessionModel,
-  input: { wide: Accessor<boolean>; panel: Accessor<RegionEntry | undefined>; widths: PanelWidths },
+  input: { efp?: boolean; wide: Accessor<boolean>; panel: Accessor<RegionEntry | undefined>; widths: PanelWidths },
 ) {
   const size = createSizing()
   const view = session.layout.view
@@ -59,6 +60,15 @@ export function createSessionScreenLayout(
 
   const splitSide = createMemo(() => tabsOpen() && input.wide())
 
+  const chat = createMemo(() =>
+    sessionChatLayout({
+      efp: !!input.efp,
+      desktop: session.isDesktop(),
+      width: view().session.width(),
+      resized: view().session.resized(),
+    }),
+  )
+
   const resizedWidth = createMemo(() => {
     const current = sized()
     const width = available()
@@ -72,7 +82,7 @@ export function createSessionScreenLayout(
       })
 
     return clampSessionPanelWidth({
-      width: view().session.width(),
+      width: chat().width,
       available: width,
       split: splitSide(),
       resized: view().session.resized(),
@@ -86,7 +96,7 @@ export function createSessionScreenLayout(
     if (current) return sidePanelWidthCss(current.width)
 
     return sessionPanelWidthCss({
-      width: view().session.width(),
+      width: chat().width,
       split: splitSide(),
       resized: view().session.resized(),
     })
@@ -118,6 +128,7 @@ export function createSessionScreenLayout(
   return {
     centered: createMemo(() => session.isDesktop()),
     panel: {
+      edge: () => chat().edge,
       max: panelMax,
       ref: (element: HTMLDivElement) => {
         row = element

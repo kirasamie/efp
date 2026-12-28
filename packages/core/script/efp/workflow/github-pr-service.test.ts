@@ -4,6 +4,7 @@ import { GithubPrService, githubPrLayer, type GithubPrConfig, type GithubPrPolic
 
 const repo = { full_name: "owner/efp" }
 const headSha = "a".repeat(40)
+const baseRevision = "b".repeat(40)
 const branch = "feature/example"
 const input = { pullNumber: 14, headSha }
 const valid = {
@@ -14,7 +15,7 @@ const valid = {
   changed_files: 0,
   labels: [],
   head: { sha: headSha, ref: branch, repo },
-  base: { ref: "develop", repo },
+  base: { ref: "develop", repo, sha: baseRevision },
 }
 const paths = ["efp-workflow", "efp-pr-template", "check-test", "check-bot-scope"]
 const policy: GithubPrPolicy = {
@@ -72,7 +73,7 @@ function fixture(handler?: (url: URL, count: number) => Response | undefined) {
 /** Runs the public inspector against the fixture, preserving its Effect Layer boundary. */
 function inspect(config?: GithubPrConfig, expectedBranch = branch, rules = policy) {
   return Effect.runPromise(
-    Effect.flatMap(GithubPrService, (github) => github.inspect(input, expectedBranch)).pipe(
+    Effect.flatMap(GithubPrService, (github) => github.inspect(input, expectedBranch, baseRevision)).pipe(
       Effect.provide(githubPrLayer(rules, config)),
     ),
   )
@@ -90,7 +91,7 @@ test("passes only once the PR and four required workflows match the pinned branc
 test("applies the consuming project's branch and required checks", async () => {
   const workflow = ".github/workflows/custom.yml"
   const { config } = fixture((url) => {
-    if (url.pathname.endsWith("/pulls/14")) return Response.json({ ...valid, base: { ref: "integration", repo } })
+    if (url.pathname.endsWith("/pulls/14")) return Response.json({ ...valid, base: { ...valid.base, ref: "integration" } })
     if (url.pathname.endsWith("/actions/runs")) {
       return Response.json({ workflow_runs: [{ ...green[0], path: workflow }] })
     }
@@ -244,4 +245,60 @@ test("reports only terminal or still-pending latest checks on the exact head", a
     })
     expect((await inspect(config)).state).toBe(state)
   }
+})
+
+test("deduplicates only a failed job of the exact latest PR workflow and keeps independent repair blockers", async () => {
+  const pull = valid
+  const run = { ...green[0], id: 45, check_suite_id: 501, conclusion: "failure" }
+  const successful = { ...green[2], id: 46, check_suite_id: 507 }
+  const sibling = { id: successful.check_suite_id }
+  const job = { head_sha: headSha, status: "completed", conclusion: "failure", check_suite: { id: 501 } }
+  const previous = { ...run, id: 44, check_suite_id: 500 }
+  const evidence = (extra: object[] = [], latest = run, after = pull) => fixture((url, count) => {
+    if (url.pathname.endsWith("/pulls/14")) return Response.json(count === 1 ? pull : after)
+    if (url.pathname.endsWith("/actions/runs"))
+      return Response.json({ workflow_runs: [...green, previous, latest, successful] })
+    if (url.pathname.endsWith("/check-runs"))
+      return Response.json({ check_runs: [
+        job, { ...job, conclusion: "skipped" },
+        { ...job, check_suite: sibling, conclusion: "success" },
+        { ...job, check_suite: sibling, conclusion: "skipped" },
+        ...extra,
+      ] })
+  }).config
+  const result = await inspect(evidence())
+  expect(result.state).toBe("blocked")
+  expect(result.findings.filter(({ state }) => state === "blocked" || state === "pending")).toEqual([
+    { label: "efp-workflow", state: "blocked", failedWorkflow: true, url: "https://github.com/owner/efp/actions/runs/45" },
+  ])
+  for (const other of [
+    { ...job, check_suite: { id: previous.check_suite_id } },
+    { ...job, check_suite: sibling },
+    { ...job, check_suite: sibling, conclusion: null },
+    { ...job, check_suite: null },
+    { ...job, conclusion: "cancelled" },
+    { ...job, conclusion: "skipped", check_suite: { id: 502 } },
+    { ...job, conclusion: "skipped", check_suite: null },
+    { ...job, conclusion: "unknown" },
+    { ...job, status: "in_progress", conclusion: null },
+  ]) {
+    const snapshot = await inspect(evidence([other]))
+    expect(snapshot.findings.some((finding) =>
+      !finding.failedWorkflow && (finding.state === "pending" || finding.state === "blocked"),
+    )).toBe(true)
+  }
+  for (const latest of [{ ...run, conclusion: "cancelled" }, { ...run, head_branch: "feature/other" }]) {
+    const snapshot = await inspect(evidence([], latest))
+    expect(snapshot.findings.some((finding) => finding.failedWorkflow)).toBe(false)
+  }
+  const moved = fixture((url) => {
+    if (url.pathname.endsWith("/pulls/14")) return Response.json({ ...pull, base: { ...pull.base, sha: "d".repeat(40) } })
+  })
+  expect((await inspect(moved.config)).state).toBe("stale")
+  expect(moved.calls).toHaveLength(1)
+  for (const changed of [
+    { ...pull, draft: true },
+    { ...pull, head: { ...pull.head, sha: "c".repeat(40) } },
+    { ...pull, base: { ...pull.base, sha: "d".repeat(40) } },
+  ]) expect((await inspect(evidence([], run, changed))).state).toBe("stale")
 })

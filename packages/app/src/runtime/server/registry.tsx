@@ -1,5 +1,6 @@
 import { createSimpleContext } from "@opencode/ui/context"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { batch, createMemo } from "solid-js"
 import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted } from "@/runtime/persistence/storage"
@@ -232,7 +233,11 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
 
     const language = useLanguage()
 
+    const paired = usePlatform().efpWeb
+
     const allServers = createMemo((): Array<ServerConnection.Any> => {
+      if (paired) return props.servers ?? []
+
       return resolveServerList({ stored: store.list, props: props.servers })
     })
 
@@ -248,6 +253,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
     }
 
     function add(input: ServerConnection.Http) {
+      if (paired) return
       const url_ = normalizeServerUrl(input.http.url)
 
       if (!url_) return

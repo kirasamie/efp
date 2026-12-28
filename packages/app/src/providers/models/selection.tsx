@@ -466,10 +466,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       if (!configuredModel.ready()) return
 
       // Catalog availability must not replace a user's choice with a default on the next submission.
-      return (
-        selectChosenModel(scope(), durable(), agent.current()?.name) ??
-        firstModel(() => agent.current()?.model, fallback)
-      )
+      const selected = selectChosenModel(scope(), durable(), agent.current()?.name)
+      if (selected) return selected
+      // Keep explicit IDs while the built-in server reloads. A temporarily missing model
+      // must not route a prompt to a different API.
+      const managed = configuredModel.desktop()
+      if (managed) return agent.current()?.model ?? configuredModel() ?? managed
+
+      return firstModel(() => agent.current()?.model, fallback)
     })
 
     const current = createMemo(() => {

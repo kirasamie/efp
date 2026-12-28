@@ -32,7 +32,17 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
       })
 
     return EfpProviderRpcs.of({
-      EfpProviderRead: (_, context) => authorize(context).pipe(Effect.flatMap(() => provider.read())),
+      EfpProviderDirectory: (_, context) => authorize(context).pipe(
+        Effect.flatMap(() => provider.directory?.() ?? Effect.fail("unavailable" as const)),
+      ),
+      EfpProviderSaveRouting: (input, context) => authorize(context).pipe(
+        Effect.flatMap(() => provider.saveRouting?.(input) ?? Effect.fail("unavailable" as const)),
+      ),
+      EfpProviderRead: (_, context) => authorize(context).pipe(
+        Effect.flatMap(() => provider.read()),
+        // The renderer only needs availability and revision. The full catalog uses its dedicated RPC.
+        Effect.map((profile) => profile && { ...profile, modelIds: profile.modelIds?.slice(0, 15) ?? [] }),
+      ),
       EfpProviderSave: (input, context) => authorize(context).pipe(Effect.flatMap(() => provider.save(input))),
       EfpProviderActivate: ({ revision }, context) =>
         authorize(context).pipe(Effect.andThen(activateProvider(revision, provider.read(), background.reconnect))),

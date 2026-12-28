@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ProviderModel } from "@opencode/schema/efp-desktop-provider"
-import { readDesktopAutoPolicy, resolveDesktopAutoProfile } from "./model-policy"
+import { normalizeBaseUrl, readDesktopAutoPolicy, resolveDesktopAutoProfile } from "./model-policy"
 
 const nano = "fixture/low"
 const mini = "fixture/standard"
@@ -98,4 +98,16 @@ test("an ID declared in two classes cannot be used for either effort", () => {
     autoModels: { high: full },
     autoWorkerModels: {},
   })
+})
+
+test("only explicit loopback authorities allow plain HTTP, and a resource URL is not an API base", () => {
+  for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+    const url = "http://" + host + ":8080/v1"
+    expect(normalizeBaseUrl(url + "/")).toBe(url)
+  }
+  for (const url of [
+    "http://intranet:8000/v1", "http://127.0.0.1.test/v1", "http://localhost@example.test/v1",
+    "http://127.1:8080/v1", "http://0.0.0.0:8000", "http://localhost/v1?foo=1", "http://localhost:0/v1",
+    "https://example.test/v1/chat/completions", "https://example.test/v1/models/",
+  ]) expect(normalizeBaseUrl(url)).toBeUndefined()
 })

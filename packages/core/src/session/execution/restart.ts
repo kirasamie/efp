@@ -21,6 +21,7 @@ import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
+import { SessionInbox } from "../inbox.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { ShellResult } from "../../shell/result.js"
@@ -98,20 +99,33 @@ export const layer = (options?: Options) =>
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
 
-      /** Prevents a restarted worker from making a new provider call without its waiting Decision. */
-      const abandonAutoWorker = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-        const inbox = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))
-        const waiting = inbox.filter((item) => item.type === "user" && item.payload.efpModelPin?.autoWorker)
-        const pin = yield* sessions.efpModelPin(sessionID)
-        if (!pin?.autoWorker && waiting.length === 0) return false
-        yield* Effect.forEach(
+      /** Direct, pinned child calls have no waiting parent after restart. Durable background jobs recover separately. */
+      const abandonPinnedWorker = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, claimed: boolean) {
+        const inbox = yield* SessionInbox.list(db, sessionID)
+        const waiting = inbox.filter((item) => {
+          if (item.type !== "user") return false
+          const route = item.payload.efpModelPin
+          return route?.autoWorker || route?.manualWorker
+        })
+        const pin = claimed ? yield* sessions.efpModelPin(sessionID) : undefined
+        if (!pin?.autoWorker && !pin?.manualWorker && waiting.length === 0) return false
+        const cancelled = yield* Effect.forEach(
           waiting,
-          (item) => sessions.cancelInbox({ sessionID, inboxID: item.id }).pipe(Effect.ignore),
+          (item) => sessions.cancelInbox({ sessionID, inboxID: item.id }),
           { discard: true },
+        ).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning("failed to cancel interrupted worker inbox", { sessionID, error: error._tag }).pipe(
+              Effect.as(false),
+            ),
+          ),
         )
+        // Never resume the turn or publish successful cleanup if cancellation failed.
+        if (!cancelled) return true
         yield* bus.publish(
           SessionEvent.Execution.Failed,
-          { sessionID, error: { type: "aborted", message: "Auto worker was interrupted by a server restart." } },
+          { sessionID, error: { type: "aborted", message: "Delegated work was interrupted by a server restart." } },
           { commit: () => store.release(sessionID) },
         )
         return true
@@ -453,6 +467,9 @@ export const layer = (options?: Options) =>
             ),
           )
           yield* store.releaseOrphanedChildClaims()
+          for (const id of yield* SessionInbox.unclaimedChildren(db)) {
+            if (!active.has(id) && !children.has(id)) yield* abandonPinnedWorker(id, false)
+          }
           // Job.cancel persists the cancellation before interrupting the execution. A crash
           // in between leaves its claim behind. Settlement writes an error to the
           // outbox atomically with release; such an older report can coexist with a new claim.
@@ -541,7 +558,7 @@ export const layer = (options?: Options) =>
                 yield* store.release(sessionID)
                 return false
               }
-              if (session?.parentID && (yield* abandonAutoWorker(sessionID))) {
+              if (session?.parentID && (yield* abandonPinnedWorker(sessionID, true))) {
                 suspended.delete(sessionID)
                 return false
               }

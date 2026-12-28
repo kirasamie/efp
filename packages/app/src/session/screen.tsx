@@ -22,6 +22,7 @@ import { useSettings } from "@/settings/model"
 import type { SessionModel } from "@/session/model"
 import { SESSION_PANEL_WIDTH_MIN } from "@/session/session-panel-width"
 import { useLayout } from "@/shell/state/layout"
+import { workspaceLauncher } from "@/shell/state/session-tabs"
 import { SessionPanelFrame } from "@/session/session-frame"
 import { createWebLinks, PluginLinks } from "@/runtime/plugin/render"
 import { createPanelSidebar, createRegion, MobilePanel } from "@/runtime/plugin/panels"
@@ -46,6 +47,7 @@ import { ActiveSessionComposerRegion, createActiveSessionRegion } from "./compos
 import { SessionIdentityHeader, SessionLocation } from "./session-identity-header"
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
 import { usePlatform } from "@/runtime/platform/platform"
+import { isEfpWebWorkspace } from "@/runtime/server/client"
 import { useServer } from "@/runtime/server/current"
 import { reviewGlyphFill, SessionReviewToggle } from "./header/session-header-actions"
 import { createTimelineCache } from "./timeline/cache"
@@ -82,6 +84,7 @@ function SessionScreenContent(props: {
   const attachment = usePluginAttachment()
   const settings = useSettings()
   const server = useServer()
+  const platform = usePlatform()
   const isDesktop = session.isDesktop
   const bottomMobileTabs = () => settings.general.mobileTitlebarPosition() === "bottom"
   const sidebar = createPanelSidebar()
@@ -120,10 +123,21 @@ function SessionScreenContent(props: {
       }),
   })
 
+  const layout = useLayout()
+
+  const workspace = createMemo(
+    () =>
+      !!platform.efpProvider ||
+      (!!platform.efpWeb && isEfpWebWorkspace(platform.efpWeb, server.conn, session.workspace.directory())),
+  )
+
   const screen = createSessionScreenLayout(session, {
+    get efp() {
+      return workspace()
+    },
     wide: region.wide,
     panel: region.pane("side").selected,
-    widths: useLayout().panelWidth,
+    widths: layout.panelWidth,
   })
 
   const mobileView = attachment.mobile.current
@@ -150,6 +164,22 @@ function SessionScreenContent(props: {
   })
 
   const sideVisible = createMemo(() => isDesktop() && screen.side.open())
+
+  // Only react to an opening or a new target. Clearing the strip must still let the user close the last tab.
+  if (platform.efpProvider || platform.efpWeb) {
+    createEffect(
+      on(
+        [session.layout.tabKey, sideVisible, layout.ready, region.workspaceTab, workspace],
+        ([key, visible, ready, launcher, enabled]) => {
+          if (!enabled || !key || !visible || !ready) return
+          const tabs = session.layout.tabs()
+          const initial = workspaceLauncher(tabs.tabs(), launcher)
+
+          if (initial) tabs.previewTab(initial)
+        },
+      ),
+    )
+  }
 
   const location = {
     directory: () => session.data.info()?.location.directory,
@@ -273,7 +303,6 @@ function SessionScreenContent(props: {
     return <SessionErrorFallback error={cause} sessionID={session.identity.params.id} />
   }
 
-  const platform = usePlatform()
   const [headerGap, setHeaderGap] = createSignal<HTMLElement>()
 
   const registerHeaderGap = (gap: HTMLElement) => {
@@ -483,6 +512,7 @@ function SessionScreenContent(props: {
           <div
             ref={chat}
             class="relative z-10 min-w-0 shrink-0 flex flex-col min-h-0 h-full flex-1 md:flex-none"
+            classList={{ "order-last": screen.panel.edge() === "start" }}
             data-slot="session-chat-panel"
             data-scrollbar-hidden={store.timelineScrollbarHidden}
             onPointerMove={revealTimelineScrollbar}
@@ -503,7 +533,8 @@ function SessionScreenContent(props: {
                 selectors in the transcript then restyle every element in it as the side panel starts to close. */}
             <div classList={{ hidden: !screen.panel.resizable() }} onPointerDown={(event) => screen.size.start(event)}>
               <ResizeHandle
-                class="-end-1"
+                edge={screen.panel.edge()}
+                class={screen.panel.edge() === "start" ? "-start-1" : "-end-1"}
                 direction="horizontal"
                 size={screen.panel.resizedWidth()}
                 min={SESSION_PANEL_WIDTH_MIN}

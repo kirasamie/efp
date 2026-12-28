@@ -4,7 +4,7 @@
 import type { Schema } from "effect"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Cleanup, type Contract, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
-import type { Desktop, Layout, Locale, OpenOptions, SessionRef, StorageScope, StoreOptions } from "./host-apis.js"
+import type { Desktop, Layout, Locale, MountedSession, OpenOptions, SessionRef, Sessions, StorageScope, StoreOptions } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
@@ -102,6 +102,8 @@ export const BuiltinCommand = Registry.define<BuiltinCommand>("command")
 
 /** A `PanelTab` with the fields only built-ins set. */
 export interface BuiltinPanelTab extends PanelTab {
+  /** A pending decision delays removal. Return undefined when no confirmation is needed. */
+  readonly beforeClose?: (session: MountedSession) => Promise<boolean> | undefined
   /**
    * Renders before the tabs in stored order. Opening it also stores it first and leaves the preview tab open, so
    * closing it selects the first remaining tab. Fallback selection takes a `first` tab after the regular tabs and
@@ -119,6 +121,8 @@ export interface BuiltinPanelTab extends PanelTab {
 
 /** A `Panel` with the fields only built-ins set. */
 export interface BuiltinPanel extends Panel {
+  /** Default launcher of the workspace, when the desktop opens its first side panel. */
+  readonly workspaceTab?: string
   /**
    * Stored tab keys from before plugins (e.g. "review"), or from this plugin's earlier id, mapped to this panel's tab
    * ids. The host rewrites them once.
@@ -394,6 +398,35 @@ export interface BuiltinLocale extends Locale {
   setDirection(direction: "ltr" | "rtl"): void
 }
 
+/** File state that must survive a web application update. */
+export interface WorkspaceActivity {
+  /** An editor or a creation form holds unsaved input. */
+  readonly dirty: boolean
+  /** A write has been submitted and its outcome is still pending. */
+  readonly writing: boolean
+}
+
+/** Conditional editing for an app-managed server or a paired web workspace. */
+export interface BuiltinWorkspaceEditor {
+  /**
+   * Check the live server and checkout at the point of use. Denied while a web session is unavailable.
+   * @param session - The mounted visit whose files would be changed.
+   */
+  canEdit(session: MountedSession): boolean
+  /**
+   * Register a live update blocker in the browser. Absent on desktop.
+   * @param check - Reads current activity without changing a document or starting a write.
+   * @returns Unregisters the check when the owning view or plugin is disposed.
+   */
+  track?(check: () => WorkspaceActivity): Cleanup
+}
+
+/** Session actions available to built-in plugins. */
+export interface BuiltinSessions extends Sessions {
+  /** Absent when the host does not support editing. Check each session separately before writing. */
+  readonly workspaceEditor?: BuiltinWorkspaceEditor
+}
+
 /** The window context as the app's host builds it for every plugin, with the members only built-ins use. */
 export interface BuiltinContext extends Context {
   /**
@@ -405,6 +438,16 @@ export interface BuiltinContext extends Context {
   provideFor<T>(token: Contract<T>, bind: (consumer: string, signal: AbortSignal) => T): Cleanup
   /** Desktop-only abilities, `forceFocus` included; undefined on the web. */
   readonly desktop: BuiltinDesktop | undefined
+  /**
+   * The host's session list and optional workspace editor.
+   * @example
+   * ```ts
+   * const sessions = builtinContext(ctx).sessions
+   * const current = sessions.current()
+   * const editable = current && sessions.workspaceEditor?.canEdit(current)
+   * ```
+   */
+  readonly sessions: BuiltinSessions
   /** The interface language and its writing direction, which `setDirection` overrides. */
   readonly locale: BuiltinLocale
   /** The session layout, with `command`. */

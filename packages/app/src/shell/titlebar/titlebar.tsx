@@ -511,7 +511,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               </Show>
             )
 
-            const automationsButton = (vertical = false) => (
+            const automationsButton = (vertical = false) => !platform.efpWeb && (
               <Show
                 when={vertical}
                 fallback={

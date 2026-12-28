@@ -32,6 +32,7 @@ import SessionFileList, { applyFileListKeyDown } from "./list"
 import OpenInAppButton, { useOpenInApp } from "./open-in-app"
 import { fileTabPath, isFileTab } from "./path"
 import PierreFileTree from "./pierre-tree"
+import { TreeCreate } from "./tree-create"
 import {
   fileSearchView,
   INITIAL_FILE_SEARCH_STATE,
@@ -273,15 +274,28 @@ export function SessionFileBrowserTab(props: {
         >
           <Switch
             fallback={
-              <PierreFileTree
-                session={props.session}
-                screen={props.screen}
-                active={props.active}
-                kinds={props.kinds}
-                draggable={!props.mobile}
-                onFileClick={(node) => props.onSelect(node.path)}
-                onFileDoubleClick={(node) => props.onSelectPermanent(node.path)}
-              />
+              <div class="flex h-full min-h-0 flex-col">
+                <Show
+                  when={
+                    !props.mobile &&
+                    shared.editors?.canEdit(props.session) &&
+                    file.root === props.session.directory
+                  }
+                >
+                  <Show keyed when={props.session}>
+                    {(session) => <TreeCreate session={session} screen={props.screen} open={props.onSelectPermanent} />}
+                  </Show>
+                </Show>
+                <PierreFileTree
+                  session={props.session}
+                  screen={props.screen}
+                  active={props.active}
+                  kinds={props.kinds}
+                  draggable={!props.mobile}
+                  onFileClick={(node) => props.onSelect(node.path)}
+                  onFileDoubleClick={(node) => props.onSelectPermanent(node.path)}
+                />
+              </div>
             }
           >
             <Match when={searchView().status === "loading"}>

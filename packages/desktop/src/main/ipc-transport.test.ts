@@ -79,6 +79,8 @@ describe("desktop RPC transport", () => {
     }
     const received: unknown[] = []
     const handlers = EfpProviderRpcs.toLayer({
+      EfpProviderDirectory: () => Effect.fail("unavailable"),
+      EfpProviderSaveRouting: () => Effect.fail("unavailable"),
       EfpProviderRead: () => Effect.succeed(null),
       EfpProviderSave: (input) =>
         Effect.sync(() => {

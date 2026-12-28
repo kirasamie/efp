@@ -1,8 +1,13 @@
 import { randomBytes } from "node:crypto"
 import { StartWorkflow, WorkflowRunId } from "@opencode/schema/efp-workflow"
-import { Effect, Exit, Layer, ManagedRuntime, Match, Schema, Scope } from "effect"
+import { Effect, Exit, type Fiber, Layer, ManagedRuntime, Match, Schema, Scope } from "effect"
 import { desktopTraceHttp } from "./desktop-trace-http"
 import { codeExecutionHttp } from "./code-execution-http"
+import { codeRepairHttp } from "./code-repair-http"
+import { validateCodeConnections, type CodeConnections } from "./code-connections"
+import type { ManualModels } from "./code-receipt"
+import { codeRuntimeLayer } from "../workflow-runtime"
+import { readCodeVerificationConfig } from "./code-verification-config"
 import { desktopTraceSourceLayer, type DesktopTraceConfig } from "./desktop-trace-source"
 import { gitWorkspaceLayer } from "./git-workspace"
 import { githubPrHttp } from "./github-pr-http"
@@ -37,6 +42,7 @@ const allowedHistoryParams = new Set(["limit", "cursor"])
 /** Applies the EFP integration branch and CI rules to its GitHub inspector. */
 const githubReviewPolicy: GithubPrPolicy = {
   targetBranch: "develop",
+  reviewSources: new Set([".github/workflows/triage-pr-standards.yml"]),
   requiredWorkflows: new Map([
     [".github/workflows/efp-workflow.yml", "EFP workflow checks"],
     [".github/workflows/efp-pr-template.yml", "EFP PR template"],
@@ -52,12 +58,15 @@ const githubReviewPolicy: GithubPrPolicy = {
 export function startWorkflowRoutes(options: {
   readonly repoRoot?: string
   readonly gitBaseBranch?: string
+  readonly codeVerificationCommandsJson?: string
   readonly desktopTrace?: DesktopTraceConfig
   readonly webOrigin: string
   readonly dbPath: string
   readonly providerConfig?: ProviderTextConfig
   readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
   readonly codeProvider?: ProviderTextConnection
+  readonly codeConnections?: CodeConnections
+  readonly manualModels?: ManualModels
   readonly observationConfig?: ProviderObservationConfig
   readonly routingProfilePath?: string
   readonly researchFixture?: boolean
@@ -65,7 +74,9 @@ export function startWorkflowRoutes(options: {
   readonly researchRoles?: Layer.Layer<ResearchRoles>
   readonly githubPr?: GithubPrConfig
 }) {
+  validateCodeConnections(options.providerConfig ?? options.codeProvider, options.codeConnections)
   const store = runStoreLayer(options.dbPath)
+  const verificationConfig = readCodeVerificationConfig(options.codeVerificationCommandsJson)
   const live = options.researchFixture ? undefined : options.researchProvider
   const researchConfig: ResearchExecutionConfig | undefined = live
     ? {
@@ -81,6 +92,8 @@ export function startWorkflowRoutes(options: {
     Layer.mergeAll(
       runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot, options.gitBaseBranch), store))),
       providerTextLayer(options.providerConfig, options.providerOptions),
+      codeRuntimeLayer,
+      routingServiceLayer(options.routingProfilePath),
       providerObservationLayer(options.observationConfig),
       githubPrLayer(githubReviewPolicy, options.githubPr),
       desktopTraceSourceLayer(options.desktopTrace, options.repoRoot),
@@ -90,6 +103,7 @@ export function startWorkflowRoutes(options: {
   )
   const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath))
   const executionScope = Scope.makeUnsafe()
+  const activeCode = new Map<string, Fiber.Fiber<void>>()
 
   /** Serves only authorized reads of local history and rejects unknown or duplicate query parameters. */
   function readHistory(request: Request, params: URLSearchParams, runId: string | undefined) {
@@ -134,7 +148,7 @@ export function startWorkflowRoutes(options: {
   async function handle(request: Request, path: string): Promise<Response | undefined> {
     const detail = /^\/api\/efp\/runs\/([^/]+)$/.exec(path)
     const journal =
-      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr|research|desktop-trace|code-execution)$/.exec(
+      /^\/api\/efp\/runs\/([^/]+)\/(events|commands|report|provider-attempts|clarification|github-pr|research|desktop-trace|code-execution|repair)$/.exec(
         path,
       )
     const routing = path === "/api/efp/routing/catalog" || path === "/api/efp/routing/preview"
@@ -150,9 +164,16 @@ export function startWorkflowRoutes(options: {
     }
 
     if (journal) {
+      if (journal[2] === "repair") {
+        return runtime.runPromise(
+          codeRepairHttp(request, journal[1], options.webOrigin).pipe(
+            Effect.catch((error) => Effect.succeed(failureResponse(error))),
+          ), { signal: request.signal },
+        )
+      }
       if (journal[2] === "code-execution") {
         return runtime.runPromise(
-          codeExecutionHttp(request, journal[1], { ...options, executionScope }).pipe(
+          codeExecutionHttp(request, journal[1], { ...options, activeCode, executionScope, verificationConfig }).pipe(
             Effect.catch((error) => Effect.succeed(failureResponse(error))),
           ),
           { signal: request.signal },

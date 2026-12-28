@@ -15,8 +15,13 @@ interface Connection {
   readonly revision: string
   readonly baseURL: string
   readonly fetch: typeof globalThis.fetch
+  readonly media?: EfpDesktopModel["media"]
   readonly permits: (id: string, variant?: string) => boolean
-  readonly route: (effort: EfpDesktopEffort) => { readonly decision?: string; readonly worker?: string }
+  readonly route: (effort: EfpDesktopEffort) => {
+    readonly decision?: string
+    readonly worker?: string
+    readonly review?: string
+  }
 }
 
 /** Behavior applied to managed references even when their host connection is missing. */
@@ -53,10 +58,15 @@ export function desktopPolicy(model?: EfpDesktopModel): Policy {
         revision: model.revision,
         baseURL: efpDesktopModelUrl,
         fetch: model.fetch,
+        media: model.media,
         permits: (id, variant) =>
           (id === model.modelId || model.modelIds?.includes(id) === true) &&
           (variant === undefined || variant === "default"),
-        route: (effort) => ({ decision: model.autoModels?.[effort], worker: model.autoWorkerModels?.[effort] }),
+        route: (effort) => ({
+          decision: model.autoModels?.[effort],
+          worker: model.autoWorkerModels?.[effort],
+          review: model.autoReviewModels?.[effort],
+        }),
       },
     }),
   }

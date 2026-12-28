@@ -5,7 +5,7 @@ import type { Platform } from "./platform"
 export function createWebPlatform(version: string) {
   const platform: Platform = {
     platform: "web",
-    draftStore: createBrowserDraftStore(),
+    draftStore: import.meta.env.MODE === "efp-web" ? undefined : createBrowserDraftStore(),
     version,
     openExternal(value) {
       if (!URL.canParse(value)) return
@@ -29,7 +29,7 @@ export function createWebPlatform(version: string) {
 
       const notification = new Notification(title, {
         body: description ?? "",
-        icon: "https://opencode.ai/favicon-96x96-v3.png",
+        icon: import.meta.env.MODE === "efp-web" ? undefined : "https://opencode.ai/favicon-96x96-v3.png",
       })
 
       notification.onclick = () => {

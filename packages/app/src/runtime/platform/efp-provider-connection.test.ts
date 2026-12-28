@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ProviderProfile } from "@opencode/schema/efp-desktop-provider"
-import { shouldActivateProviderConnection, transitionProviderConnection } from "./efp-provider-connection"
+import { desktopChatDefault, shouldActivateProviderConnection, transitionProviderConnection } from "./efp-provider-connection"
 
 const profile = {
   kind: "custom",
@@ -10,6 +10,17 @@ const profile = {
   hasKey: true,
   modelId: null,
 } satisfies ProviderProfile
+
+test("a fresh local chat picks the activated EFP profile before unrelated free models", () => {
+  const active = { ...profile, modelId: "manual", autoModels: { low: "l", standard: "s", high: "h" } }
+  const local = (modelID: string) => ({ providerID: "efp-desktop", modelID })
+  expect(desktopChatDefault(active)).toEqual(local("efp-auto:standard"))
+  expect(desktopChatDefault({ ...active, autoModels: { low: "l", high: "h" } })).toEqual(local("efp-auto:low"))
+  expect(desktopChatDefault({ ...active, autoModels: { high: "h" } })).toEqual(local("efp-auto:high"))
+  expect(desktopChatDefault({ ...active, autoModels: {} })).toEqual(local("manual"))
+  expect(desktopChatDefault({ ...active, hasKey: false })).toBeUndefined()
+  expect(desktopChatDefault(null)).toBeUndefined()
+})
 
 test("first launch waits for a key and a selectable model", () => {
   expect(transitionProviderConnection("checking", { type: "read", profile: null })).toBe("required")
@@ -35,4 +46,14 @@ test("an unchanged refresh retries failure but leaves an active service alone", 
   expect(shouldActivateProviderConnection(configured, configured, true)).toBe(true)
   expect(shouldActivateProviderConnection(configured, { ...profile, revision: "next" }, false)).toBe(true)
   expect(shouldActivateProviderConnection(null, profile, false)).toBe(false)
+})
+
+test("manual loopback without credentials can send, while a remote API still needs its key", () => {
+  const local = { ...profile, baseUrl: "http://localhost:1234/v1", hasKey: false }
+  expect(transitionProviderConnection("checking", { type: "read", profile: local })).toBe("model-required")
+  const configured = { ...local, modelId: "fixture/chat" }
+  expect(transitionProviderConnection("checking", { type: "read", profile: configured })).toBe("available")
+  expect(transitionProviderConnection("checking", {
+    type: "read", profile: { ...configured, baseUrl: "https://example.test/v1" },
+  })).toBe("required")
 })

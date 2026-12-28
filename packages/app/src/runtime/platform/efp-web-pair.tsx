@@ -1,0 +1,109 @@
+import { Button } from "@opencode/ui/button"
+import { TextField } from "@opencode/ui/text-field"
+import { Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import { useLanguage } from "@/runtime/i18n/language"
+import { webOrigin } from "./efp-web-origin"
+import "./efp-web.css"
+
+const failureLabels = { pair: "efp.web.retry", changed: "efp.web.changed", offline: "efp.web.offline" } as const
+
+/** Pair a single tab without putting any credential in history, links or browser storage shared by other tabs. */
+export function WebPairing(props: {
+  reconnect: boolean
+  busy: boolean
+  failure?: "pair" | "changed" | "offline"
+  submit: (code: string) => void
+}) {
+  const language = useLanguage()
+  const [form, set] = createStore({ code: "", address: "", invalid: false })
+
+  function visit() {
+    const target = webOrigin(form.address.trim())
+
+    if (!target?.startsWith("https://")) return set("invalid", true)
+    set("code", "")
+    window.location.assign(target)
+  }
+
+  return (
+    <main class="efp-web-pair" aria-busy={props.busy}>
+      <section class="efp-web-panel" aria-labelledby="efp-pair-heading">
+        <header class="flex items-center justify-between gap-4">
+          <div class="flex items-center gap-2 font-semibold">
+            <span class="efp-web-mark" aria-hidden="true">
+              E
+            </span>
+            EFP Web
+          </div>
+          <span class="efp-web-status">
+            {language.t(location.protocol === "https:" ? "efp.web.remote" : "efp.web.local")}
+          </span>
+        </header>
+        <h1 id="efp-pair-heading">{language.t(props.reconnect ? "efp.web.expired" : "efp.web.pair")}</h1>
+        <bdi class="efp-web-origin">{location.origin}</bdi>
+        <p>{language.t("efp.web.hint")}</p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+
+            if (!props.busy && form.code.trim()) {
+              props.submit(form.code.trim())
+              set("code", "")
+            }
+          }}
+        >
+          <TextField
+            label={language.t("efp.web.code")}
+            type="password"
+            autocomplete="one-time-code"
+            autocapitalize="off"
+            spellcheck={false}
+            maxlength={64}
+            required
+            value={form.code}
+            onChange={(code) => set("code", code)}
+          />
+          <Show when={props.failure}>
+            {(reason) => (
+              <div class="efp-web-error" role="alert">
+                {language.t(failureLabels[reason()])}
+              </div>
+            )}
+          </Show>
+          <Button size="large" variant="contrast" type="submit" disabled={props.busy || !form.code.trim()}>
+            {language.t(props.busy ? "common.loading" : "efp.web.open")}
+          </Button>
+        </form>
+        <Show when={!props.reconnect}>
+          <details>
+            <summary>{language.t("efp.web.change")}</summary>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                visit()
+              }}
+            >
+              <TextField
+                label={language.t("efp.web.address")}
+                type="url"
+                required
+                placeholder="https://efp.example.org"
+                value={form.address}
+                onChange={(address) => set({ address, invalid: false })}
+              />
+              <Show when={form.invalid}>
+                <div role="alert" class="efp-web-error">
+                  {language.t("efp.web.invalid")}
+                </div>
+              </Show>
+              <Button variant="neutral" type="submit" disabled={!form.address.trim()}>
+                {language.t("efp.web.visit")}
+              </Button>
+            </form>
+          </details>
+        </Show>
+      </section>
+    </main>
+  )
+}

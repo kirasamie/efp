@@ -3,6 +3,8 @@ import type {
   ProviderAutoConfiguration,
   ProviderCatalogResult,
   ProviderCatalogSnapshot,
+  ProviderDirectory,
+  ProviderRoutingSave,
   ProviderProfile,
   ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
@@ -42,16 +44,26 @@ export type FatalRendererErrorLog = {
 }
 
 type PlatformBase = {
+  /** Available only after the Web gateway has paired this browser with one server and project. */
+  efpWeb?: {
+    origin: string
+    directory: string
+    scope: string
+    /** Keep incomplete edits and writes alive when a release is offered. */
+    track: (check: () => { dirty: boolean; writing: boolean }) => () => void
+  }
   requestMicrophone?(): Promise<boolean>
   setVoiceCallActive?(active: boolean): Promise<void>
   /** Local AI API settings, available in the EFP desktop only. */
   efpProvider?: {
+    directory?(): Promise<ProviderDirectory>
+    saveRouting?(input: ProviderRoutingSave): Promise<ProviderDirectory>
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>
     /** Reads the local catalog snapshot for the saved connection without querying the provider. */
     catalogSnapshot?(revision: string, signal?: AbortSignal): Promise<ProviderCatalogSnapshot | null>
-    configureAuto(revision: string, signal?: AbortSignal, calibrate?: boolean): Promise<ProviderAutoConfiguration>
+    configureAuto(revision: string, signal?: AbortSignal, calibrate?: boolean | "continue"): Promise<ProviderAutoConfiguration>
     /** Reloads the service catalog after a persisted settings change. */
     activate?(revision: string): Promise<void>
     probe(revision: string, modelId: string, signal?: AbortSignal): Promise<void>

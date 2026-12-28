@@ -1,4 +1,5 @@
 import type { SessionInfo, SessionMessageUser } from "@opencode/client/promise"
+import { createMediaQuery } from "@solid-primitives/media"
 import type { ComposerSelection } from "@/composer/adapter"
 import { createSimpleContext } from "@opencode/ui/context"
 import { produce } from "solid-js/store"
@@ -70,6 +71,17 @@ export type TabRegion = "side" | "bottom"
 
 export type TabRegionSize = "sessionWidth" | "bottomHeight" | "splitRatio"
 
+/** A saved per-tab or shared choice wins over EFP's wide-screen workspace default. */
+export function tabRegionOpened(
+  tab: Tab | undefined,
+  region: TabRegion,
+  saved: boolean | undefined,
+  workspace: boolean,
+  fallback?: boolean,
+) {
+  return saved ?? fallback ?? (workspace && tab?.type === "session" && region === "side")
+}
+
 export const draftHref = (draftID: string) => `/new-session?draftId=${encodeURIComponent(draftID)}`
 
 export const tabHref = (tab: Tab) =>
@@ -109,6 +121,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     const servers = useServers()
     const pluginServers = usePluginServers()
     const platform = usePlatform()
+    const workspace = platform.efpProvider || platform.efpWeb ? createMediaQuery("(min-width: 768px)") : () => false
     const settings = useSettings()
     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
 
@@ -119,7 +132,11 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     const [info, setInfo, , infoReady] = persisted(Persist.window("tabs.info"), TabStorage.Infos, {})
     const [regions, setRegions, , regionsReady] = persisted(Persist.window("tabs.panes"), TabStorage.Regions, {})
     // Whether the side region is open in every tab while the shared side panel setting is on.
-    const [sharedSide, setSharedSide] = persisted(Persist.window("tabs.panes.shared"), TabStorage.SharedSide, {})
+    const [sharedSide, setSharedSide, , sharedReady] = persisted(
+      Persist.window("tabs.panes.shared"),
+      TabStorage.SharedSide,
+      {},
+    )
 
     const shared = (region: TabRegion) => region === "side" && settings.general.sharedSidePanel()
 
@@ -931,12 +948,12 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       stateValue<T>(tab: Tab, name: string) {
         return memory.get<T>(tabKey(tab), name)
       },
-      region(tab: Tab | undefined, region: TabRegion, fallback = false) {
-        if (!tab) return fallback
+      /** Reads the same resolved panel visibility for both session views and plugins. */
+      region(tab: Tab | undefined, region: TabRegion, fallback?: boolean) {
+        const saved = tab && (shared(region) ? sharedSide.opened : regions[tabKey(tab)]?.[region])
 
-        if (shared(region)) return sharedSide.opened ?? fallback
-
-        return regions[tabKey(tab)]?.[region] ?? fallback
+        const ready = shared(region) ? sharedReady : regionsReady
+        return tabRegionOpened(tab, region, saved, workspace() && ready(), fallback)
       },
       setRegion(tab: Tab | undefined, region: TabRegion, opened: boolean) {
         if (!tab) return

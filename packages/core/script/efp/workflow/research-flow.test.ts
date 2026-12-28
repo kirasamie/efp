@@ -691,7 +691,7 @@ test("restarts and resumes only Researcher with the saved answer and model", asy
     }
 
     const second = startRouter({ ...options, routingProfilePath: undefined, researchRoles: roles })
-    const answer = "Use the cancellation case."
+    const answer = "Add the cancellation case."
     try {
       const control = await second.request("/api/efp/runs/" + runId + "/commands", {
         method: "POST",
@@ -705,6 +705,12 @@ test("restarts and resumes only Researcher with the saved answer and model", asy
         }),
       })
       expect(control.status).toBe(200)
+      const code = await second.request("/api/efp/runs/" + runId + "/code-execution", {
+        method: "POST",
+        headers: { "x-efp-client": "workflow", origin: webOrigin, "content-type": "application/json" },
+        body: "{}",
+      })
+      expect(await code.json()).toMatchObject({ status: "failed", failure: "unsupported-task" })
       expect(inputs).toEqual([])
       git(options.repoRoot, "commit", "--allow-empty", "-m", "moves HEAD before resume")
       const stale = await research(second, runId)

@@ -1,4 +1,5 @@
 import type { WorkflowRun, WorkflowRunPage } from "@opencode/schema/efp-workflow"
+import { summarizeRunPage } from "../model/run-summary"
 import { Effect, ManagedRuntime, Result } from "effect"
 import { For, Match, Show, Switch, batch, createEffect, createSignal, onCleanup } from "solid-js"
 import { GitStartError, gitStartHttpLayer, listGitRuns, readGitRun } from "../model/git-start-client"
@@ -171,31 +172,43 @@ export function RunHistory(props: { requestedRun: string | null; selectionView?:
         </Show>
         <Show when={page()}>
           {(result) => (
-            <Show
-              when={result().items.length}
-              fallback={<p class="empty">{search() ? "По этому запросу запусков нет." : "Запусков пока нет."}</p>}
-            >
-              <ul class="catalog-list">
-                <For each={result().items}>
-                  {(item) => (
-                    <li class="catalog-row history-row">
-                      <WorkflowLink
-                        class="catalog-run-link"
-                        href={runHref(item.runId, props.selectionView)}
-                      >
-                        <strong class="history-task">{item.task}</strong>
-                        <small>{item.runId}</small>
-                      </WorkflowLink>
-                      <span class="run-phase">{workflowRunStatus(item.status)}</span>
-                      <span class="history-meta" title={item.baseRevision}>
-                        {item.branch ?? "Отсоединённый HEAD"} · {item.baseRevision.slice(0, 8)}
-                      </span>
-                      <span class="history-meta">{acceptedAt(item.createdAt)}</span>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
+            <>
+              <Show when={result().items.length}>
+                <div class="history-summary" role="status" aria-live="polite">
+                  <span>На странице {result().items.length}:</span>
+                  <For each={summarizeRunPage(result().items)}>
+                    {group => (
+                      <span>{workflowRunStatus(group.status)}: {group.count}</span>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show
+                when={result().items.length}
+                fallback={<p class="empty">{search() ? "По этому запросу запусков нет." : "Запусков пока нет."}</p>}
+              >
+                <ul class="catalog-list">
+                  <For each={result().items}>
+                    {(item) => (
+                      <li class="catalog-row history-row">
+                        <WorkflowLink
+                          class="catalog-run-link"
+                          href={runHref(item.runId, props.selectionView)}
+                        >
+                          <strong class="history-task">{item.task}</strong>
+                          <small>{item.runId}</small>
+                        </WorkflowLink>
+                        <span class="run-phase">{workflowRunStatus(item.status)}</span>
+                        <span class="history-meta" title={item.baseRevision}>
+                          {item.branch ?? "Отсоединённый HEAD"} · {item.baseRevision.slice(0, 8)}
+                        </span>
+                        <span class="history-meta">{acceptedAt(item.createdAt)}</span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </>
           )}
         </Show>
         <Show when={props.requestedRun === null}>

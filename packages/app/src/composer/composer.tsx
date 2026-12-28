@@ -13,10 +13,11 @@ import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/selec
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useUsageFormat } from "@/usage/format"
 import { usePlatform } from "@/runtime/platform/platform"
-import type { ProviderConnectionState } from "@/runtime/platform/efp-provider-connection"
-import { useSettingsDialog } from "@/settings/command"
+import { useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
+import { useUsageFormat } from "@/usage/format"
+import { EfpSetupNotice } from "@/settings/providers/efp-setup-notice"
 import type { ModelBadge } from "@/usage/limits"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
@@ -37,11 +38,8 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
-  const platform = usePlatform()
-  const setupNotice = () => {
-    const state = platform.efpProviderConnection?.state()
-    if (state === "required" || state === "model-required" || state === "failed") return state
-  }
+  const desktop = usePlatform().efpProviderConnection
+  const connection = desktop && ServerConnection.builtin(useServer().conn) ? desktop : undefined
 
   const modelName = () => {
     const preview = props.model.model.preview
@@ -70,15 +68,17 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
-      <Show when={!props.readOnly && setupNotice()}>
-        {(state) => <ProviderSetupNotice state={state()} />}
+      <Show when={!props.readOnly && connection}>
+        <EfpSetupNotice />
       </Show>
       <ComposerEditor
         controller={props.model}
         borderUnderlay={props.borderUnderlay}
         readOnly={props.readOnly}
         class={props.class}
-        modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
+        modelControlsVisible={
+          (!connection || connection.state() === "available") && (!props.model.model.loading || !!props.model.model.preview)
+        }
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}
@@ -101,30 +101,6 @@ export function Composer(props: {
           />
         }
       />
-      <Show when={platform.efpProvider && !props.readOnly}>
-        <div data-component="efp-chat-tree" aria-hidden="true" class="pointer-events-none text-right text-xs leading-none">
-          🎄
-        </div>
-      </Show>
-    </div>
-  )
-}
-
-/** Guides the user to the provider settings while their draft remains open. */
-function ProviderSetupNotice(props: { state: Extract<ProviderConnectionState, "required" | "model-required" | "failed"> }) {
-  const language = useLanguage()
-  const openSettings = useSettingsDialog("providers")
-  const messages = {
-    required: "settings.efpProvider.connectBeforeSending",
-    "model-required": "settings.efpProvider.selectBeforeSending",
-    failed: "settings.efpProvider.retryBeforeSending",
-  } as const
-  return (
-    <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-v2-border-border-base p-2 text-12-medium">
-      <span>{language.t(messages[props.state])}</span>
-      <Button type="button" size="small" onClick={openSettings}>
-        {language.t("settings.efpProvider.openSettings")}
-      </Button>
     </div>
   )
 }

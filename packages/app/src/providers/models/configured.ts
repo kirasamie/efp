@@ -1,5 +1,7 @@
 import { createEffect, createMemo, on } from "solid-js"
-import { useData } from "@/runtime/server/current"
+import { useData, useServer } from "@/runtime/server/current"
+import { ServerConnection } from "@/runtime/server/registry"
+import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useServerSDK } from "@/runtime/server/client"
 
@@ -7,6 +9,8 @@ export function useConfiguredModel() {
   const data = useData()
   const location = useWorkspaceLocation()
   const server = useServerSDK()
+  const platform = usePlatform()
+  const managed = ServerConnection.builtin(useServer().conn) ? platform.efpProviderConnection : undefined
   createEffect(
     on(
       () => [location().directory, server.connection.status()] as const,
@@ -29,5 +33,8 @@ export function useConfiguredModel() {
     return { providerID, modelID: parts.join("/"), variant: undefined }
   })
 
-  return Object.assign(model, { ready: () => documents() !== undefined })
+  return Object.assign(model, {
+    ready: () => documents() !== undefined && managed?.state() !== "checking",
+    desktop: () => managed?.preferred(),
+  })
 }

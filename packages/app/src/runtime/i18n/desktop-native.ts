@@ -328,6 +328,26 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.efpDemoUpdate.detail": "Restart EFP Desktop to apply the update. You can also restart later.",
   "desktop.efpDemoUpdate.restart": "Restart Now",
   "desktop.efpDemoUpdate.later": "Later",
+  "desktop.efpArchive.detail":
+    "Download the unsigned Windows ZIP ({{size}} MB) to Downloads? EFP will check the SHA-256 checksum. Extract the ZIP to a new folder to install it manually.\n\n{{archive}}\nSHA-256 {{sha256}}",
+  "desktop.efpArchive.download": "Download ZIP",
+  "desktop.efpArchive.saved": "ZIP downloaded and verified",
+  "desktop.efpArchive.savedDetail":
+    "Close EFP and extract the ZIP to a new folder. Check the source before opening the unsigned app.\n\n{{path}}",
+  "desktop.efpArchive.show": "Show in Folder",
+  "desktop.efpArchive.failed": "EFP could not download and verify the update. Your current version is unchanged.",
+  "desktop.efpArchive.busy": "Too many requests. EFP will check for updates again later.",
+  "desktop.efpMedia.title": "EFP · Venice",
+  "desktop.efpMedia.context": "Project · {{project}}\nSession · {{session}}",
+  "desktop.efpMedia.edit": "Send the image and instructions to Venice for editing? Estimated cost ${{usd}}",
+  "desktop.efpMedia.generate": "Generate one image with Venice? Estimated cost ${{usd}}",
+  "desktop.efpMedia.video": "Generate a video with Venice? Estimated cost ${{usd}}",
+  "desktop.efpMedia.source": "Project file for upload · {{path}}",
+  "desktop.efpMedia.noSource": "Only the description will be sent.",
+  "desktop.efpMedia.notice": "Venice may process the request through another provider. EFP saves a new file without replacing the original.",
+  "desktop.efpMedia.instruction": "Description to send",
+  "desktop.efpMedia.cancel": "Cancel",
+  "desktop.efpMedia.send": "Send · ≈ ${{usd}}",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

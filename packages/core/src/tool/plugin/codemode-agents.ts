@@ -2,6 +2,7 @@
 
 export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 
+import type { EfpModelPin } from "@opencode/schema/session-message"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
@@ -99,10 +100,14 @@ export const Plugin = {
     yield* ctx.session.hook("compaction", shape)
     yield* ctx.session.hook("generate", shape)
 
-    // Runs the child until it goes idle, stopping it when the script stops waiting.
-    const drain = (childID: SessionSchema.ID, text: string): Effect.Effect<SessionMessage.Info | undefined, unknown> =>
+    /** Reuses the same route for every prompt, including a structured output reminder. */
+    const drain = (
+      childID: SessionSchema.ID,
+      text: string,
+      efpDelegation?: EfpModelPin,
+    ): Effect.Effect<SessionMessage.Info | undefined, unknown> =>
       Effect.gen(function* () {
-        yield* sessions.prompt({ sessionID: childID, text, resume: false })
+        yield* sessions.prompt({ sessionID: childID, text, efpDelegation, resume: false })
         yield* sessions.resume(childID).pipe(Effect.onInterrupt(() => sessions.interrupt(childID)))
         const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
         if (last?.type === "assistant" && last.error !== undefined)
@@ -132,8 +137,10 @@ export const Plugin = {
       input: CodeModeAgents.AgentInput,
       execution: Parameters<CodeModeAgents.Implementation["agent"]>[1],
     ): Effect.fn.Return<unknown, unknown> {
-      if ((yield* sessions.efpModelPin(execution.sessionID))?.autoEffort)
-        return yield* fail("Use the subagent tool for managed Auto delegation.")
+      const pin = yield* sessions.efpModelPin(execution.sessionID)
+      if (pin?.autoEffort) return yield* fail("Use the subagent tool for managed Auto delegation.")
+      if (pin && (input.model !== undefined || input.effort !== undefined))
+        return yield* fail("Omit model and effort to use the selected Manual model.")
       const parent = yield* sessions.get(execution.sessionID)
       const depth = yield* SubagentDepth.reached(parent, sessions, config)
       if (depth !== undefined)
@@ -151,7 +158,7 @@ export const Plugin = {
       })
       const baseModel =
         input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
-      const model = yield* applyEffort(models, baseModel, input.effort, false)
+      const model = pin?.ref ?? (yield* applyEffort(models, baseModel, input.effort, false))
       const output = input.output
       const id = SessionSchema.ID.create()
       // Stored durably on the child so schema validation and restart handling never depend on process memory.
@@ -171,14 +178,15 @@ export const Plugin = {
           ? {}
           : { permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }] }),
       })
-      if (output === undefined) return SubagentCompletion.text(yield* drain(child.id, frame(input.prompt, false)))
-      yield* drain(child.id, frame(input.prompt, true))
+      if (output === undefined) return SubagentCompletion.text(yield* drain(child.id, frame(input.prompt, false), pin))
+      yield* drain(child.id, frame(input.prompt, true), pin)
       const first = yield* recordedOutput(child.id, output)
       if (first !== undefined) return first.value
       // One reminder: a model that answered in text usually calls the tool when told.
       yield* drain(
         child.id,
         `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`,
+        pin,
       )
       const second = yield* recordedOutput(child.id, output)
       if (second === undefined)
@@ -192,20 +200,26 @@ export const Plugin = {
       input: CodeModeAgents.LlmInput,
       execution: Parameters<CodeModeAgents.Implementation["llm"]>[1],
     ): Effect.fn.Return<unknown, unknown> {
-      if ((yield* sessions.efpModelPin(execution.sessionID))?.autoEffort)
+      const pin = yield* sessions.efpModelPin(execution.sessionID)
+      if (pin?.autoEffort)
         return yield* fail("Direct Code Mode model calls are unavailable during managed Auto execution.")
+      if (pin && (input.model !== undefined || input.effort !== undefined))
+        return yield* fail("Omit model and effort to use the selected Manual model.")
       const parent = yield* sessions.get(execution.sessionID)
       const baseModel = input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model)
       // llm() defaults to lower reasoning effort unless the caller asked for a specific effort or #variant.
-      const model = yield* applyEffort(
-        models,
-        baseModel,
-        input.effort,
-        input.effort === undefined && baseModel?.variant === undefined,
-      )
+      const model = pin
+        ? undefined
+        : yield* applyEffort(
+            models,
+            baseModel,
+            input.effort,
+            input.effort === undefined && baseModel?.variant === undefined,
+          )
       const request = {
         sessionID: execution.sessionID,
         history: false,
+        efpModelPin: pin,
         ...(input.system === undefined ? {} : { system: input.system }),
         ...(model === undefined ? {} : { model }),
       }

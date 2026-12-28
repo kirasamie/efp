@@ -88,15 +88,23 @@ const nodes = LayerNode.group([
   KV.node,
 ])
 
-// Each agent gets a model named after it, so a responder can answer the parent and its children apart.
+const manual = {
+  ref: Model.Ref.make({ id: Model.ID.make("manual"), providerID: Provider.ID.make("test") }),
+  revision: null,
+}
+// Use agent names for unspecific requests and honor exact model selection for pinned calls.
 const modelLayer = Layer.succeed(
   SessionRunnerModel.Service,
   SessionRunnerModel.Service.of({
     select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
-    resolve: (_session, _available, request) =>
+    resolve: (session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: request.exact && session.model ? session.model.id : request.agent,
+            provider: "test",
+            route: OpenAIChat.route,
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],
@@ -162,19 +170,19 @@ const harness = Effect.fnUntraced(function* () {
   })
   const llm = Context.get(llmContext, TestLLM.Test)
   // Runs `code` as the parent's execute call and returns what the script returned, as the model reads it.
-  const run = (code: string, responses: Record<string, ReadonlyArray<Response>>) =>
+  const run = (code: string, responses: Record<string, ReadonlyArray<Response>>, pin?: typeof manual) =>
     Effect.gen(function* () {
       yield* llm.serve(
         script({
           ...responses,
-          build: [
+          [pin?.ref.id ?? "build"]: [
             TestLLM.toolCall("call-execute", "execute", { code }),
             ...(responses.build ?? []),
             TestLLM.text("done", "done"),
           ],
         }),
       )
-      yield* sessions.prompt({ sessionID: parent.id, text: "Run the script" })
+      yield* sessions.prompt({ sessionID: parent.id, text: "Run the script", efpDelegation: pin })
       yield* sessions.wait(parent.id)
       const part = (yield* sessions.context(parent.id))
         .flatMap((message) => (message.type === "assistant" ? message.content : []))
@@ -190,6 +198,35 @@ const harness = Effect.fnUntraced(function* () {
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
 const text = (request: LLMRequest) => JSON.stringify(request.messages)
+
+describe("Manual model selection", () => {
+  e2e.live("pins agent() and history-free llm() to the selected model and blocks overrides", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `const rejected = []
+         for (const run of [agent, llm]) {
+           try { await run("Override", { model: "test/build", ...(run === agent ? { agent: "reviewer" } : {}) }) }
+           catch (error) { rejected.push(String(error)) }
+         }
+         return [rejected, await agent("Review", { agent: "reviewer" }), await llm("Check")]`,
+        { build: [TestLLM.text("review", "review"), TestLLM.text("check", "check")] },
+        manual,
+      )
+      expect(JSON.parse(result)).toEqual([
+        [expect.stringContaining("Manual"), expect.stringContaining("Manual")],
+        "review",
+        "check",
+      ])
+      const children = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(children).toHaveLength(1)
+      const [child] = children
+      if (!child) throw new Error("Missing Manual child")
+      expect(yield* h.sessions.efpModelPin(child.id, "latest")).toEqual(manual)
+      expect((yield* h.llm.requests()).map((request) => request.model.id)).toEqual(Array(4).fill(manual.ref.id))
+    }),
+  )
+})
 
 describe("agent()", () => {
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>

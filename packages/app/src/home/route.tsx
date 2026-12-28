@@ -4,6 +4,7 @@ import { useNavigate } from "@solidjs/router"
 import { createMemo, onMount, Show } from "solid-js"
 import { useLayout } from "@/shell/state/layout"
 import { useSettings } from "@/settings/model"
+import { usePlatform } from "@/runtime/platform/platform"
 import { useProjectNavigation } from "@/shell/project-navigation"
 import { createProviderTip, ProviderTip } from "@/providers/connect/tip"
 import { ServerProvider } from "@/runtime/server/current"
@@ -20,12 +21,13 @@ import { HomeSessions } from "./sessions/region"
 
 export function Home() {
   const settings = useSettings()
+  const paired = usePlatform().efpWeb
 
   const projectNavigation = useProjectNavigation()
 
   return (
     <Show when={settings.ready()}>
-      <Show when={projectNavigation()} fallback={<HomeOverview />}>
+      <Show when={paired || projectNavigation()} fallback={<HomeOverview />}>
         <ProjectLanding />
       </Show>
     </Show>

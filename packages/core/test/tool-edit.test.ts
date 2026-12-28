@@ -864,11 +864,12 @@ describe("EditTool", () => {
     }),
   )
 
-  it.live("applies the edit when content changes after matching", () =>
+  it.live("refuses stale approval when bytes change after matching", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
       const target = path.join(tmp.path, "concurrent.txt")
-      edit.afterRead = () => (edit.reads === 1 ? Effect.promise(() => fs.writeFile(target, "newer\n")) : Effect.void)
+      // Decoded text stays identical, but the approved file did not have this BOM.
+      edit.afterRead = () => (edit.reads === 1 ? Effect.promise(() => fs.writeFile(target, "\uFEFFbefore\n")) : Effect.void)
       return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(
         Effect.andThen(
           withTool(tmp.path, edit, (registry) =>
@@ -877,9 +878,12 @@ describe("EditTool", () => {
         ),
         Effect.andThen((result) =>
           Effect.gen(function* () {
-            expect(result).toMatchObject({ status: "completed", output: "Edited concurrent.txt (1 replacement)" })
-            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\n")
-            expect(edit.writes).toEqual([target])
+            expect(result).toMatchObject({
+              status: "error",
+              error: { type: "tool.execution", message: expect.stringContaining("Re-read the file") },
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("\uFEFFbefore\n")
+            expect(edit.writes).toEqual([])
           }),
         ),
       )

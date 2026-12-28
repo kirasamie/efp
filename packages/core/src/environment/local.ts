@@ -3,6 +3,7 @@ import path from "node:path"
 import { Effect, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
+import { createEntry, updateFile } from "./local-update.js"
 import { Failed, NotFound, paginate, WrongKind, type FileInfo, type Files, type FileType } from "./files.js"
 
 const STREAM_CHUNK_BYTES = 64 * 1024
@@ -15,6 +16,8 @@ const STREAM_CHUNK_BYTES = 64 * 1024
  */
 export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver => {
   const overrides: Files = {
+    create: createEntry,
+    update: updateFile,
     read: (value, range) =>
       Effect.gen(function* () {
         const info = yield* stat(value, true)

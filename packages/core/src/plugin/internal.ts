@@ -11,6 +11,7 @@ import { App } from "../app.js"
 import { Artifact } from "../artifact.js"
 import { BlobStore } from "../blob-store.js"
 import { Model } from "../model.js"
+import { ManagedModel } from "../managed-model.js"
 import { Provider } from "../provider.js"
 import { Command } from "../command.js"
 import { Config } from "../config.js"
@@ -76,6 +77,7 @@ import { EditTool } from "../tool/plugin/edit.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
 import { ImageGenerateTool } from "../tool/plugin/image-generate.js"
+import { EfpProjectImageTool } from "../tool/plugin/efp-project-image.js"
 import { VideoGenerateTool } from "../tool/plugin/video-generate.js"
 import { CdTool } from "../tool/plugin/cd.js"
 import { MachineTools } from "../tool/plugin/machine.js"
@@ -162,6 +164,7 @@ const nodes = [
   llmClient,
   Location.node,
   Machines.node,
+  ManagedModel.node,
   ModelsDev.node,
   Mcp.node,
   Npm.node,
@@ -225,6 +228,7 @@ const pre = [
   GlobTool.Plugin,
   GrepTool.Plugin,
   ImageGenerateTool.Plugin,
+  EfpProjectImageTool.Plugin,
   VideoGenerateTool.Plugin,
   OpenCodeTools.Plugin,
   McpEventTools.Plugin,

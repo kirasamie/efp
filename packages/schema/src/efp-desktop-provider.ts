@@ -1,6 +1,15 @@
 import { Schema } from "effect"
 import { EfpDesktopAutoModels } from "./efp-desktop-runtime.js"
 
+/** Only explicit HTTP loopback addresses can describe a connection without credentials. */
+export function isLocalProviderUrl(input: string) {
+  const value = input.trim()
+  if (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?:\/|$)/i.test(value) ||
+      /[?#\\\u0000-\u0020]/.test(value)) return false
+  const url = URL.parse(value)
+  return !!url && url.port !== "0" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+}
+
 /** Older installation records retain their original kind until saved as a custom connection. */
 export const ProviderKind = Schema.Literals(["custom", "polza", "openrouter"])
 
@@ -36,7 +45,34 @@ export const ProviderProfile = Schema.Struct({
 
 export type ProviderProfile = typeof ProviderProfile.Type
 
-/** A null key retains the existing credential for an unchanged connection. */
+/** Explicit cross-connection overrides. Empty fields inherit a provider's approved Auto choices. */
+export const ProviderRouting = Schema.Struct({
+  decision: EfpDesktopAutoModels,
+  worker: EfpDesktopAutoModels,
+  review: EfpDesktopAutoModels,
+})
+export type ProviderRouting = typeof ProviderRouting.Type
+
+/** Public references for the trusted settings form. Only the broker resolves the physical model and key. */
+export const ProviderDirectory = Schema.Struct({
+  profiles: Schema.Array(ProviderProfile).check(Schema.isMaxLength(4)),
+  models: Schema.Array(Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    modelId: Schema.String,
+    revision: Schema.String,
+  })).check(Schema.isMaxLength(64)),
+  routing: ProviderRouting,
+  defaults: ProviderRouting,
+  revision: Schema.String,
+})
+export type ProviderDirectory = typeof ProviderDirectory.Type
+
+/** Reject a routing edit from a window that no longer sees the current connections. */
+export const ProviderRoutingSave = Schema.Struct({ expectedRevision: Schema.String, routing: ProviderRouting })
+export type ProviderRoutingSave = typeof ProviderRoutingSave.Type
+
+/** Null keeps a same-endpoint key or opens a new keyless loopback connection. */
 export const ProviderSave = Schema.Struct({
   kind: ProviderKind,
   name: Schema.String,
@@ -69,6 +105,12 @@ export const ProviderModelReasoningEffort = Schema.Literals(["low", "medium", "h
 /** A model ID with optional catalog facts, which do not authorize execution or prove key access. */
 export const ProviderModel = Schema.Struct({
   id: Schema.String,
+  /** Conflicting rows may be selected by exact ID but never qualify for automatic probes. */
+  conflicting: Schema.optionalKey(Schema.Literal(true)),
+  /** Advertised context window in tokens. */
+  contextLength: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  /** Advertised output limit in tokens. */
+  maxCompletionTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   type: Schema.optionalKey(ProviderModelType),
   inputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),
   outputModalities: Schema.optionalKey(Schema.Array(ProviderModelModality)),

@@ -1,7 +1,7 @@
 import { showToast } from "@opencode/ui/toast"
 import { createSignal, lazy, onCleanup, Suspense, untrack } from "solid-js"
 import { Command, createKeyed, SettingsPage, TitlebarItem, type SetupContext, type Plugin } from "@opencode/plugin/gui"
-import { onIdle } from "@opencode/plugin/gui/builtin"
+import { builtinContext, onIdle } from "@opencode/plugin/gui/builtin"
 import { Updater } from "@opencode/plugin/gui/updater"
 import { updaterAction } from "./action"
 import {
@@ -23,6 +23,8 @@ import {
 import type definition from "./index"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  // The paired workspace owns its deployment channel and checks unsaved documents before activation.
+  if (!ctx.desktop && builtinContext(ctx).sessions.workspaceEditor?.track) return
   whatsNew(ctx)
 
   if (!ctx.desktop) return webUpdates(ctx)

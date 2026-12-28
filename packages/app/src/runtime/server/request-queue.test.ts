@@ -9,12 +9,14 @@ function setup(input?: {
   headersTimeoutMs?: number
   setupHeadersTimeoutMs?: number
   prefix?: string
+  workspace?: boolean
 }) {
   const pending: Array<{ url: string; signal: AbortSignal; resolve: () => void }> = []
   const logs: Array<{ message: string; data: RequestStallSnapshot }> = []
   let clock = 0
 
   const queue = createRequestQueue({
+    workspace: input?.workspace,
     limit: input?.limit ?? 2,
     slowLimit: input?.slowLimit,
     stallMs: input?.stallMs,
@@ -312,4 +314,33 @@ describe("createRequestQueue", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(input.logs).toHaveLength(2)
   })
+})
+
+test("a local workspace action starts before any stalled background request completes", async () => {
+  for (const [url, method] of [
+    ["location?location%5Bdirectory%5D=%2Frepo", "GET"],
+    ["experimental/fs/update", "POST"],
+    ["experimental/fs/create", "POST"],
+  ] as const) {
+    const { queue, pending, settle } = setup({ workspace: true, prefix: "/local", limit: 4 })
+    const requests = Array.from({ length: 5 }, (_, i) => queue.fetch("http://server/local/api/session/" + i))
+    const target = "http://server/local/api/" + url
+    requests.push(queue.fetch(target, { method }))
+    const done = Promise.allSettled(requests)
+    try {
+      expect(queue.inflight()).toBe(4)
+      expect(pending.at(-1)?.url).toBe(target)
+      pending.at(-1)?.resolve()
+      await settle()
+      expect(queue.inflight()).toBe(3)
+      expect(queue.queued()).toBe(2)
+      pending[0]!.resolve()
+      await settle()
+      expect(queue.inflight()).toBe(3)
+      expect(queue.queued()).toBe(1)
+    } finally {
+      queue.dispose()
+      await done
+    }
+  }
 })

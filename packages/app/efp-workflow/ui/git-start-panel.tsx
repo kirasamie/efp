@@ -2,8 +2,8 @@ import type { StartWorkflow, WorkflowRepository, WorkflowRun } from "@opencode/s
 import { uuid } from "@opencode/util/uuid"
 import { Effect, Layer, ManagedRuntime, Result } from "effect"
 import { Show, createSignal, onCleanup, onMount } from "solid-js"
-import { GitStartError, gitStartHttpLayer, readGitRepository, readGitRun, startGitRun } from "../model/git-start-client"
-import { canPrepareRetry, CodeExecutionClient, codeExecutionHttpLayer } from "../model/code-execution-client"
+import { GitStartError, gitStartHttpLayer, readGitClarification, readGitRepository, readGitRun, startGitRun } from "../model/git-start-client"
+import { canPrepareRetry, retryTask, CodeExecutionClient, codeExecutionHttpLayer } from "../model/code-execution-client"
 import { WorkflowLink } from "./navigation"
 import { historyHref, runHref } from "./route"
 import { RoutingPreview } from "./routing-preview"
@@ -73,7 +73,8 @@ export function GitStartPanel(props: { retryOf?: string; onStarted: (runId: stri
         const receipt = yield* client.read(retryOf)
         if (parent.repoId !== selected.repoId || !canPrepareRetry(receipt))
           return yield* new GitStartError({ code: "invalid-transition" })
-        return { selected, parent, comment: receipt.humanReview?.comment }
+        const context = yield* readGitClarification(retryOf)
+        return { selected, parent, answer: context.checkpoint?.answer?.text, comment: receipt.humanReview?.comment }
       })
       const result = await runtime.runPromise(Effect.result(load), { signal: lifetime.signal })
 
@@ -84,8 +85,8 @@ export function GitStartPanel(props: { retryOf?: string; onStarted: (runId: stri
         const parent = result.success.parent
         if (parent) {
           const comment = result.success.comment
-          const withComment = comment ? parent.task + "\n\nКомментарий к правке:\n" + comment : parent.task
-          setTask((draft) => draft || (withComment.length <= 8000 ? withComment : parent.task))
+          const prompt = retryTask(parent.task, result.success.answer, comment)
+          setTask((draft) => draft || prompt)
           setRetryComment(comment)
           setRetryReady(true)
         }

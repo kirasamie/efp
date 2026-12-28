@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { QueryClient } from "@tanstack/solid-query"
 import { OpenCode, type LocationGetInput } from "@opencode/client/promise"
 import { createStore } from "solid-js/store"
-import { bootstrapGlobal, inferHomeDirectory, loadPathQuery, loadProjectsQuery } from "./bootstrap"
+import { createRoot, createSignal } from "solid-js"
+import { createRegisteredProjects, lastUsedCheckout, resolveLocalProject } from "./registration"
+import { bootstrapGlobal, inferHomeDirectory, loadPathQuery, loadProjects, loadProjectsQuery } from "./bootstrap"
 import { ServerScope } from "@/runtime/server/scope"
 import type { ServerApi } from "@/runtime/server/api"
 import { createServerTransport } from "@/runtime/server/client"
@@ -176,4 +178,158 @@ describe("query keys", () => {
       { id: "test", worktree: "/tmp/opencode-test-1" },
     ])
   })
+})
+
+test("opening a project cannot reuse the empty snapshot started before registration", async () => {
+  const [store, setGlobalStore] = createStore<ServerSync["data"]>({
+    path: { state: "", config: "", worktree: "", directory: "", home: "" },
+    project: [], provider_auth: {}, config: {},
+  })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const gate = Promise.withResolvers<void>()
+  let reads = 0
+  const project = { list: async () => {
+    if (++reads === 1) {
+      await gate.promise
+      return []
+    }
+    return [{ id: "fresh", canonical: "/fresh", time: { created: 1, updated: 1, active: 1 }, sandboxes: [] }]
+  } }
+  const input = { scope: ServerScope.local, project, queryClient, setGlobalStore }
+  try {
+    const pending = loadProjects(input)
+    const added = loadProjects({ ...input, afterRegistration: true })
+    gate.resolve()
+    await Promise.all([pending, added])
+    expect(store.project.map((p) => p.worktree)).toEqual(["/fresh"])
+    expect(reads).toBe(2)
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test("a confirmed directory is visible through a late bootstrap and is replaced by live metadata only once", async () => {
+  const view = createRoot((dispose) => {
+    const [list, set] = createSignal<ServerSync["data"]["project"]>([])
+    return { ...createRegisteredProjects(list), set, dispose }
+  })
+  const one = Promise.withResolvers<void>()
+  const two = Promise.withResolvers<void>()
+  const resolved = { id: "local", directory: "/new", canonical: "/new" }
+  const errors: unknown[] = []
+  try {
+    const row = view.register(resolved, () => one.promise, (error) => errors.push(error))
+    view.set([])
+    view.register(resolved, () => two.promise, (error) => errors.push(error))
+    one.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(view.visible().map((p) => p.worktree)).toEqual(["/new"])
+    view.set([{ ...row, name: "Current" }])
+    expect(view.visible().map((p) => p.name)).toEqual(["Current"])
+    two.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    view.set([])
+    expect(view.visible()).toHaveLength(0)
+    expect(errors).toHaveLength(0)
+  } finally {
+    view.dispose()
+  }
+})
+
+test("a dropped local project lookup uses the reconnected client and never retries a permission denial", async () => {
+  const resolved = { directory: "/new", project: { id: "local", directory: "/new", canonical: "/new" } }
+  let reads = 0
+  const result = await resolveLocalProject(async () => {
+    if (++reads === 1) throw new Error("Transport", { cause: new TypeError("Failed to fetch") })
+    return resolved
+  })
+  expect(reads).toBe(2)
+  expect(result).toEqual(resolved)
+  let denied = 0
+  await expect(resolveLocalProject(async () => {
+    denied++
+    throw new Error("Forbidden")
+  })).rejects.toThrow("Forbidden")
+  expect(denied).toBe(1)
+})
+
+test("a confirmed checkout survives missing metadata and never resolves to another clone of the same ID", async () => {
+  const view = createRoot((dispose) => {
+    const [list, set] = createSignal<ServerSync["data"]["project"]>([])
+    return { ...createRegisteredProjects(list), set, dispose }
+  })
+  const errors: unknown[] = []
+  try {
+    const a = { id: "shared", worktree: "/a", worktrees: [{ directory: "/a" }], sandboxes: [], time: { created: 1, updated: 1, active: 1 } }
+    view.set([a])
+    const selected = view.register({ id: "shared", directory: "/b", canonical: "/b" },
+      () => Promise.reject(new Error("offline")), (error) => errors.push(error))
+    expect(selected.worktree).toBe("/b")
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(errors).toHaveLength(1)
+    expect(view.visible().map((p) => p.worktree)).toEqual(["/b", "/a"])
+    view.set([a, { ...a, worktree: "/b" }])
+    expect(view.visible()).toHaveLength(2)
+    view.set([a])
+    expect(view.visible().map((p) => p.worktree)).toEqual(["/a"])
+  } finally {
+    view.dispose()
+  }
+})
+
+test("a warm project cache does not mask an older in-flight startup read", async () => {
+  const [store, setGlobalStore] = createStore<ServerSync["data"]>({
+    path: { state: "", config: "", worktree: "", directory: "", home: "" },
+    project: [], provider_auth: {}, config: {},
+  })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const gate = Promise.withResolvers<void>()
+  let reads = 0
+  const project = { list: async () => {
+    if (++reads === 1) {
+      await gate.promise
+      return []
+    }
+    return [{ id: "b", canonical: "/b", time: { created: 1, updated: 1, active: 1 }, sandboxes: [] }]
+  } }
+  const query = loadProjectsQuery(ServerScope.local, project)
+  try {
+    queryClient.setQueryData(query.queryKey, [])
+    const pending = queryClient.fetchQuery({ ...query, staleTime: 0 })
+    const added = loadProjects({ scope: ServerScope.local, project, queryClient, setGlobalStore, afterRegistration: true })
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    gate.resolve()
+    await Promise.all([pending, added])
+    expect(store.project.map((p) => p.worktree)).toEqual(["/b"])
+  } finally {
+    queryClient.clear()
+  }
+})
+
+test("last checkout and hiding are path-specific while multiple clones share a server project", () => {
+  const row = { id: "shared", worktree: "/a", worktrees: [{ directory: "/a" }], sandboxes: [], time: { created: 1, updated: 1, active: 1 } }
+  const other = { ...row, worktree: "/b" }
+  const view = createRoot((dispose) => ({ ...createRegisteredProjects(() => [row, other]), dispose }))
+  try {
+    view.touch(other)
+    expect(view.last("shared")?.worktree).toBe("/b")
+    expect(lastUsedCheckout([row, other], view.last("shared"))).toBe(other)
+    expect(lastUsedCheckout([row], view.last("shared"))).toBeUndefined()
+    expect(view.hide("/a")).toEqual([])
+    expect(view.shown(row)).toBe(false)
+    expect(view.shown(other)).toBe(true)
+    expect(view.last("shared")?.worktree).toBe("/b")
+    expect(view.hide("/b")).toEqual(["shared"])
+    expect(view.last("shared")).toBeUndefined()
+    view.touch(row)
+    expect(view.shown(row)).toBe(true)
+    expect(view.last("shared")?.worktree).toBe("/a")
+  } finally {
+    view.dispose()
+  }
 })

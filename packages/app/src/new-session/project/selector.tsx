@@ -40,6 +40,7 @@ export type PromptProjectControls = {
   add: (title: string, server?: string) => void
 }
 
+/** Exposes the actual draft project separately from the first suggestion in the picker. */
 export function createPromptProjectController(input: { controls: Accessor<PromptProjectControls> }) {
   const language = useLanguage()
 
@@ -71,6 +72,7 @@ export function createPromptProjectController(input: { controls: Accessor<Prompt
     !!other && pathKey(other.worktree) === pathKey(project.worktree) && other.server?.key === project.server?.key
 
   return {
+    current,
     selected,
     isSelected: (project: PromptProject) => matches(project, selected()),
     empty: () => input.controls().available.length === 0,

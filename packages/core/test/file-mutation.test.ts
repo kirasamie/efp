@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto"
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FileSystem } from "@opencode/core/filesystem"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
@@ -21,7 +23,7 @@ function mutationLayer(directory: string, transformFiles: EnvironmentFilesTransf
     Location.Service,
     Location.Service.of(location({ directory: AbsolutePath.make(directory) })),
   )
-  return AppNodeBuilder.build(LayerNode.group([FileAccess.node, FileMutation.node]), [
+  return AppNodeBuilder.build(LayerNode.group([FileAccess.node, FileMutation.node, FileSystem.node]), [
     Location.node.replace(activeLocation),
     Permission.node.replace(permissionLayer()),
     Environment.node.replace(transformEnvironmentFiles(transformFiles)),
@@ -180,6 +182,44 @@ describe("FileMutation", () => {
           yield* Fiber.join(second)
           expect(yield* Effect.promise(() => fs.readFile(targetPath, "utf8"))).toBe("second")
         }).pipe(provide(directory, filesystem))
+      }),
+    ),
+  )
+
+  it.live("serializes editor and filesystem writes with an agent transaction", () =>
+    withTempDir(({ path: directory }) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const target = path.join(directory, "shared.txt")
+        yield* Effect.promise(() => fs.writeFile(target, "before"))
+        yield* Effect.gen(function* () {
+          const agent = yield* FileMutation.Service
+          const files = yield* FileSystem.Service
+          const access = yield* FileAccess.Service
+          const plan = yield* access.resolve({ path: "shared.txt" })
+          const first = yield* Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined)
+            yield* Deferred.await(release)
+            yield* agent.write({ target: plan, content: "agent" })
+          }).pipe(agent.withLock([plan]), Effect.forkChild)
+          yield* Deferred.await(started)
+          const edit = yield* files
+            .update({
+              path: "shared.txt",
+              content: "editor",
+              expectedSha256: createHash("sha256").update("before").digest("hex"),
+            })
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          const write = yield* files
+            .write({ path: target, data: Buffer.from("write") })
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(first)
+          expect(yield* Fiber.join(edit)).toEqual({ status: "conflict", content: "agent" })
+          yield* Fiber.join(write)
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("write")
+        }).pipe(provide(directory))
       }),
     ),
   )

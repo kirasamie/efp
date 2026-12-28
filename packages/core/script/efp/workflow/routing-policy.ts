@@ -76,6 +76,15 @@ function intentTask(normalized: string) {
     .replace(/^(?:пожалуйста|можешь|можете|нужно|надо|хочу|please|can you|could you)[, ]+/u, "")
 }
 
+/** Keeps a saved answer in the same task while checking both texts against publication and media exclusions. */
+export function resolvedCodeTask(original: string, answer?: string) {
+  if (!answer) return isWorkflowCodeTask(original) ? original : undefined
+  const source = previewWorkflowRouting({ task: original, selection: { mode: "auto", effort: "standard" } })
+  if (source.kind !== "needs-input" || source.reason !== "task-ambiguous" || !isWorkflowCodeTask(answer)) return
+  const combined = answer + ". " + original
+  return isWorkflowCodeTask(combined) ? original + "\n\nУточнение пользователя: " + answer : undefined
+}
+
 /** Allows direct code execution only for the same source-edit intent used by preview. */
 export function isWorkflowCodeTask(input: string) {
   const task = intentTask(input.trim().toLowerCase().replace(/\s+/gu, " "))

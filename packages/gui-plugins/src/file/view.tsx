@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Match, on, onCleanup, Switch, untrack } from "solid-js"
+import { createMemo, createSignal, lazy, Match, on, onCleanup, Switch, untrack } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import type { FileSearchHandle } from "@opencode/session-ui/file"
@@ -11,6 +11,7 @@ import { Menu } from "@opencode/ui/menu"
 import { createKeyed, usePlugin, type LineRange, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
 import ArtifactView from "./artifact-view"
 import { useShared } from "./context"
+import { documentKey } from "./editor-documents"
 import { createPreviewFind, PreviewFindBar } from "./find"
 import { fileTabPath } from "./path"
 import {
@@ -27,6 +28,8 @@ import {
   type FileScrollEvent,
   type FileScrollPos,
 } from "./scroll-machine"
+
+const WorkspaceEditor = lazy(() => import("./editor"))
 
 type FileSelection = { startLine: number; endLine: number; startChar: number; endChar: number }
 
@@ -440,7 +443,7 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
     window,
     "keydown",
     (event: KeyboardEvent) => {
-      if (!active()) return
+      if (!active() || (event.target instanceof Element && event.target.closest(".cm-editor"))) return
 
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
 
@@ -543,22 +546,34 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
     </div>
   )
 
+  const identity = createMemo(() => {
+    const p = path()
+
+    if (!p || !shared.editors || layout.narrow() || props.screen.file.root !== props.session.directory) return
+
+    if (!shared.editors.available(props.session, p)) return
+    const id = documentKey(props.session, p)
+
+    if (current()?.content?.type === "text" || shared.editors.dirty(id)) return id
+  })
+
+  const viewer = () => (
+    <ArtifactView session={props.session} screen={props.screen} path={path() ?? ""}
+      content={current()!.content!} cacheKey={cacheKey()} source={codeView()} />
+  )
+
   return (
     <div ref={(el) => (state.root = el)} class="relative h-full min-h-0 flex flex-col">
       <PreviewFindBar find={previewFind} />
       <Switch>
-        <Match when={current()?.loaded ? current()?.content : undefined}>
-          {(value) => (
-            <ArtifactView
-              session={props.session}
-              screen={props.screen}
-              path={path() ?? ""}
-              content={value()}
-              cacheKey={cacheKey()}
-              source={codeView()}
-            />
+        <Match when={identity()} keyed>
+          {(id) => (
+            <WorkspaceEditor session={props.session} screen={props.screen} documents={shared.editors!}
+              identity={id} path={path()!} tab={key()} line={selectedLines()?.start}
+              viewer={current()?.content && viewer()} />
           )}
         </Match>
+        <Match when={current()?.loaded && current()?.content}>{viewer()}</Match>
         <Match when={current()?.loading}>
           <div class="px-6 py-4 text-text-weak">{ctx.t("common.loading")}…</div>
         </Match>

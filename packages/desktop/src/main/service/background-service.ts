@@ -70,6 +70,7 @@ export const layer = Layer.effect(
           modelIds: profile.modelId === null ? modelIds.slice(1) : modelIds,
           autoModels: profile.autoModels,
           autoWorkerModels: profile.autoWorkerModels,
+          autoReviewModels: profile.autoReviewModels,
         }).pipe(
           Scope.provide(current),
           Effect.onExit((exit) => (Exit.isFailure(exit) ? closeLease : Effect.void)),
@@ -125,8 +126,8 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
     setup.client.Service.ensure({
       file: setup.file,
       version,
-      // A stable port makes competing starts share one bind attempt. The packaged and source EFP
-      // profiles use separate loopback ports so they can coexist with each other and OpenCode.
+      // Only one child can bind the EFP port. A cold SQLite bootstrap may outlast the normal spawn delay.
+      maxContenders: IS_EFP_DESKTOP ? 1 : 2,
       command: [
         ...setup.cli.command,
         "serve",

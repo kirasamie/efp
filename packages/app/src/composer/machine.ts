@@ -108,6 +108,8 @@ export type SubmitSnapshot = {
   delivery: ComposerDelivery
   selection: ComposerSelection | undefined
   loading: boolean
+  /** A Desktop send must retain its chosen recipient and workspace while the catalog loads. */
+  pendingRoute?: { identity: string; agent: string; preferred: boolean }
   retry: ComposerRetry | undefined
   id: SessionMessage.ID
   commands: readonly { name: string }[] | undefined
@@ -133,6 +135,7 @@ export type ComposerSubmitEvent =
   | { type: "stop" }
   | { type: "unmounted" }
   | { type: "hold.changed"; attempt: number }
+  | { type: "hold.route"; attempt: number; route: SubmitSnapshot["pendingRoute"] }
   | { type: "hold.cleared"; attempt: number; cleared: Prompt }
   /** The Location's agents and models loaded; `selection` is what the composer resolved from them. */
   | {
@@ -159,6 +162,7 @@ export type ComposerSubmitEvent =
 export type ComposerSubmitEffect =
   | { type: "done"; done: SubmitDone; sent: boolean }
   | { type: "notify.missing-selection" }
+  | { type: "notify.route-changed" }
   | { type: "notify.unqueueable" }
   | { type: "interrupt" }
   /**
@@ -254,6 +258,20 @@ export function transitionComposerSubmit(
   // Only a prompt still in the composer cancels on an edit; a shown one left it, so the composer holds a new draft.
   if (event.type === "hold.changed")
     return current(state, "held", event.attempt) && !state.shown ? settle(state, false, []) : unchanged(state)
+
+  if (event.type === "hold.route") {
+    if (!current(state, "held", event.attempt) || !state.snapshot.pendingRoute) return unchanged(state)
+    const pinned = state.snapshot.pendingRoute
+    const route = event.route
+
+    if (!route || route.identity !== pinned.identity || (pinned.agent && route.agent !== pinned.agent))
+      return cancelHold(state, [{ type: "notify.route-changed" }])
+
+    // The first resolution of an initially empty agent is expected. Subsequent switches cancel the send.
+    if (pinned.agent || !route.agent) return unchanged(state)
+
+    return { state: { ...state, snapshot: { ...state.snapshot, pendingRoute: route } }, effects: [] }
+  }
 
   if (event.type === "hold.cleared") {
     if (!current(state, "held", event.attempt) || !state.shown) return unchanged(state)
@@ -410,7 +428,7 @@ function submit(state: ComposerSubmitState, snapshot: SubmitSnapshot, done: Subm
     if (snapshot.loading) {
       // A prompt that steers a Session shows in its timeline at once, like any sent prompt. A slash command, a shell
       // command or a queued prompt has no timeline row before the server takes it, so it waits in the composer.
-      const session = snapshot.session && showsWhileHeld(snapshot) ? snapshot.session : undefined
+      const session = !snapshot.pendingRoute && snapshot.session && showsWhileHeld(snapshot) ? snapshot.session : undefined
 
       return {
         state: { type: "held", attempt, snapshot, shown: session && { session, cleared: undefined }, done },

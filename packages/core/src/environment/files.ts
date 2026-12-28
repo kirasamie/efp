@@ -1,4 +1,5 @@
 import { Effect, Option, Schema, Stream } from "effect"
+import type { createEntry, updateFile } from "./local-update.js"
 
 export const FileType = Schema.Literals(["file", "directory", "symlink", "other"])
 export type FileType = typeof FileType.Type
@@ -52,6 +53,10 @@ export interface FilesImpl {
 }
 
 export interface Files extends FilesImpl {
+  /** Exclusive empty entry creation requires a local host. */
+  readonly create?: typeof createEntry
+  /** Native conditional replacement is available only on local hosts. */
+  readonly update?: typeof updateFile
   /**
    * Canonicalizes symlinks when the backend enforces host symlink containment (currently `EnvironmentLocal`).
    * Remote environments enforce isolation at the sandbox or worker boundary instead.

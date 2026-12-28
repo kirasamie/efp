@@ -145,8 +145,14 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
     enabled: false,
   }))
 
-  const refreshProjects = () =>
-    loadProjects({ scope: serverSDK.scope, project: serverSDK.api.project, setGlobalStore, queryClient })
+  const refreshProjects = (options?: { afterRegistration: boolean }) =>
+    loadProjects({
+      scope: serverSDK.scope,
+      project: serverSDK.api.project,
+      setGlobalStore,
+      queryClient,
+      afterRegistration: options?.afterRegistration,
+    })
 
   const unsub = serverSDK.event.listen((event) => {
     connection.handleEvent({ type: event.type })

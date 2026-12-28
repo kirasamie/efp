@@ -2,8 +2,12 @@ import type { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencod
 import { uuid } from "@opencode/util/uuid"
 import { Effect, ManagedRuntime } from "effect"
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
+import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution } from "../model/code-execution-client"
 import { githubPrHttpLayer, inspectGithubPr } from "../model/github-pr-client"
 import { routingRequestView, transitionRoutingRequest, type RoutingRequest } from "./routing-preview-machine"
+import { publicationView } from "./live-stages"
+import { WorkflowLink } from "./navigation"
+import { reportHref } from "./route"
 import "./github-pr-panel.css"
 
 const states = {
@@ -205,4 +209,94 @@ export function GithubPrPanel(props: { runId: string }) {
 function formatCheckedAt(value: number) {
   const date = new Date(value)
   return Number.isFinite(date.getTime()) ? clock.format(date) : "Время неизвестно"
+}
+
+/** Refresh only on explicit request. The persisted receipt, not the transient inspection, drives the stage. */
+export function PublicationPanel(props: {
+  runId: string
+  receipt?: CodeExecution
+  onReceipt: (receipt: CodeExecution) => void
+}) {
+  const controller = new AbortController()
+  const [state, setState] = createSignal<RoutingRequest<number>>({ type: "idle" })
+  const view = createMemo(() => routingRequestView(state()))
+  const evidence = createMemo(() => publicationView(props.receipt))
+  const publication = () => props.receipt?.humanReview?.decision === "accept" ? props.receipt.publication : undefined
+
+  onCleanup(() => {
+    setState((current) => transitionRoutingRequest(current, { type: "dispose" }))
+    controller.abort()
+  })
+
+  /** Reuse the expected PR head, even when GitHub reported a different head on the last check. */
+  async function refresh() {
+    const current = publication()
+
+    if (!current || view().pending || controller.signal.aborted) return
+    const id = uuid()
+    const runId = props.runId
+    const input = { pullNumber: current.pullNumber, headSha: current.headSha }
+    setState((prior) => transitionRoutingRequest(prior, { type: "start", id }))
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const snapshot = yield* inspectGithubPr(runId, input)
+        const client = yield* CodeExecutionClient
+        const receipt = yield* client.read(runId)
+
+        return { receipt, snapshot }
+      }).pipe(Effect.provide(githubPrHttpLayer), Effect.provide(codeExecutionHttpLayer), Effect.timeout("40 seconds")),
+      { signal: controller.signal },
+    ).catch(() => undefined)
+
+    if (controller.signal.aborted || runId !== props.runId) return
+    const saved = result?.receipt.publication
+
+    if (!result || !saved || saved.headSha !== input.headSha || saved.pullNumber !== input.pullNumber ||
+        saved.snapshot.checkedAt < result.snapshot.checkedAt) {
+      setState((prior) => transitionRoutingRequest(prior, { type: "failure", id }))
+
+      return
+    }
+
+    setState((prior) => transitionRoutingRequest(prior, { type: "success", id, value: saved.snapshot.checkedAt }))
+    props.onReceipt(result.receipt)
+  }
+
+  return (
+    <section class="clarification-panel" aria-label="Последняя проверка PR">
+      <h3>Последняя проверка PR</h3>
+      <p role="status">{view().pending ? "Проверяем PR…" : evidence().text}</p>
+      <Show when={publication()}>{(saved) => (
+        <>
+          <dl>
+            <dt>PR</dt>
+            <dd>
+              <Show when={evidence().href} fallback={"№" + saved().pullNumber}>
+                {(href) => <a href={href()} target="_blank" rel="noopener noreferrer">PR №{saved().pullNumber} на GitHub</a>}
+              </Show>
+            </dd>
+            <dt>SHA правки</dt>
+            <dd><code title={saved().headSha}>{saved().headSha.slice(0, 12)}</code></dd>
+            <Show when={saved().snapshot.headSha !== saved().headSha && saved().snapshot.headSha}>
+              {(head) => <><dt>Ветка на GitHub</dt><dd><code title={head()}>{head().slice(0, 12)}</code></dd></>}
+            </Show>
+            <dt>Проверено</dt>
+            <dd>{formatCheckedAt(saved().snapshot.checkedAt)}</dd>
+          </dl>
+          <For each={saved().snapshot.findings.filter((item) => item.state === "blocked" || item.state === "pending")}>
+            {(item) => <p>{findings[item.state].text} · {item.label}</p>}
+          </For>
+          <p>Проверка обращается к GitHub без вызова моделей.</p>
+          <button type="button" class="button" disabled={view().pending} onClick={() => void refresh()}>
+            Обновить проверку PR
+          </button>
+          <Show when={view().error}>
+            <p role="alert" class="error-notice">Не удалось подтвердить обновление. Показана последняя сохранённая проверка.</p>
+          </Show>
+        </>
+      )}</Show>
+      <p><WorkflowLink href={reportHref(props.runId)}>Открыть отчёт запуска</WorkflowLink></p>
+    </section>
+  )
 }

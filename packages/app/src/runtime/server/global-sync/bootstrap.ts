@@ -34,13 +34,20 @@ export const loadProjectsQuery = (scope: ServerScope, projects: ProjectApi) =>
       ),
   })
 
-export function loadProjects(input: {
+/** A post-registration read must start after any outstanding startup snapshot, even with a warm cache. */
+export async function loadProjects(input: {
+  afterRegistration?: boolean
   scope: ServerScope
   project: ProjectApi
   setGlobalStore: SetStoreFunction<GlobalStore>
   queryClient: QueryClient
 }) {
-  return input.queryClient.fetchQuery(loadProjectsQuery(input.scope, input.project)).then((data) =>
+  const query = loadProjectsQuery(input.scope, input.project)
+  if (input.afterRegistration && input.queryClient.isFetching({ queryKey: query.queryKey, exact: true })) {
+    // Join the previous read first. Multiple additions can then share one new request.
+    await input.queryClient.fetchQuery({ ...query, staleTime: 0 }).catch(() => undefined)
+  }
+  return input.queryClient.fetchQuery(input.afterRegistration ? { ...query, staleTime: 0 } : query).then((data) =>
     input.setGlobalStore(
       "project",
       data.map((project) =>

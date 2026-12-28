@@ -52,13 +52,15 @@ const clearAuthToken = () => {
 // package.json carries the last stable version on every channel, so the server's build passes its own release.
 const web = createWebPlatform(import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version)
 
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
+const pairedWeb = import.meta.env.MODE === "efp-web" && !!import.meta.env.VITE_EFP_WEB_REVISION
+
+if (import.meta.env.PROD && !pairedWeb && "serviceWorker" in navigator) {
   window.addEventListener("load", () => void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`), {
     once: true,
   })
 }
 
-if (import.meta.env.VITE_SENTRY_DSN) {
+if (!pairedWeb && import.meta.env.VITE_SENTRY_DSN) {
   init({
     dsn: import.meta.env.VITE_SENTRY_DSN,
     environment: import.meta.env.VITE_SENTRY_ENVIRONMENT ?? import.meta.env.MODE,
@@ -81,6 +83,14 @@ if (root instanceof HTMLElement && root.dataset.opencodeMounted === undefined) {
   // Lazy chunks can import the entry chunk back under a distinct URL, so claim the root before async startup.
   root.dataset.opencodeMounted = ""
   void loadInitialLocale().then((locale) => {
+    if (pairedWeb) {
+      clearAuthToken()
+
+      return import("@/runtime/platform/efp-web-app").then(({ EfpWebApp }) => {
+        render(() => <EfpWebApp platform={web.platform} locale={locale} />, root)
+      })
+    }
+
     const auth = authFromToken(new URLSearchParams(location.search).get("auth_token"))
     clearAuthToken()
     const standalone = isStandalone()

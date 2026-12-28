@@ -14,6 +14,9 @@ import {
 } from "./workflow/provider-text"
 import { readDesktopTraceConfig, type DesktopTraceConfig } from "./workflow/desktop-trace-source"
 import { startWorkflowRoutes } from "./workflow/start-http"
+import { readManualModels } from "./workflow/code-provider"
+import { readCodeConnections, type CodeConnections } from "./workflow/code-connections"
+import type { ManualModels } from "./workflow/code-receipt"
 
 const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
 
@@ -24,11 +27,14 @@ export function startWorkflowServer(
   options: {
     readonly repoRoot?: string
     readonly gitBaseBranch?: string
+    readonly codeVerificationCommandsJson?: string
     readonly desktopTrace?: DesktopTraceConfig
     readonly webOrigin: string
     readonly dbPath?: string
     readonly providerConfig?: ProviderTextConfig
     readonly codeProvider?: ProviderTextConnection
+    readonly codeConnections?: CodeConnections
+    readonly manualModels?: ManualModels
     readonly providerOptions?: Parameters<typeof providerTextLayer>[1]
     readonly observationConfig?: ProviderObservationConfig
     readonly routingProfilePath?: string
@@ -39,11 +45,14 @@ export function startWorkflowServer(
   } = {
     repoRoot: process.env.EFP_WORKFLOW_REPO,
     gitBaseBranch: "develop",
+    codeVerificationCommandsJson: process.env.EFP_WORKFLOW_TEST_COMMANDS_JSON,
     desktopTrace: readDesktopTraceConfig(process.env),
     webOrigin: process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176",
     dbPath: process.env.EFP_WORKFLOW_DB,
     providerConfig: readProviderTextConfig(process.env),
     codeProvider: readProviderTextConnection(process.env),
+    codeConnections: readCodeConnections(process.env),
+    manualModels: readManualModels(process.env.EFP_WORKSPACE_ROOT),
     observationConfig: readProviderObservationConfig(process.env),
     routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
     researchFixture: process.env.EFP_RESEARCH_FIXTURE === "1",
@@ -109,7 +118,9 @@ if (import.meta.main) {
   const port = Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid EFP_WORKFLOW_PORT")
   const localServer = startWorkflowServer(port)
-  // The trace adapter has already captured its credential as a Redacted value.
+  // Server adapters retain redacted credentials. Never forward child-role keys to subprocesses.
   delete process.env.EFP_WORKFLOW_OPENCODE_PASSWORD
+  delete process.env.EFP_DEVELOPER_AI_API_KEY
+  delete process.env.EFP_REVIEWER_AI_API_KEY
   console.log("EFP workflow:", localServer.url.href)
 }

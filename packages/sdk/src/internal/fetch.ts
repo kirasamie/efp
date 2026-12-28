@@ -5,9 +5,9 @@ export function make(handler: (request: Request) => Promise<Response>, dispose: 
   const closed = new Error("OpenCode host is closed")
   let closePromise: Promise<void> | undefined
   const fetch = Object.assign(
-    (input: RequestInfo | URL, init?: RequestInit) => {
+    (input: Request | string | URL, init?: RequestInit) => {
       if (closePromise) return Promise.reject(closed)
-      const source = new Request(input, init)
+      const source = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
       if (source.signal.aborted) return Promise.reject(source.signal.reason)
       const controller = new AbortController()
       const abort = () => controller.abort(source.signal.reason)

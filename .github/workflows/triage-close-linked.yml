@@ -4,13 +4,13 @@ name: triage-close-linked
 # - additional issues in lists ("Fixes #1, #2 and #3" -> closes #2 and #3; GitHub closes #1)
 # - superseded pull requests ("Supersedes #4", "Replaces #5")
 #
-# Runs entirely against the GitHub API with no checkout, so pull_request_target is safe.
+# Uses the GitHub API without checking out pull request code.
 
 permissions:
   contents: read
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
   workflow_dispatch:
     inputs:
@@ -28,7 +28,8 @@ jobs:
   close-linked:
     if: >
       github.repository == 'anomalyco/opencode' &&
-      (github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true)
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.merged == true))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -124,3 +124,14 @@ function clean() {
 async function finished(contender: ServiceContender) {
   while (!contenderFinished(contender)) await Bun.sleep(5)
 }
+
+test("a fixed-port application waits for its own starter and can replace a finished one", async () => {
+  const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 0 }, 1)
+  const starting = clean()
+  pool.add(starting)
+  expect(pool.shouldRecruit(false)).toBe(false)
+  expect(pool.shouldRecruit(true)).toBe(false)
+  await finished(starting)
+  expect(pool.reap()).toBeUndefined()
+  expect(pool.shouldRecruit(false)).toBe(true)
+})

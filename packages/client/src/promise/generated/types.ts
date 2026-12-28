@@ -379,6 +379,10 @@ export type PermissionSource = { type: "tool"; messageID: string; id: string }
 
 export type PermissionSavedID = string
 
+export type FileSystemCreate = { status: "created" | "exists" }
+
+export type FileSystemUpdate = { status: "saved" | "conflict"; content?: string }
+
 export type CommandInfo = { name: string; description?: string }
 
 export type RpcOutput = { output?: any }
@@ -1351,6 +1355,7 @@ export type SessionInboxUserPayload = {
     autoEffort?: "low" | "standard" | "high"
     workerModelId?: string
     autoWorker?: true
+    manualWorker?: true
   } | null
   metadata?: { [x: string]: JsonValue }
 }
@@ -1369,6 +1374,7 @@ export type SessionMessageUser = {
     autoEffort?: "low" | "standard" | "high"
     workerModelId?: string
     autoWorker?: true
+    manualWorker?: true
   } | null
   type: "user"
 }
@@ -1384,6 +1390,7 @@ export type SessionInboxUserPayload1 = {
     autoEffort?: "low" | "standard" | "high"
     workerModelId?: string
     autoWorker?: true
+    manualWorker?: true
   } | null
   metadata?: { [x: string]: any }
 }
@@ -4804,6 +4811,22 @@ export type ExperimentalFileWriteInput = {
 }
 
 export type ExperimentalFileWriteOutput = { location: LocationPublicRef; data: FileSystemWrite }
+
+export type ExperimentalFileCreateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly payload: { readonly kind: "file" | "directory" }
+}
+
+export type ExperimentalFileCreateOutput = { location: LocationPublicRef; data: FileSystemCreate }
+
+export type ExperimentalFileUpdateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly payload: { readonly expectedSha256: string; readonly content: string }
+}
+
+export type ExperimentalFileUpdateOutput = { location: LocationPublicRef; data: FileSystemUpdate }
 
 export type ExperimentalFileWatchInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined

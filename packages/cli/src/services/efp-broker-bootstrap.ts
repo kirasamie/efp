@@ -8,8 +8,8 @@ import {
 } from "@opencode/schema/efp-desktop-runtime"
 import { Effect, Option, Redacted, Schema } from "effect"
 
-// Sixteen model IDs and six Auto references can double in size when JSON escapes them.
-const maxBootstrapBytes = 12 * 1024
+// 64 IDs plus 9 Auto references can each expand to 512 bytes, leaving over 3 KiB for JSON and lease fields.
+const maxBootstrapBytes = 40 * 1024
 
 const BootstrapLine = Schema.fromJsonString(
   Schema.Struct({
@@ -22,6 +22,7 @@ const BootstrapLine = Schema.fromJsonString(
     modelIds: Schema.optionalKey(EfpDesktopAdditionalModels),
     autoModels: Schema.optionalKey(EfpDesktopAutoModels),
     autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
+    autoReviewModels: Schema.optionalKey(EfpDesktopAutoModels),
   }),
 )
 const decodeLine = Schema.decodeUnknownOption(BootstrapLine, { onExcessProperty: "error" })
@@ -35,6 +36,7 @@ export interface EfpBrokerBootstrap {
   readonly modelIds?: ReadonlyArray<string>
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
+  readonly autoReviewModels?: EfpDesktopAutoModels
 }
 
 /** Reports only the failure category, so input and credentials cannot leak through diagnostics. */
@@ -82,8 +84,8 @@ export function readEfpBrokerBootstrap(input: Readable) {
       if (Object.values(decoded.autoModels ?? {}).some((id) => !approved.has(id))) return fail("invalid")
       if (
         efpDesktopEfforts.some((effort) => {
-          const worker = decoded.autoWorkerModels?.[effort]
-          return worker !== undefined && (!approved.has(worker) || decoded.autoModels?.[effort] === undefined)
+          const roles = [decoded.autoWorkerModels?.[effort], decoded.autoReviewModels?.[effort]]
+          return roles.some((id) => id !== undefined && (!approved.has(id) || decoded.autoModels?.[effort] === undefined))
         })
       )
         return fail("invalid")

@@ -1,11 +1,14 @@
 import {
   ProviderAutoConfiguration, ProviderCatalogResult, ProviderCatalogSnapshot, ProviderFailure, ProviderProfile, ProviderSave,
+  ProviderDirectory, ProviderRoutingSave,
 } from "@opencode/schema/efp-desktop-provider"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 
 /** The trusted Windows settings surface reads and updates its profile through Desktop main. */
 export const EfpProviderRpcs = RpcGroup.make(
+  Rpc.make("EfpProviderDirectory", { success: ProviderDirectory, error: ProviderFailure }),
+  Rpc.make("EfpProviderSaveRouting", { payload: ProviderRoutingSave, success: ProviderDirectory, error: ProviderFailure }),
   Rpc.make("EfpProviderRead", { success: Schema.NullOr(ProviderProfile), error: ProviderFailure }),
   Rpc.make("EfpProviderSave", { payload: ProviderSave, success: ProviderProfile, error: ProviderFailure }),
   Rpc.make("EfpProviderActivate", { payload: { revision: Schema.String }, error: ProviderFailure }),
@@ -20,7 +23,7 @@ export const EfpProviderRpcs = RpcGroup.make(
     error: ProviderFailure,
   }),
   Rpc.make("EfpProviderConfigureAuto", {
-    payload: { revision: Schema.String, calibrate: Schema.optionalKey(Schema.Boolean) },
+    payload: { revision: Schema.String, calibrate: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Literal("continue")])) },
     success: ProviderAutoConfiguration,
     error: ProviderFailure,
   }),

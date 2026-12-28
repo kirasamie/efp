@@ -14,6 +14,7 @@ import type {
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { randomUUID } from "node:crypto"
 import { GitWorkspace, type GitWorkspaceError } from "./git-workspace"
+import type { CodeRepair } from "./code-receipt"
 import { cursorScope, nextRunCursor, readRunCursor } from "./history-cursor"
 import { RunStore, normalizeRunSearch, toWorkflowRun, type RunCommandError, type RunStoreError } from "./run-store"
 
@@ -45,7 +46,7 @@ export class RunService extends Context.Service<
     /** Reads the current Git pin from the configured worktree. */
     readonly repository: () => Effect.Effect<WorkflowRepository, GitWorkspaceError>
     /** Returns the same run for an identical request even after a process restart. */
-    readonly start: (input: StartWorkflow) => Effect.Effect<WorkflowRun, RunError>
+    readonly start: (input: StartWorkflow, repair?: CodeRepair) => Effect.Effect<WorkflowRun, RunError>
     /** Pages accepted runs within the configured worktree. */
     readonly history: (input: RunHistoryInput) => Effect.Effect<WorkflowRunPage, RunError>
     /** Opens the requested run only if it belongs to the configured worktree. */
@@ -96,13 +97,15 @@ export const runServiceLayer = Layer.effect(
       return Effect.succeed({ ...run, status: "accepted" as const })
     }
 
-    const start = Effect.fn("EFP.RunService.start")(function* (input: StartWorkflow) {
+    const start = Effect.fn("EFP.RunService.start")(function* (input: StartWorkflow, repair?: CodeRepair) {
+      if (input.requestId.startsWith("efp-repair-") !== !!repair || (repair && !input.retryOf))
+        return yield* new WorkflowRunError({ code: "invalid-input" })
       const repoId = yield* git.identify()
       if (repoId !== input.repoId) return yield* new WorkflowRunError({ code: "repo-not-available" })
       const previous = yield* store.byRequest(repoId, input.requestId)
       if (previous) return yield* replay(toWorkflowRun(previous), input)
 
-      if (input.retryOf !== undefined) yield* store.validateRetryParent(repoId, input.retryOf)
+      if (input.retryOf !== undefined) yield* store.validateRetryParent(repoId, input.retryOf, repair)
 
       const repository = yield* git.read()
 
@@ -130,7 +133,7 @@ export const runServiceLayer = Layer.effect(
         task: input.task,
         createdAt: Date.now(),
         status: "accepted",
-      })
+      }, repair)
 
       return yield* replay(toWorkflowRun(accepted), input)
     })
@@ -194,7 +197,7 @@ export const runServiceLayer = Layer.effect(
 
     return RunService.of({
       repository: git.read,
-      start: (input) => admission.withPermit(start(input)),
+      start: (input, repair) => admission.withPermit(start(input, repair)),
       history,
       get,
       events,

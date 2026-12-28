@@ -6,7 +6,7 @@ import { createApiForServer, type ServerApi } from "@/runtime/server/api"
 import { createMediaCache, type MediaCache } from "@/runtime/server/media"
 import { createToolFileCache, type ToolFileCache } from "@/runtime/server/tool-file"
 import { setMediaBlobLoader } from "@/runtime/persistence/drafts"
-import { usePlatform } from "@/runtime/platform/platform"
+import { usePlatform, type Platform } from "@/runtime/platform/platform"
 import { ServerConnection } from "./registry"
 import { createRefCountMap } from "@/runtime/server/refcount"
 import { createRequestQueue } from "@/runtime/server/request-queue"
@@ -60,6 +60,13 @@ export function createOpenCodeEventSource() {
   }
 }
 
+/** Only the paired HTTP origin and its exact checkout may expose the web workspace. */
+export function isEfpWebWorkspace(web: Platform["efpWeb"], server: ServerConnection.Any, directory: string | undefined) {
+  if (!web || server.type !== "http" || directory !== web.directory || !globalThis.crypto?.subtle) return false
+
+  return server.http.url === web.origin || server.http.url === web.origin + "/"
+}
+
 export type ServerConnectionStatus = ClientConnectionStatus
 
 type ServerSDKBase = {
@@ -85,7 +92,13 @@ const unready = { url: "http://127.0.0.1:0" }
 
 function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerScope): ServerSDKBase {
   const platform = usePlatform()
-  const transport = createServerTransport({ http: ServerConnection.http(server) ?? unready, fetch: platform.fetch })
+
+  const transport = createServerTransport({
+    http: ServerConnection.http(server) ?? unready,
+    fetch: platform.fetch,
+    workspace: !!platform.efpProvider && server.type === "sidecar" && server.variant === "base",
+  })
+
   const media = createMediaCache(() => transport.api)
   const toolFiles = createToolFileCache(() => transport.api, media)
   const serverKey = ServerConnection.key(server)
@@ -158,7 +171,10 @@ function createServerSdkContextBase(server: ServerConnection.Any, scope: ServerS
           const http = ServerConnection.http(server)
 
           // A plugin server that stops being ready keeps its last endpoint until the plugin reports it ready again.
-          if (http) dispatchEndpoint({ type: "endpoint.reported", http })
+          if (http) {
+            if (ServerConnection.builtin(server)) platform.efpProviderConnection?.refresh()
+            dispatchEndpoint({ type: "endpoint.reported", http })
+          }
         },
         { defer: true },
       ),
@@ -239,8 +255,10 @@ export interface ServerTransport {
 export function createServerTransport(input: {
   http: ServerConnection.HttpBase
   fetch?: typeof globalThis.fetch
+  workspace?: boolean
 }): ServerTransport {
   const queue = createRequestQueue({
+    workspace: input.workspace,
     fetch: input.fetch ?? globalThis.fetch,
     prefix: () => serverPathPrefix(state.current.http.url),
   })

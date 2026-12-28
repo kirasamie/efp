@@ -51,7 +51,7 @@ export const Output = Schema.Struct({
 })
 export const description = [
   "Spawns an agent in a child session to work on the specified task.",
-  'Outside managed Auto, subagents run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
+  'Outside managed Auto and Manual calls, subagents run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
   "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
   "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
   "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
@@ -127,8 +127,12 @@ export const Plugin = {
               const parentPin = yield* sessions.efpModelPin(parent.id)
               if (parentPin?.autoEffort && !parentPin.workerModelId)
                 return yield* new ToolFailure({ message: "No worker is assigned for the current Auto effort." })
-              if (parentPin?.autoEffort && input.model !== undefined)
-                return yield* new ToolFailure({ message: "Omit the model argument to use the assigned Auto worker." })
+              if (parentPin && input.model !== undefined)
+                return yield* new ToolFailure({
+                  message: parentPin.autoEffort
+                    ? "Omit the model argument to use the assigned Auto worker."
+                    : "Omit the model argument to use the selected Manual model.",
+                })
               const workerPin =
                 parentPin?.autoEffort && parentPin.workerModelId
                   ? {
@@ -141,6 +145,12 @@ export const Plugin = {
                       autoWorker: true as const,
                     }
                   : undefined
+              // A synchronous Manual handoff cannot attach to a drain which may have finished reading its inbox.
+              const running =
+                existing !== undefined &&
+                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
+              if (running && parentPin)
+                return yield* new ToolFailure({ message: "Wait for the current subagent to finish before continuing." })
               if (existing) {
                 const childPin = yield* sessions.efpModelPin(existing.id, "latest")
                 if (workerPin || childPin?.autoWorker)
@@ -148,8 +158,9 @@ export const Plugin = {
                     message: "Start a new worker with a focused brief for this Auto call.",
                   })
               }
+              const delegation = workerPin ?? (parentPin && { ...parentPin, manualWorker: true as const })
               const override =
-                workerPin?.ref ?? (input.model === undefined ? undefined : yield* resolveModel(input.model))
+                delegation?.ref ?? (input.model === undefined ? undefined : yield* resolveModel(input.model))
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               if (existing !== undefined) {
@@ -183,9 +194,6 @@ export const Plugin = {
 
               // A child that is not draining yet must be admitted without waking: the job's resume
               // owns the start, so the period cannot run before its boundary is registered.
-              const running =
-                existing !== undefined &&
-                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
               yield* context.progress({ sessionID: child.id, status: "running" })
 
               const accepted = yield* sessions
@@ -195,8 +203,8 @@ export const Plugin = {
                     existing === undefined
                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
                       : input.prompt,
-                  efpDelegation: workerPin,
-                  ...(running && !workerPin ? {} : { resume: false }),
+                  efpDelegation: delegation,
+                  ...(running && !delegation ? {} : { resume: false }),
                 })
                 .pipe(
                   Effect.mapError(
@@ -204,10 +212,12 @@ export const Plugin = {
                   ),
                 )
 
-              if (workerPin) {
+              // A background notification after idle would resume the parent without its active model pin.
+              if (delegation) {
+                const role = workerPin ? "Auto worker" : "Manual subagent"
                 yield* sessions.resume(child.id).pipe(
                   Effect.onInterrupt(() => sessions.interrupt(child.id)),
-                  Effect.mapError(() => new ToolFailure({ message: `Auto worker did not complete: ${child.id}` })),
+                  Effect.mapError(() => new ToolFailure({ message: `${role} did not complete: ${child.id}` })),
                 )
                 const messages = yield* sessions
                   .messages({
@@ -218,12 +228,12 @@ export const Plugin = {
                   })
                   .pipe(
                     Effect.mapError(
-                      () => new ToolFailure({ message: `Could not read Auto worker result: ${child.id}` }),
+                      () => new ToolFailure({ message: `Could not read ${role} result: ${child.id}` }),
                     ),
                   )
                 const last = messages.at(-1)
                 if (last?.type !== "assistant" || last.error)
-                  return yield* new ToolFailure({ message: `Auto worker failed: ${child.id}` })
+                  return yield* new ToolFailure({ message: `${role} failed: ${child.id}` })
                 return {
                   sessionID: child.id,
                   status: "completed" as const,
@@ -286,7 +296,9 @@ export const Plugin = {
                   "Auto waits for its assigned worker and returns its result before you continue. Delegate substantive implementation or verification in a fresh child session with a focused brief; omit model and sessionID. After an interrupted worker, review any existing changes before retrying. Handle simple replies yourself.",
                 ]
               : ["This Auto turn has no worker assignment. Do not start a subagent."]
-            : []),
+            : pin
+              ? ["Manual waits for the subagent and uses the selected model for every role. Omit the model argument."]
+              : []),
           "",
           "Available subagents:",
           ...available.map(

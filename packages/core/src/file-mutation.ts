@@ -1,6 +1,7 @@
 export * as FileMutation from "./file-mutation.js"
 
 import { isUtf8 } from "node:buffer"
+import { createHash } from "node:crypto"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
@@ -21,6 +22,8 @@ export interface WriteInput {
 export interface TextWriteInput {
   readonly target: Target
   readonly content: string
+  /** Approved raw-byte digest, null for a new file, omitted for calls without a preview. */
+  readonly expected?: string | null
 }
 
 export interface WriteResult {
@@ -61,20 +64,77 @@ export class InvalidUtf8Error extends Schema.TaggedError<InvalidUtf8Error>()("Fi
   }
 }
 
+/** A stale preview is a filesystem failure, never permission to reapply it to the latest file. */
+export class ApprovalConflict extends Environment.Failed {
+  override get message() {
+    return `File changed while awaiting approval: ${this.path}. Re-read the file and request approval for a new change.`
+  }
+}
+
+/** Compare the original bytes, including BOM and line endings, independently of text decoding. */
+function digest(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("hex")
+}
+
+/** Use the same bytes for the overwrite preview and the approval guard, including the original BOM. */
+export const destinationSnapshot = Effect.fn("FileMutation.destinationSnapshot")(function* (target: Target) {
+  const files = target.environment.files
+  const entry = yield* files.stat(target.absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+  if (!entry) return
+  const bytes = yield* readEditableBytes(files, target.absolute)
+  return { text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes), revision: digest(bytes) }
+})
+
+/** Check an approved snapshot immediately before writes. Other processes do not share the host lock. */
+export const verifyApproval = Effect.fn("FileMutation.verifyApproval")(function* (target: Target, expected: string | null) {
+  const files = target.environment.files
+  const conflict = (cause: unknown) => new ApprovalConflict({ path: target.resource, cause })
+  const current = yield* files.read(target.absolute, expected === null ? { offset: 0, length: 3 } : undefined).pipe(
+    Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+    Effect.mapError(conflict),
+  )
+  if (!current && expected === null) {
+    // A dangling symlink is an entry too. The byte read follows it and would report a missing file.
+    const entry = yield* files.stat(target.absolute).pipe(
+      Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+      Effect.mapError(conflict),
+    )
+    if (!entry) return
+  }
+  if (!current || expected === null || digest(current.bytes) !== expected)
+    return yield* conflict("The approved version is no longer current")
+  return current.bytes
+})
+
 export const readText = Effect.fn("FileMutation.readText")(function* (files: Files, target: string) {
   return Bom.decodeBytes((yield* files.read(target)).bytes)
 })
 
-/** Read text that will be rewritten. Decoding replaces invalid bytes with U+FFFD, so such files are refused. */
-export const readEditableText = Effect.fn("FileMutation.readEditableText")(function* (files: Files, target: string) {
-  const bytes = (yield* files.read(target)).bytes
-  if (!isUtf8(bytes)) return yield* new InvalidUtf8Error({ path: target })
-  return Bom.decodeBytes(bytes)
+/** Derive both the preview and its revision from the same raw bytes. */
+function reviewedText(bytes: Uint8Array) {
+  return { ...Bom.decodeBytes(bytes), revision: digest(bytes) }
+}
+
+/** Capture a digest from the very read that supplies the approval preview. */
+export const readReviewedText = Effect.fn("FileMutation.readReviewedText")(function* (files: Files, target: string) {
+  return reviewedText((yield* files.read(target)).bytes)
 })
 
+/** Decoding invalid bytes would substitute U+FFFD for content about to be overwritten. */
+const readEditableBytes = Effect.fnUntraced(function* (files: Files, target: string) {
+  const { bytes } = yield* files.read(target)
+  if (!isUtf8(bytes)) return yield* new InvalidUtf8Error({ path: target })
+  return bytes
+})
+
+export const readEditableText = Effect.fn("FileMutation.readEditableText")(function* (files: Files, target: string) {
+  return reviewedText(yield* readEditableBytes(files, target))
+})
+
+/** A missing file is a normal creation preview. Handle it inside the optional read span. */
 export const readOptionalText = Effect.fn("FileMutation.readOptionalText")(function* (files: Files, target: string) {
-  const result = yield* files.read(target).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
-  return result ? Bom.decodeBytes(result.bytes) : undefined
+  const bytes = yield* readEditableBytes(files, target).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+  return bytes === undefined ? undefined : reviewedText(bytes)
 })
 
 export const syncTextBom = Effect.fn("FileMutation.syncTextBom")(function* (
@@ -88,15 +148,24 @@ export const syncTextBom = Effect.fn("FileMutation.syncTextBom")(function* (
 })
 
 /** Share transaction locks across Location graphs within the same host. */
-class TransactionLocks extends Context.Service<TransactionLocks, KeyedMutex.KeyedMutex<string>>()(
+export class TransactionLocks extends Context.Service<TransactionLocks, KeyedMutex.KeyedMutex<string>>()(
   "@opencode/FileMutation.TransactionLocks",
 ) {}
 
-const transactionLocksNode = makeGlobalNode({
+/** Filesystem requests and agent tools share the same host's lock table. */
+export const transactionLocksNode = makeGlobalNode({
   service: TransactionLocks,
   layer: Layer.effect(TransactionLocks, KeyedMutex.make<string>()),
   deps: [],
 })
+
+/** Canonicalize aliases before acquiring a host-local transaction lock. */
+export function transactionKey(target: Environment.Place) {
+  return FileAccess.key({
+    absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
+    environment: target.environment,
+  })
+}
 
 /**
  * Mutation locking is host-local and serializes cooperating OpenCode
@@ -113,16 +182,7 @@ const layer = Layer.effect(
         const places = yield* Effect.forEach(targets, (target) =>
           typeof target === "string" ? access.locate(target) : Effect.succeed(target),
         )
-        return yield* [
-          ...new Set(
-            places.map((target) =>
-              FileAccess.key({
-                absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
-                environment: target.environment,
-              }),
-            ),
-          ),
-        ]
+        return yield* [...new Set(places.map(transactionKey))]
           .sort()
           .reduceRight((result, file) => transactionLocks.withLock(file)(result), effect)
       })
@@ -161,12 +221,12 @@ const layer = Layer.effect(
       withTargetLock(input.target)(
         Effect.gen(function* () {
           const next = Bom.split(input.content)
-          const current = yield* input.target.environment.files
-            .read(input.target.absolute, { offset: 0, length: 3 })
-            .pipe(
-              Effect.map((result) => result.bytes),
-              Effect.catchTag("Environment.NotFound", () => Effect.undefined),
-            )
+          const current = input.expected !== undefined
+            ? yield* verifyApproval(input.target, input.expected)
+            : yield* input.target.environment.files.read(input.target.absolute, { offset: 0, length: 3 }).pipe(
+                Effect.map((result) => result.bytes),
+                Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+              )
           const bom = Boolean(current && Bom.has(current)) || next.bom
           yield* input.target.environment.files.write(
             input.target.absolute,
