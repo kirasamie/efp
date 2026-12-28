@@ -138,9 +138,8 @@ export async function openWebChannel() {
     async serve(request: Request, pathname: string) {
       const name = decodeURIComponent(pathname.slice(1))
       const id = name.match(/^_assets\/([a-f0-9]{40})\//)?.[1]
-      const build = id ? (cache.get(id) ?? (await readRelease(id).catch(() => undefined))) : await current()
+      const build = id ? cache.get(id) : await current()
       if (!build) return new Response(null, { status: 404 })
-      if (id && !cache.has(id)) cache.set(id, build)
       const html =
         (name === "" || name === "index.html" || request.headers.get("accept")?.includes("text/html")) &&
         !id &&
@@ -175,8 +174,13 @@ export async function openWebChannel() {
           .join("/") !== name
       )
         return new Response(null, { status: 404 })
-      return new Response(Bun.file(file), {
-        headers: { "cache-control": id ? "public, max-age=31536000, immutable" : "no-cache" },
+      const bytes = await readFile(file)
+      if (digest(bytes) !== build.files[name]) return new Response(null, { status: 503 })
+      return new Response(bytes, {
+        headers: {
+          "content-type": Bun.file(file).type || "application/octet-stream",
+          "cache-control": id ? "public, max-age=31536000, immutable" : "no-cache",
+        },
       })
     },
   }

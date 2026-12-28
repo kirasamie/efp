@@ -7,7 +7,7 @@ import { parseArgs } from "node:util"
 import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
 import { createWebAccess } from "./access"
 import { createWorkspaceProxy } from "./proxy"
-import { openWebChannel } from "./release"
+import { openWebChannel, webChannel } from "./release"
 import { startWebSidecar } from "./sidecar"
 
 function options() {
@@ -47,6 +47,9 @@ function inside(parent: string, child: string) {
 
 async function workspace(directory: string) {
   const root = await realpath(directory)
+  const channel = await realpath(webChannel)
+  if (inside(root, channel) || inside(channel, root))
+    throw new Error("Select the project outside the Web deployment directory. Use a separate checkout to edit EFP.")
   if (!(await stat(root)).isDirectory() || root === resolve(root, ".."))
     throw new Error("Select the project directory, not the disk root.")
   const base = process.env.XDG_DATA_HOME || process.env.LOCALAPPDATA || join(homedir(), ".local/share")
