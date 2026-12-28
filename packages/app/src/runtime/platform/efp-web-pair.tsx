@@ -22,6 +22,8 @@ export function WebPairing(props: {
   const [pending, setPending] = createSignal(false)
   const [failed, setFailed] = createSignal(false)
   const controller = new AbortController()
+  // The isolated Desktop window forbids navigating to external identity providers.
+  const embedded = /\bElectron\//.test(navigator.userAgent)
   onMount(
     () =>
       void loginOptions(controller.signal)
@@ -66,7 +68,7 @@ export function WebPairing(props: {
         </header>
         <h1 id="efp-pair-heading">{language.t(props.reconnect ? "efp.web.expired" : "efp.web.pair")}</h1>
         <bdi class="efp-web-origin">{location.origin}</bdi>
-        <Show when={login()?.providers.length}>
+        <Show when={!embedded && login()?.providers.length}>
           <p>{language.t("efp.web.owner")}</p>
           <div class="efp-web-login">
             <For each={login()?.providers}>
@@ -126,7 +128,7 @@ export function WebPairing(props: {
             </Button>
           </form>
         </Show>
-        <Show when={!props.reconnect}>
+        <Show when={!props.reconnect && !embedded}>
           <details>
             <summary>{language.t("efp.web.change")}</summary>
             <form

@@ -16,7 +16,7 @@ export const dict = {
   "efp.web.local": "Локальный сервер",
   "efp.web.remote": "Сервер по HTTPS",
   "efp.web.code": "Одноразовый код",
-  "efp.web.hint": "Скопируйте код из терминала, где запущен EFP Web. Он действует пять минут для одной вкладки.",
+  "efp.web.hint": "Получите код в меню EFP Web в Desktop или в терминале сервера. Он действует пять минут для одной вкладки.",
   "efp.web.open": "Открыть проект",
   "efp.web.change": "Другой сервер",
   "efp.web.address": "Адрес HTTPS",

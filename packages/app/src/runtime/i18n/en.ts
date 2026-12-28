@@ -13,7 +13,7 @@ export const dict = {
   "efp.web.local": "Local server",
   "efp.web.remote": "HTTPS server",
   "efp.web.code": "One-time code",
-  "efp.web.hint": "Copy the code from the terminal where you started EFP Web. It works for five minutes and one tab.",
+  "efp.web.hint": "Get a code from the EFP Web menu in Desktop or from the server terminal. It works for five minutes in one tab.",
   "efp.web.open": "Open workspace",
   "efp.web.change": "Connect to another server",
   "efp.web.address": "HTTPS address",
