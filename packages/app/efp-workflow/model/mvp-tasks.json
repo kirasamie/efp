@@ -236,10 +236,27 @@
   },
   {
     "id": "coder-web",
-    "title": "Веб-клиент кодера",
-    "detail": "Работа с теми же сессиями OpenCode через браузер после локального Desktop.",
-    "status": "planned",
-    "scope": "later"
+    "title": "Локальный EFP Web",
+    "detail": "Сопряжение вкладки, работа с файлами и чат через отдельный CLI. Совместное использование сессий Desktop остаётся за пределами этой версии.",
+    "status": "done",
+    "scope": "later",
+    "evidence": "https://github.com/kirasamie/efp/pull/37"
+  },
+  {
+    "id": "web-rollout",
+    "title": "Обновление открытой вкладки",
+    "detail": "Переключение проверенной сборки, защита несохранённых правок и возврат в проект. Публичная выкладка с main не выполнялась.",
+    "status": "done",
+    "scope": "later",
+    "evidence": "https://github.com/kirasamie/efp/pull/37"
+  },
+  {
+    "id": "web-https",
+    "title": "Удалённый доступ через HTTPS",
+    "detail": "Задан точный origin за доверенным прокси. Подключение на целевом сервере и публичная доставка требуют отдельной проверки.",
+    "status": "in-progress",
+    "scope": "later",
+    "evidence": "https://github.com/kirasamie/efp/pull/37"
   },
   {
     "id": "docker",
