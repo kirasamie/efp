@@ -2,6 +2,14 @@ import { DESKTOP_NATIVE_ENGLISH } from "./desktop-native"
 
 export const dict = {
   "efp.web.pair": "Connect to your workspace",
+  "efp.web.github": "Sign in with GitHub",
+  "efp.web.google": "Sign in with Google",
+  "efp.web.owner": "Only the owner configured on this server can sign in.",
+  "efp.web.shared": "Shared Desktop workspace",
+  "efp.web.managed": "Models and Auto assignments come from Desktop. Restart the shared workspace after changing them.",
+  "efp.web.signout": "Sign out of this tab",
+  "efp.web.unsaved": "Save your edits and wait for pending writes before signing out.",
+  "efp.web.redirect": "Signing in will reload this tab. Continue only if you have saved your work.",
   "efp.web.local": "Local server",
   "efp.web.remote": "HTTPS server",
   "efp.web.code": "One-time code",

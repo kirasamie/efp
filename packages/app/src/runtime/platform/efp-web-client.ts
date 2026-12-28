@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { createSignal } from "solid-js"
 import type { Platform } from "./platform"
 import { webOrigin } from "./efp-web-origin"
+import { handoffKey } from "./efp-web-login"
 
 const Session = Schema.Struct({
   origin: Schema.String,
@@ -9,6 +10,8 @@ const Session = Schema.Struct({
   scope: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)),
   revision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   protocol: Schema.Literal(1),
+  shared: Schema.optionalKey(Schema.Boolean),
+  managed: Schema.optionalKey(Schema.Boolean),
 })
 
 const Version = Schema.Struct({ revision: Schema.String, protocol: Schema.Int })
@@ -43,6 +46,14 @@ function readProof() {
   }
 }
 
+function readHandoff() {
+  try {
+    return sessionStorage.getItem(handoffKey)
+  } catch {
+    return null
+  }
+}
+
 /** Bind every SDK request, including the event stream and health probes, to this origin and paired tab. */
 export function createWebLink(expired: () => void) {
   const origin = webOrigin(location.origin)
@@ -64,6 +75,15 @@ export function createWebLink(expired: () => void) {
   let proof = readProof()
   let paired: WebSession | undefined
 
+  function forget() {
+    proof = ""
+    try {
+      sessionStorage.removeItem(tabKey)
+    } catch {
+      /* Browser storage is optional. */
+    }
+  }
+
   const send = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init)
     const target = new URL(request.url)
@@ -72,7 +92,8 @@ export function createWebLink(expired: () => void) {
       !origin ||
       target.origin !== origin ||
       !proof ||
-      (!target.pathname.startsWith("/api/") && target.pathname !== "/efp/version" && target.pathname !== "/efp/session")
+      (!target.pathname.startsWith("/api/") &&
+        !["/efp/version", "/efp/session", "/efp/logout"].includes(target.pathname))
     )
       throw new Error("Unpaired destination")
     const headers = new Headers(request.headers)
@@ -96,8 +117,10 @@ export function createWebLink(expired: () => void) {
         response.headers.get("x-efp-auth") === "required" &&
         headers.get("x-efp-session") === proof &&
         paired
-      )
+      ) {
+        forget()
         expired()
+      }
 
       return response
     } finally {
@@ -127,7 +150,20 @@ export function createWebLink(expired: () => void) {
             next = (await decodeProof(await result.json())).proof
           }
 
-          if (!next) throw new Error("pair")
+          if (!next) {
+            const tab = readHandoff()
+            const claim = await fetch("/efp/claim", {
+              method: "POST",
+              headers: tab ? { "x-efp-tab": tab } : {},
+              credentials: "same-origin",
+              mode: "same-origin",
+              redirect: "error",
+              signal: timeout,
+            })
+            if (!claim.ok) throw new Error("pair")
+            if (tab) sessionStorage.removeItem(handoffKey)
+            next = (await decodeProof(await claim.json())).proof
+          }
 
           const response = await fetch("/efp/session", {
             signal: timeout,
@@ -138,7 +174,10 @@ export function createWebLink(expired: () => void) {
             headers: { "x-efp-session": next },
           })
 
-          if (response.status === 401) throw new Error("pair")
+          if (response.status === 401) {
+            forget()
+            throw new Error("pair")
+          }
 
           if (!response.ok) throw new Error("offline")
           const session = await decodeSession(await response.json())
@@ -147,7 +186,7 @@ export function createWebLink(expired: () => void) {
             session.origin !== origin ||
             (paired && (paired.scope !== session.scope || paired.directory !== session.directory))
           ) {
-            proof = ""
+            forget()
             throw new Error("changed")
           }
 
@@ -181,6 +220,12 @@ export function createWebLink(expired: () => void) {
 
   return {
     layer,
+    async logout() {
+      const result = await send("/efp/logout", { method: "POST", signal: AbortSignal.timeout(8_000) })
+      if (!result.ok && result.status !== 401) throw new Error("offline")
+      forget()
+      location.replace("/")
+    },
     track,
     fetch: Object.assign(send, { preconnect: () => {} }),
     activity() {

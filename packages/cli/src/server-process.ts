@@ -142,7 +142,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
             ),
             file: process.env.OPENCODE_CONFIG,
-            content: desktopModel ? desktopProviderConfig(desktopModel) : process.env.OPENCODE_CONFIG_CONTENT,
+            content: desktopModel
+              ? desktopProviderConfig(desktopModel, process.env.EFP_SHARED_POLICY === "1" ? process.env.OPENCODE_CONFIG_CONTENT ?? "" : undefined)
+              : process.env.OPENCODE_CONFIG_CONTENT,
           },
           instructions: {
             claude: !(

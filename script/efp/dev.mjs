@@ -121,6 +121,8 @@ function runWeb(mode) {
   const flags = ["--no-env-file", "--no-install"]
   const directory = "packages/core/script/efp/web/"
   if (mode === "web") {
+    for (const [name, value] of Object.entries(env))
+      if (/^EFP_(GITHUB|GOOGLE)_(CLIENT_ID|CLIENT_SECRET|OWNER_ID)$/.test(name)) child[name] = value
     const [root, ...options] = args
     if (!root || root.startsWith("--")) {
       console.error("Expected a project directory, optionally followed by --port or --origin.")
