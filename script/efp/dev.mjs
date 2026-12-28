@@ -120,9 +120,16 @@ function runWeb(mode) {
   ))
   const flags = ["--no-env-file", "--no-install"]
   const directory = "packages/core/script/efp/web/"
+  const credentials = Object.entries(env).flatMap(([name, value]) => {
+    const key = process.platform === "win32" ? name.toUpperCase() : name
+    return /^EFP_(GITHUB|GOOGLE)_(CLIENT_ID|CLIENT_SECRET|OWNER_ID)$/.test(key) ? [[key, value]] : []
+  })
+  if (mode === "web-oauth") {
+    for (const [key] of credentials) child["EFP_" + key.split("_")[1] + "_OVERRIDE"] = "1"
+    return runBun([...flags, "packages/cli/script/efp-oauth.mjs", ...args], child)
+  }
   if (mode === "web") {
-    for (const [name, value] of Object.entries(env))
-      if (/^EFP_(GITHUB|GOOGLE)_(CLIENT_ID|CLIENT_SECRET|OWNER_ID)$/.test(name)) child[name] = value
+    for (const [name, value] of credentials) child[name] = value
     const [root, ...options] = args
     if (!root || root.startsWith("--")) {
       console.error("Expected a project directory, optionally followed by --port or --origin.")
@@ -254,7 +261,7 @@ if (mode === "desktop" || mode === "desktop-demo" || mode === "desktop-build") c
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
-else if (mode === "web" || mode === "web-build" || mode === "web-activate") process.exitCode = runWeb(mode)
+else if (mode === "web" || mode === "web-build" || mode === "web-activate" || mode === "web-oauth") process.exitCode = runWeb(mode)
 else if (mode === "workflow-task" || mode === "workflow-pr") process.exitCode = runWorkflowCli(mode)
 else {
   const cmd = modes[mode]

@@ -17,6 +17,7 @@
     "dev:workflow": "node script/efp/dev.mjs workflow",
     "build:workflow": "node script/efp/dev.mjs workflow-build",
     "start:efp:web": "node script/efp/dev.mjs web",
+    "setup:efp:oauth": "node script/efp/dev.mjs web-oauth",
     "build:efp:web": "node script/efp/dev.mjs web-build",
     "activate:efp:web": "node script/efp/dev.mjs web-activate",
     "test:efp": "node script/efp/dev.mjs test",

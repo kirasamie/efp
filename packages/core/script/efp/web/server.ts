@@ -7,6 +7,8 @@ import { parseArgs } from "node:util"
 import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
 import { createWebAccess } from "./access"
 import { createOAuth } from "./oauth"
+import { oauthClients } from "./oauth-identity"
+import { savedClients } from "./oauth-store"
 import { desktopFrame } from "./desktop"
 import { createWorkspaceProxy } from "./proxy"
 import { openWebChannel, webChannel } from "./release"
@@ -83,6 +85,7 @@ function responseHeaders(response: Response) {
 
 async function start() {
   const input = options()
+  const saved = await savedClients(new URL(input.remote ?? "http://127.0.0.1:" + input.port))
   const shutdown = new AbortController()
   const stop = () => shutdown.abort()
   const broker = input.desktop ? await desktopFrame(stop) : undefined
@@ -160,7 +163,7 @@ async function start() {
     signal.throwIfAborted()
     const origin = new URL(input.remote ?? "http://127.0.0.1:" + gateway.port)
     const access = createWebAccess(origin)
-    const oauth = createOAuth(origin, access.grant)
+    const oauth = createOAuth(origin, access.grant, undefined, oauthClients(origin, saved))
     const pairing = !input.remote || !oauth.providers.length
     if (input.desktop) {
       console.info(JSON.stringify({ origin: origin.origin, code: access.issue(), desktopCode: access.desktopCode() }))

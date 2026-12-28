@@ -55,7 +55,6 @@ const readGitHub = Schema.decodeUnknownSync(
     }),
   ),
 )
-const readGoogle = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ sub: visible })))
 
 /** Limit decompressed bytes, reject redirects and keep all HTTP responses out of diagnostics. */
 async function json(url: string, init: RequestInit) {
@@ -121,68 +120,83 @@ const google = {
     })
     if (payload.nonce !== nonce || payload.aud !== client || (payload.azp !== undefined && payload.azp !== client))
       throw 403
-    const body = await json("https://openidconnect.googleapis.com/v1/userinfo", {
-      signal,
-      headers: { authorization: "Bearer " + token.access_token, accept: "application/json" },
-    })
-    if (readGoogle(body).sub !== payload.sub) throw 403
+    // The verified ID token already identifies the account. No profile or email access is needed.
+    signal.throwIfAborted()
+    if (typeof payload.sub !== "string") throw 403
     return payload.sub
   },
 }
 
-/** Only configured providers are advertised. Any partial registration aborts startup. */
-export function oauthClients(origin: URL): OAuthClient[] {
-  return [github, google].flatMap((provider) => {
-    const prefix = "EFP_" + provider.id.toUpperCase()
+const services = { github, google }
+export type Service = keyof typeof services
+export type Registration = { client: string; secret: string; owner: string }
+
+function validOwner(id: Service, value: string) {
+  return services[id].owner.test(value) && (id !== "github" || Number.isSafeInteger(Number(value)))
+}
+
+/** Shared token and identity verification. Only the separate enrollment process can choose a new owner. */
+export function identityClient(
+  origin: URL,
+  id: Service,
+  client: string,
+  secret: string,
+  accept: (subject: string) => boolean,
+  selectAccount = false,
+): OAuthClient {
+  const provider = services[id]
+  if (!/^[a-zA-Z0-9._-]{1,512}$/.test(client) || !/^[\x21-\x7e]{1,2048}$/.test(secret))
+    throw new Error("Invalid Web OAuth client for " + id + ".")
+  const credential = Redacted.make(secret)
+  const callback = origin.origin + "/efp/oauth/" + provider.id + "/callback"
+  return {
+    id: provider.id,
+    callback,
+    authorize(query, nonce) {
+      const url = new URL(provider.authorization)
+      query.set("client_id", client)
+      query.set("redirect_uri", callback)
+      query.set("scope", provider.scope)
+      if (selectAccount) query.set("prompt", "select_account")
+      if (provider === google) query.set("nonce", nonce)
+      url.search = query.toString()
+      return url
+    },
+    async owner(input, signal) {
+      const token = readToken(
+        await json(provider.token, {
+          method: "POST",
+          headers: { accept: "application/json" },
+          signal,
+          body: new URLSearchParams({
+            client_id: client,
+            client_secret: Redacted.value(credential),
+            redirect_uri: callback,
+            code: input.code,
+            code_verifier: input.verifier,
+            grant_type: "authorization_code",
+          }),
+        }),
+      )
+      const sub = await provider.identify(token, signal, client, input.nonce)
+      return validOwner(id, sub) && accept(sub)
+    },
+  }
+}
+
+/** Explicit settings take precedence as a unit. Never fill gaps from another registration. */
+export function oauthClients(origin: URL, saved: Partial<Record<Service, Registration>> = {}): OAuthClient[] {
+  return (["github", "google"] as const).flatMap((id) => {
+    const prefix = "EFP_" + id.toUpperCase()
     const client = process.env[prefix + "_CLIENT_ID"]
     const secret = process.env[prefix + "_CLIENT_SECRET"]
     const owner = process.env[prefix + "_OWNER_ID"]
-    if (client === undefined && secret === undefined && owner === undefined) return []
-    if (
-      !client ||
-      !secret ||
-      !owner ||
-      !provider.owner.test(owner) ||
-      !/^[a-zA-Z0-9._-]{1,512}$/.test(client) ||
-      !/^[\x21-\x7e]{1,2048}$/.test(secret)
-    )
+    const entry =
+      client === undefined && secret === undefined && owner === undefined ? saved[id] : { client, secret, owner }
+    if (!entry) return []
+    if (!entry.client || !entry.secret || !entry.owner || !validOwner(id, entry.owner))
       throw new Error("Invalid Web OAuth configuration for " + prefix + ". Set CLIENT_ID, CLIENT_SECRET and OWNER_ID.")
-    if (provider === github && !Number.isSafeInteger(Number(owner)))
-      throw new Error("Invalid Web OAuth configuration for " + prefix + ". Use a numeric GitHub OWNER_ID.")
-    const credential = Redacted.make(secret)
-    const callback = origin.origin + "/efp/oauth/" + provider.id + "/callback"
-    return [
-      {
-        id: provider.id,
-        callback,
-        authorize(query, nonce) {
-          const url = new URL(provider.authorization)
-          query.set("client_id", client)
-          query.set("redirect_uri", callback)
-          query.set("scope", provider.scope)
-          if (provider === google) query.set("nonce", nonce)
-          url.search = query.toString()
-          return url
-        },
-        async owner(input, signal) {
-          const token = readToken(
-            await json(provider.token, {
-              method: "POST",
-              headers: { accept: "application/json" },
-              signal,
-              body: new URLSearchParams({
-                client_id: client,
-                client_secret: Redacted.value(credential),
-                redirect_uri: callback,
-                code: input.code,
-                code_verifier: input.verifier,
-                grant_type: "authorization_code",
-              }),
-            }),
-          )
-          return (await provider.identify(token, signal, client, input.nonce)) === owner
-        },
-      },
-    ]
+    const expected = entry.owner
+    return [identityClient(origin, id, entry.client, entry.secret, (subject) => subject === expected)]
   })
 }

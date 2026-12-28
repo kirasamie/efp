@@ -37,10 +37,15 @@ function bound(request: Request, name: string, value: string) {
 }
 
 /** Creates one owner-only OAuth gateway. The callback grants a local handoff, never the upstream tokens. */
-export function createOAuth(origin: URL, grant: (tab: string) => Response, identity = liveIdentity) {
+export function createOAuth(
+  origin: URL,
+  grant: (tab: string) => Response,
+  identity = liveIdentity,
+  clients = oauthClients(origin),
+  onDenied?: () => void,
+) {
   const secure = origin.protocol === "https:"
   if (!webOrigin(origin.href)) throw new Error("Invalid Web OAuth origin.")
-  const clients = oauthClients(origin)
   const pending = new Map<string, Attempt>()
   let generation = 0
   const attributes = "; Path=/; HttpOnly; SameSite=Lax" + (secure ? "; Secure" : "")
@@ -95,6 +100,11 @@ export function createOAuth(origin: URL, grant: (tab: string) => Response, ident
       return failure(403)
     // Burn the attempt before the first await to prevent two concurrent exchanges.
     pending.delete(state)
+    // An unrelated request must never terminate a pending console enrollment.
+    const denied = (status: number) => {
+      onDenied?.()
+      return failure(status)
+    }
     const [code, duplicate] = query.getAll("code")
     if (
       Date.now() >= attempt.expires ||
@@ -103,7 +113,7 @@ export function createOAuth(origin: URL, grant: (tab: string) => Response, ident
       !code ||
       !/^[\x21-\x7e]{1,4096}$/.test(code)
     )
-      return failure(403)
+      return denied(403)
     const started = generation
     const check = OAuthIdentity.use((service) =>
       service.verify(client, {
@@ -116,8 +126,8 @@ export function createOAuth(origin: URL, grant: (tab: string) => Response, ident
       Effect.match({ onFailure: (error) => error.status, onSuccess: (owner) => (owner ? 200 : 403) }),
     )
     const status = await Effect.runPromise(check, { signal: request.signal }).catch(() => 503)
-    if (status !== 200) return failure(status)
-    if (request.signal.aborted || started !== generation || Date.now() >= attempt.expires) return failure(403)
+    if (status !== 200) return denied(status)
+    if (request.signal.aborted || started !== generation || Date.now() >= attempt.expires) return denied(403)
     const response = grant(attempt.tab)
     response.headers.append("set-cookie", cookie(state) + "=" + attributes + "; Max-Age=0")
     response.headers.set("cache-control", "no-store")
