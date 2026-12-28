@@ -6,7 +6,7 @@ import {
   type EfpDesktopAutoModels,
   type EfpDesktopModel,
 } from "@opencode/schema/efp-desktop-runtime"
-import { Redacted } from "effect"
+import { Redacted, Schema } from "effect"
 
 type Bootstrap = {
   readonly url: string
@@ -78,7 +78,7 @@ export function createEfpDesktopModel(
 }
 
 /** Lists only approved physical models and assigned Auto aliases without exposing broker capabilities. */
-export function desktopProviderConfig(options: Pick<EfpDesktopModel, "modelId" | "modelIds" | "autoModels">) {
+export function desktopProviderConfig(options: Pick<EfpDesktopModel, "modelId" | "modelIds" | "autoModels">, policy?: string) {
   const efforts = { low: "Low", standard: "Standard", high: "High" }
   const physical = [options.modelId, ...(options.modelIds ?? [])]
   const aliases = efpDesktopEfforts.flatMap((effort) => {
@@ -88,7 +88,12 @@ export function desktopProviderConfig(options: Pick<EfpDesktopModel, "modelId" |
       : []
   })
   const models = [...physical.map((id) => ({ id, name: id })), ...aliases]
+  // Only the project gateway supplies the restrictive Web policy. It cannot replace the broker catalog.
+  const restrictions = policy === undefined ? {} : Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+  )(policy)
   return JSON.stringify({
+    ...restrictions,
     providers: {
       [efpDesktopProviderId]: {
         name: "EFP Desktop API",

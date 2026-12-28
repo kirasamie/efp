@@ -496,7 +496,7 @@ export const make = Effect.gen(function* () {
 
     return Service.of({
       ...(deps.media && { mediaOrigin: deps.media.origin }),
-      media: (revision, input, signal) => Effect.gen(function* () {
+      media: (revision, input, signal, confirm) => Effect.gen(function* () {
         const adapter = deps.media
 
         if (!adapter) return yield* Effect.fail<MediaFailure>("not-configured")
@@ -507,7 +507,7 @@ export const make = Effect.gen(function* () {
 
         if (!auth.key || auth.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
 
-        return yield* adapter.run(input, auth.key, deps.fetch, signal)
+        return yield* adapter.run(input, auth.key, deps.fetch, signal, confirm)
       }),
       verify: (revision) => configured(revision).pipe(Effect.flatMap(credential), Effect.asVoid),
       read: () => writes.withPermit(readProfile),

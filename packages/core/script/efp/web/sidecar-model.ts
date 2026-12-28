@@ -1,5 +1,6 @@
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Provider } from "@opencode/schema/provider"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import { randomBytes } from "node:crypto"
 
 export interface WebModel {
@@ -83,11 +84,12 @@ export function startModelRelay(model: WebModel) {
 }
 
 /** The CLI matches the last applicable policy in a document. Only the local model may override a blanket deny. */
-function access(model?: WebModel) {
+function access(model?: WebModel, shared = false) {
   const policies: ConfigPolicy.Info[] = []
   for (const action of ["integration.connect", "integration.use", "provider.use"] as const) {
-    policies.push({ action, resource: model ? "*" : Provider.ID.opencode, effect: "deny" })
-    if (model && action !== "integration.connect") policies.push({ action, resource: providerID, effect: "allow" })
+    policies.push({ action, resource: model || shared ? "*" : Provider.ID.opencode, effect: "deny" })
+    if ((model || shared) && action !== "integration.connect")
+      policies.push({ action, resource: shared ? efpDesktopProviderId : providerID, effect: "allow" })
   }
   for (const action of ["plugin.use", "skill.use", "mcp.use", "websearch.use"] as const) {
     policies.push({ action, resource: "*", effect: "deny" })
@@ -100,7 +102,7 @@ function access(model?: WebModel) {
 }
 
 /** Keep the bundled API catalog, but exclude discovery, remote configuration and dynamic SDK loaders. */
-export function webConfig(model?: WebModel) {
+export function webConfig(model?: WebModel, shared = false) {
   return JSON.stringify({
     update: "disable",
     share: "disabled",
@@ -115,7 +117,7 @@ export function webConfig(model?: WebModel) {
       "-opencode.wellknown",
       "-opencode.browser",
     ],
-    policies: access(model),
+    policies: access(model, shared),
     permissions: [
       { action: "external_directory", resource: "*", effect: "deny" },
       { action: "shell", resource: "*", effect: "ask" },

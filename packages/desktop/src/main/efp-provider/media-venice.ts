@@ -219,8 +219,8 @@ async function execute(
 export function veniceMediaAdapter(host: MediaHost): MediaAdapter {
   return {
     origin: veniceOrigin,
-    run: (input, key, fetch, signal) => Effect.tryPromise({
-      try: scope => execute(host, input, key, fetch, AbortSignal.any([scope, signal])),
+    run: (input, key, fetch, signal, confirm) => Effect.tryPromise({
+      try: scope => execute(confirm ? { ...host, confirm } : host, input, key, fetch, AbortSignal.any([scope, signal])),
       catch: (error): MediaFailure => error instanceof MediaError ? error.code : "unavailable",
     }),
   }

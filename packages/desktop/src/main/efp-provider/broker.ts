@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises"
 
 import { Effect, Exit, Redacted, Schema } from "effect"
 import { DesktopProvider } from "./service"
-import { decodeMediaRequest, type MediaFailure } from "./media"
+import { decodeMediaRequest, type MediaFailure, type MediaHost } from "./media"
 
 const maxRequestBytes = 1024 * 1024
 const maxResponseBytes = 8 * 1024 * 1024
@@ -36,8 +36,8 @@ const TargetModel = Schema.Struct({
 })
 const decodeTarget = Schema.decodeUnknownOption(TargetModel)
 
-/** Opens a scoped loopback broker for one Desktop-owned sidecar. */
-export const startDesktopModelBroker = Effect.gen(function* () {
+/** Only the main process can bind a native confirmation host to this particular broker. */
+export const openModelBroker = Effect.fnUntraced(function* (confirm?: MediaHost["confirm"]) {
   const provider = yield* DesktopProvider.Service
   const token = Redacted.make(randomBytes(32).toString("base64url"))
   const expected = Buffer.from("Bearer " + Redacted.value(token))
@@ -116,7 +116,7 @@ export const startDesktopModelBroker = Effect.gen(function* () {
         const input = decodeMediaRequest(content)
         if (!input) return mediaError(response, "invalid-input")
         if (!provider.media) return mediaError(response, "not-configured")
-        const result = await Effect.runPromiseExit(provider.media(revision, input, controller.signal), {
+        const result = await Effect.runPromiseExit(provider.media(revision, input, controller.signal, confirm), {
           signal: controller.signal,
         })
         if (response.writableEnded || response.destroyed) return
@@ -189,6 +189,9 @@ export const startDesktopModelBroker = Effect.gen(function* () {
     }
   }
 })
+
+/** The regular Desktop sidecar retains the original main-window consent policy. */
+export const startDesktopModelBroker = openModelBroker()
 
 /** Reads only a bounded JSON request, leaving the connection available for a 413 response. */
 async function requestBody(request: IncomingMessage, signal: AbortSignal, limit: number) {

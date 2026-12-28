@@ -1,6 +1,6 @@
 import { Location } from "@opencode/schema/location"
 import { Plugin } from "@opencode/schema/plugin"
-import { Option, Schema } from "effect"
+import { Option, Redacted, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { mkdir, realpath, stat } from "node:fs/promises"
 import path from "node:path"
@@ -11,6 +11,7 @@ interface SidecarOptions {
   readonly root: string
   readonly home: string
   readonly model?: WebModel
+  readonly broker?: Redacted.Redacted<string>
 }
 
 type Child = Bun.Subprocess<"pipe", "pipe", "ignore">
@@ -179,6 +180,7 @@ export async function startWebSidecar(options: SidecarOptions) {
         "--print-logs",
         "serve",
         "--stdio",
+        ...(options.broker ? ["--efp-desktop-broker"] : []),
         "--hostname",
         "127.0.0.1",
         "--port",
@@ -202,7 +204,8 @@ export async function startWebSidecar(options: SidecarOptions) {
           OPENCODE_DISABLE_MODELS_FETCH: "1",
           OPENCODE_DISABLE_FREE_MODELS: "1",
           OPENCODE_DISABLE_AUTOUPDATE: "1",
-          OPENCODE_CONFIG_CONTENT: webConfig(relay?.model),
+          OPENCODE_CONFIG_CONTENT: webConfig(relay?.model, !!options.broker),
+          ...(options.broker ? { EFP_SHARED_POLICY: "1" } : {}),
         },
       },
     )
@@ -218,6 +221,10 @@ export async function startWebSidecar(options: SidecarOptions) {
     const startup = AbortSignal.any([lifetime.signal, AbortSignal.timeout(45_000)])
     try {
       startup.throwIfAborted()
+      if (options.broker) {
+        child.stdin.write(Redacted.value(options.broker) + "\n")
+        await child.stdin.flush()
+      }
       const endpoint = await Promise.race([
         ready(child),
         new Promise<never>((_, reject) => {

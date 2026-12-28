@@ -6,6 +6,10 @@ import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
 import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
 import { createWebAccess } from "./access"
+import { createOAuth } from "./oauth"
+import { oauthClients } from "./oauth-identity"
+import { savedClients } from "./oauth-store"
+import { desktopFrame } from "./desktop"
 import { createWorkspaceProxy } from "./proxy"
 import { openWebChannel, webChannel } from "./release"
 import { startWebSidecar } from "./sidecar"
@@ -22,6 +26,7 @@ function options() {
       "model-url": { type: "string" },
       model: { type: "string" },
       tools: { type: "boolean" },
+      "desktop-stdio": { type: "boolean" },
     },
   })
   if (positionals.length !== 1 || !isAbsolute(positionals[0]))
@@ -31,11 +36,15 @@ function options() {
   if (values.origin !== undefined && !remote?.startsWith("https://"))
     throw new Error("Use a canonical HTTPS origin behind a trusted reverse proxy.")
   const baseURL = values["model-url"]
+  const desktop = values["desktop-stdio"] === true
+  if (desktop && (remote || baseURL || values.model || values.tools || process.stdin.isTTY))
+    throw new Error("Invalid Web Desktop launch.")
   if (baseURL !== undefined || values.model !== undefined || values.tools) {
     if (!baseURL || !values.model) throw new Error("Specify both --model-url and --model for local inference.")
   }
   return {
     directory: positionals[0],
+    desktop,
     port: Number(values.port),
     remote,
     model: baseURL && values.model ? { id: values.model, baseURL, tools: values.tools === true } : undefined,
@@ -76,13 +85,16 @@ function responseHeaders(response: Response) {
 
 async function start() {
   const input = options()
+  const saved = await savedClients(new URL(input.remote ?? "http://127.0.0.1:" + input.port))
+  const shutdown = new AbortController()
+  const stop = () => shutdown.abort()
+  const broker = input.desktop ? await desktopFrame(stop) : undefined
   const channel = await openWebChannel().catch(() => {
     throw new Error("Build the EFP Web client first with npm run build:efp:web in the checkout.")
   })
   const { root, home, scope } = await workspace(input.directory)
-  const cli = await startWebSidecar({ root, home, model: input.model })
-  const shutdown = new AbortController()
-  const stop = () => shutdown.abort()
+  shutdown.signal.throwIfAborted()
+  const cli = await startWebSidecar({ root, home, model: input.model, broker })
   const signal = AbortSignal.any([cli.signal, shutdown.signal])
   let gateway: Bun.Server<undefined> | undefined
   let terminal: ReturnType<typeof createInterface> | undefined
@@ -97,20 +109,32 @@ async function start() {
       idleTimeout: 75,
       async fetch(request, server) {
         if (signal.aborted) return responseHeaders(new Response(null, { status: 503 }))
-        if (!access.permits(request)) return responseHeaders(new Response(null, { status: 403 }))
         const url = new URL(request.url)
         const path = url.pathname
-        if (path === "/efp/pair" && !url.search) return responseHeaders(access.pair(request))
+        if (path.startsWith("/efp/oauth/")) return responseHeaders(await oauth.handle(request))
+        if (!access.permits(request)) return responseHeaders(new Response(null, { status: 403 }))
+        if (path === "/efp/login" && request.method === "GET" && !url.search)
+          return responseHeaders(Response.json({ providers: oauth.providers, pairing }))
+        if (path === "/efp/desktop" && input.desktop && !url.search) return responseHeaders(access.desktop(request))
+        if (path === "/efp/claim" && !url.search) return responseHeaders(access.claim(request))
+        if (path === "/efp/pair" && pairing && !url.search) return responseHeaders(access.pair(request))
         if (path.startsWith("/api/") || path.startsWith("/efp/")) {
-          const until = access.authorize(request)
-          if (!until) return responseHeaders(new Response(null, { status: 401, headers: { "x-efp-auth": "required" } }))
+          const user = access.authorize(request)
+          if (!user) return responseHeaders(new Response(null, { status: 401, headers: { "x-efp-auth": "required" } }))
+          if (path === "/efp/logout" && request.method === "POST" && !url.search && !request.body)
+            return responseHeaders(access.logout(request))
           if (path.startsWith("/api/")) {
-            if (path === "/api/event" && request.method === "GET") {
-              server.timeout(request, 0)
-              const signal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.max(1, until - Date.now()))])
-              return responseHeaders(await proxy(new Request(request, { signal })))
-            }
-            return responseHeaders(await proxy(request))
+            if (broker && path.startsWith("/api/integration") && request.method !== "GET")
+              return responseHeaders(new Response(null, { status: 403 }))
+            const stream = path === "/api/event" && request.method === "GET"
+            if (stream) server.timeout(request, 0)
+            const remaining = Math.max(1, user.expires - Date.now())
+            const signal = AbortSignal.any([
+              request.signal,
+              user.lease.signal,
+              AbortSignal.timeout(stream ? remaining : Math.min(60_000, remaining)),
+            ])
+            return responseHeaders(await proxy(new Request(request, { signal })))
           }
           if (request.method !== "GET" || url.search) return responseHeaders(new Response(null, { status: 404 }))
           const { revision, protocol } = await channel.current()
@@ -121,6 +145,8 @@ async function start() {
                 origin: origin.origin,
                 directory: root,
                 scope,
+                shared: input.desktop,
+                managed: !!broker,
                 revision,
                 protocol,
               }),
@@ -137,16 +163,38 @@ async function start() {
     signal.throwIfAborted()
     const origin = new URL(input.remote ?? "http://127.0.0.1:" + gateway.port)
     const access = createWebAccess(origin)
-    const issue = () => console.info("EFP pairing code (5 min)", access.issue())
-    console.info("EFP Web", origin.origin)
-    console.info("Loopback listener", "127.0.0.1:" + gateway.port)
-    console.info("Type pair to issue another single-use code, or stop to close this workspace.")
-    issue()
-    terminal = createInterface({ input: process.stdin, terminal: false })
-    terminal.on("line", (input) => {
-      if (input.trim() === "pair" && !signal.aborted) issue()
-      if (input.trim() === "stop") stop()
-    })
+    const oauth = createOAuth(origin, access.grant, undefined, oauthClients(origin, saved))
+    const pairing = !input.remote || !oauth.providers.length
+    if (input.desktop) {
+      console.info(JSON.stringify({ origin: origin.origin, code: access.issue(), desktopCode: access.desktopCode() }))
+      terminal = createInterface({ input: process.stdin, terminal: false })
+      terminal.on("line", (line) => {
+        if (signal.aborted || (line !== "revoke" && line !== "pair")) return
+        if (line === "revoke") {
+          access.revokeAll()
+          oauth.cancel()
+        }
+        console.info(JSON.stringify({ code: access.issue() }))
+      })
+    } else {
+      const issue = () => console.info("EFP pairing code (5 min)", access.issue())
+      console.info("EFP Web", origin.origin)
+      console.info("Loopback listener", "127.0.0.1:" + gateway.port)
+      console.info("Type revoke to end all sessions or stop to close this workspace.")
+      if (pairing) {
+        console.info("Type pair to issue another single-use code.")
+        issue()
+      }
+      terminal = createInterface({ input: process.stdin, terminal: false })
+      terminal.on("line", (input) => {
+        if (input.trim() === "pair" && pairing && !signal.aborted) issue()
+        if (input.trim() === "revoke") {
+          access.revokeAll()
+          oauth.cancel()
+        }
+        if (input.trim() === "stop") stop()
+      })
+    }
     process.once("SIGINT", stop)
     process.once("SIGTERM", stop)
     if (!signal.aborted) {
