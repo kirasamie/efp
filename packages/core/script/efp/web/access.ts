@@ -28,6 +28,12 @@ export function createWebAccess(origin: URL) {
       const site = headers.get("sec-fetch-site")
       const from = headers.get("origin")
       if (from && from !== origin.origin) return false
+      // The public landing page may be reached from another EFP host. Pairing never crosses origins.
+      if (secure && request.method === "GET" && headers.get("sec-fetch-mode") === "navigate" &&
+          headers.get("sec-fetch-dest") === "document" && !headers.has("authorization") && !headers.has("x-efp-session")) {
+        const url = new URL(request.url)
+        if (url.pathname === "/" && !url.search) return true
+      }
       if (request.method === "GET" || request.method === "HEAD")
         return !site || site === "same-origin" || site === "none"
       return from === origin.origin && (!site || site === "same-origin")

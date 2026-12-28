@@ -126,7 +126,7 @@ export function webConfig(model?: WebModel) {
       [providerID]: {
         name: "EFP Web",
         package: "@opencode/ai/providers/openai-compatible",
-        settings: { baseURL: model.baseURL, apiKey: false },
+        settings: { baseURL: model.baseURL },
         models: {
           [model.id]: {
             name: model.id,

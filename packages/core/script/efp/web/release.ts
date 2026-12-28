@@ -12,6 +12,7 @@ const decodePointer = Schema.decodeUnknownSync(
       revision: Revision,
       protocol: Schema.Literal(1),
       manifest: Digest,
+      previous: Schema.optionalKey(Schema.Struct({ revision: Revision, manifest: Digest })),
     }),
   ),
 )
@@ -98,8 +99,12 @@ async function readRelease(revision: string, expected?: string) {
 /** Atomically activate a complete local release. Rollback uses the same validation. */
 export async function activateRelease(revision: string) {
   const { protocol, manifest } = await readRelease(revision)
+  // Only a previously activated build may supply old chunks after a gateway restart.
+  const prior = await readFile(pointer, "utf8").then(decodePointer).catch(() => undefined)
+  const previous = prior?.revision === revision ? prior.previous :
+    prior && { revision: prior.revision, manifest: prior.manifest }
   const temp = join(webChannel, ".activate-" + randomUUID())
-  await writeFile(temp, JSON.stringify({ revision, protocol, manifest }), { flag: "wx" })
+  await writeFile(temp, JSON.stringify({ revision, protocol, manifest, previous }), { flag: "wx" })
   await rename(temp, pointer)
 }
 
@@ -111,6 +116,10 @@ export async function openWebChannel() {
   const first = await readPointer()
   let active = await readRelease(first.revision, first.manifest)
   const cache = new Map<string, Build>([[active.revision, active]])
+  if (first.previous && first.previous.revision !== first.revision) {
+    const previous = await readRelease(first.previous.revision, first.previous.manifest).catch(() => undefined)
+    if (previous) cache.set(previous.revision, previous)
+  }
   let changing: Promise<Build> | undefined
   async function refresh() {
     try {
