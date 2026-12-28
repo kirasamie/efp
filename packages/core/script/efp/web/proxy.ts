@@ -76,6 +76,8 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
   })
   if (lifetime.aborted) return failure(503)
   if (!allowed) return failure(403)
+  // The shared client refreshes worktrees on mount. This workspace has no other checkout.
+  if (route === "/api/worktree/refresh") return new Response(null, { status: 204, headers: commonHeaders })
   // No raw configuration document, source path or inherited environment belongs in the browser.
   const startup = webStartup(route, root)
   if (startup) return Response.json(startup, { headers: commonHeaders })
@@ -83,6 +85,8 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
   const target = new URL(origin)
   target.pathname = route
   target.search = url.search
+  if (request.method === "GET" && target.searchParams.get("location[directory]") === "")
+    target.searchParams.set("location[directory]", root)
   const event = route === "/api/event"
   const file = route.startsWith("/api/fs/read/") || route.startsWith("/api/experimental/media/")
   const headers = new Headers({

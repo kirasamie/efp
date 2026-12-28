@@ -121,7 +121,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     const servers = useServers()
     const pluginServers = usePluginServers()
     const platform = usePlatform()
-    const workspace = platform.efpProvider ? createMediaQuery("(min-width: 768px)") : () => false
+    const workspace = platform.efpProvider || platform.efpWeb ? createMediaQuery("(min-width: 768px)") : () => false
     const settings = useSettings()
     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
 

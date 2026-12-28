@@ -2,6 +2,9 @@ import { Predicate, Struct } from "effect"
 
 const read = new Set([
   "/api/info",
+  "/api/experimental/automation",
+  "/api/worktree",
+  "/api/shell",
   "/api/event",
   "/api/project",
   "/api/location",
@@ -49,6 +52,7 @@ export function webRoute(method: string, path: string) {
     case "POST":
       return (
         path === "/api/session" ||
+        path === "/api/worktree/refresh" ||
         /^\/api\/experimental\/fs\/(?:create|update|watch)$/.test(path) ||
         /^\/api\/integration\/[\w.-]+\/connect\/key$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:prompt|agent|model|interrupt|view|compact)$/.test(path) ||
@@ -70,6 +74,9 @@ export function webRoute(method: string, path: string) {
 
 /** These startup resources have no corresponding write capability in the browser. */
 export function webStartup(route: string, root: string) {
+  if (route === "/api/experimental/automation") return { data: [] }
+  if (route === "/api/worktree") return []
+  if (route === "/api/shell") return { location: { directory: root }, data: [] }
   if (route === "/api/config") return []
   if (route === "/api/mcp/resource") return { location: { directory: root }, data: { resources: [], templates: [] } }
   if (["/api/skill", "/api/reference", "/api/command", "/api/mcp"].includes(route)) {

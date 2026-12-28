@@ -111,7 +111,9 @@ export async function inWorkspace(root: string, request: Request, url: URL, body
   const seen = new Set<string>()
   for (const [key, value] of query) {
     if (!keys.has(key) || (seen.has(key) && key !== "types")) return false
-    if ((key === directory || key === "directory") && !selected(root, value)) return false
+    const startup = request.method === "GET" && key === directory && !value &&
+      (route === "/api/location" || route === "/api/vcs")
+    if (!startup && (key === directory || key === "directory") && !selected(root, value)) return false
     if (key === "base" && (!/^[\w][\w./-]*$/.test(value) || value.includes(".."))) return false
     seen.add(key)
   }

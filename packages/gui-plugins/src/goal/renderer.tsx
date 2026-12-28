@@ -1,6 +1,7 @@
 import { createSignal, Match, onCleanup, Show, Switch, untrack } from "solid-js"
 import { ComposerPill, createKeyed, Style, type ComposerPillProps, type Plugin } from "@opencode/plugin/gui"
 import { Goal } from "@opencode/schema/goal"
+import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { showToast } from "@opencode/ui/toast"
 import styles from "./goal.css?inline"
@@ -23,6 +24,9 @@ import {
  * its RPC; a bare `/goal` shows the last reason.
  */
 const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
+  // The paired workspace does not expose the generic plugin RPC endpoint.
+  if (!ctx.desktop && builtinContext(ctx).sessions.workspaceEditor?.track) return
+
   // The pill and the popover's status line of each goal status. The pill shows the plugin's own glyphs: the host
   // colors a paused and a reached goal by `tone`, and the active glyph carries the accent color itself.
   const status = {
