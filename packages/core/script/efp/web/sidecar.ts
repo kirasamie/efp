@@ -1,3 +1,5 @@
+import { Location } from "@opencode/schema/location"
+import { Plugin } from "@opencode/schema/plugin"
 import { Option, Schema } from "effect"
 import { randomBytes } from "node:crypto"
 import { mkdir, realpath, stat } from "node:fs/promises"
@@ -115,6 +117,37 @@ async function ready(child: Child) {
   }
 }
 
+/** The CLI publishes this inventory once the location's built-in plugins finish activation. */
+const decodePlugins = Schema.decodeUnknownOption(Location.response(Schema.Array(Plugin.Info)))
+
+/** A listening CLI can still return an empty first model snapshot. Wait before accepting browser requests. */
+async function readyLocation(endpoint: URL, root: string, authorization: string, signal: AbortSignal) {
+  const url = new URL("/api/plugin", endpoint)
+  url.searchParams.set("location[directory]", root)
+  const required = ["opencode.models.dev", "opencode.config.provider", "opencode.config.policy"]
+  for (let delay = 25; ; delay = Math.min(delay * 2, 400)) {
+    signal.throwIfAborted()
+    const result = await fetch(url, { headers: { authorization }, redirect: "error", proxy: false, signal })
+    if (!result.ok) {
+      await result.body?.cancel()
+      throw new Error("EFP Web location startup failed")
+    }
+    const plugins = decodePlugins(await result.json())
+    if (Option.isNone(plugins) || plugins.value.location.directory !== root) {
+      throw new Error("Invalid EFP Web location")
+    }
+    const inventory = plugins.value.data
+    if (inventory.length) {
+      const active = inventory.filter((item) => item.source.type === "builtin" && item.state.status === "active")
+      if (!required.every((id) => active.some((item) => item.id === id))) {
+        throw new Error("EFP Web provider or policy unavailable")
+      }
+      return
+    }
+    await Bun.sleep(delay)
+  }
+}
+
 /** The stdio server exits on EOF. Bound cleanup if the child has stalled during startup or shutdown. */
 async function stop(child: Child) {
   if (child.exitCode !== null || child.signalCode !== null) return
@@ -191,13 +224,10 @@ export async function startWebSidecar(options: SidecarOptions) {
           startup.addEventListener("abort", () => reject(startup.reason), { once: true })
         }),
       ])
+      const authorization = "Basic " + Buffer.from("opencode:" + password).toString("base64")
+      await readyLocation(endpoint, options.root, authorization, startup)
       startup.throwIfAborted()
-      return {
-        endpoint,
-        authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64"),
-        signal: lifetime.signal,
-        close,
-      }
+      return { endpoint, authorization, signal: lifetime.signal, close }
     } catch {
       await close()
       throw new Error("EFP Web server did not become ready")
