@@ -264,7 +264,10 @@ export const Plugin = {
                   sessionID: output.sessionID,
                   status: output.status,
                   ...("efpApplied" in output && typeof output.efpApplied === "string"
-                    ? { efpApplied: output.efpApplied }
+                    ? {
+                        efpApplied: output.efpApplied,
+                        efpNeedsReview: "efpNeedsReview" in output && output.efpNeedsReview === true,
+                      }
                     : {}),
                 },
               })),

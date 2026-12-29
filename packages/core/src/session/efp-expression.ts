@@ -109,7 +109,10 @@ export function expressionEvidence(signature: string, line: string, reported: st
   if (task === undefined) {
     const saved = returnExpression(line, [])
     if (saved && reported.split("\n").some((text) => returnExpression(text, []) === saved))
-      return "Reported expression matches the saved edit. Verify semantics against the task."
+      return {
+        text: "Reported expression matches the saved edit. Verify semantics against the task.",
+        needsReview: false,
+      }
     return
   }
   const declaration = /^\s*(?:export\s+)?function\s+([a-zA-Z_$][\w$]*)\s*\(([^()]*)\)\s*\{\s*$/.exec(signature)
@@ -119,6 +122,8 @@ export function expressionEvidence(signature: string, line: string, reported: st
   const expression = returnExpression(line, params)
   if (!expression || !reported.split("\n").some((text) => returnExpression(text, params) === expression)) return
   const evidence: string[] = []
+  const named = new Set(task.match(/[a-zA-Z_$][\w$]*/g))
+  let needsReview = false
   for (const { args, expected } of examples(task, declaration[1], params.length)) {
     const result = calculate(expression, new Map(params.map((v, i) => [v, args[i]])))
     if (!result) continue
@@ -128,6 +133,10 @@ export function expressionEvidence(signature: string, line: string, reported: st
     }
     const mismatch =
       expected !== undefined && Math.abs(result.value - expected) > 1e-10 * Math.max(1, Math.abs(expected))
+    // An unused parameter alone is not a defect. Escalate only a concrete discrepancy
+    // or an explicitly named input exercised by this user's example.
+    if (mismatch || params.some((name, i) => named.has(name) && args[i] !== 0 && !result.used.has(name)))
+      needsReview = true
     evidence.push(
       declaration[1] +
         "(" +
@@ -137,13 +146,15 @@ export function expressionEvidence(signature: string, line: string, reported: st
         (mismatch ? " (expected " + expected + ", mismatch)" : ""),
     )
   }
-  if (evidence.length) return "Static return expression only. " + evidence.join(". ")
+  if (evidence.length) return { text: "Static return expression only. " + evidence.join(". "), needsReview }
   // The delegating model may omit examples. Inspect references only; never present a synthetic value as a test.
   const reference = calculate(expression, new Map(params.map((v, i) => [v, i + 1])))
   if (!reference) return
   const missing = params.flatMap((v, i) => (reference.used.has(v) ? [] : [i + 1]))
-  return (
-    "Static return expression only. " +
-    (missing.length ? "Review unused argument positions " + missing.join(",") : "All arguments referenced")
-  )
+  return {
+    needsReview: false,
+    text:
+      "Static return expression only. " +
+      (missing.length ? "Review unused argument positions " + missing.join(",") : "All arguments referenced"),
+  }
 }

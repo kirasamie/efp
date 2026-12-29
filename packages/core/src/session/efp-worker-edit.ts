@@ -10,7 +10,7 @@ export const duplicateNotice =
 export const duplicateInstructions =
   "The last edit repeated a worker result and was skipped. Tools are now disabled. Check the already reported change and give the requested final answer. Mention any unresolved issue."
 
-export type Receipt = { readonly child: string; readonly digest: string }
+export type Receipt = { readonly child: string; readonly digest: string; readonly needsReview: boolean }
 
 const decode = Schema.decodeUnknownOption(FileDiff.Info)
 const fingerprint = (child: string, path: string, line: string) =>
@@ -71,7 +71,7 @@ export function recent(messages: readonly SessionMessage.Info[], end = messages.
   const digest = data.efpApplied
   if (typeof child !== "string" || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) return
   if (notice && (notice.source !== "subagent" || notice.childID !== child || notice.state !== "completed")) return
-  return { child, digest }
+  return { child, digest, needsReview: data.efpNeedsReview === true }
 }
 
 export function repeats(

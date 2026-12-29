@@ -19,6 +19,13 @@ export const leadInstructions = [
   "Compute the requested answers independently for each version, respecting the requested format. Do not copy previous claims.",
 ].join(" ")
 
+export const reviewInstructions = [
+  "Independent check required before the final answer. The saved return value disagrees with a supplied example or ignores an input the user named and set to a nonzero value.",
+  "Treat computed values as observations of the current code, never as the requested result. Reconstruct the rule from the original user request and the source data. The worker brief may have dropped a requirement.",
+  "Vary the omitted input while keeping the others fixed. If a total includes a differently valued subset, account for the remainder and the subset at their own rates. Check both endpoints.",
+  "If the behavior is wrong and correction is allowed, use edit now on the exact line returned by the worker. Then check the corrected value. If omission is intentional, leave the file alone. If unresolved, report it honestly.",
+].join(" ")
+
 export const correctionOnly =
   "The worker already saved its reported change. Edit only to correct a specific verified defect. Do not target pre-edit text."
 
@@ -198,7 +205,7 @@ export function verifyWrite(
     name === "edit" && Predicate.isObject(input) && typeof input.newString === "string"
       ? inspect(result.metadata?.files, input.newString, task)
       : undefined
-  const check = proof ?? "Saved. Check against the task. If correct, finish without editing again."
+  const check = proof?.text ?? "Saved. Check against the task. If correct, finish without editing again."
   return { ...result, content: [{ ...part, text: part.text + marker + check }] }
 }
 
@@ -223,11 +230,13 @@ export function verifyWorker(
   const latest = writes.findLast((part) => !emptyEdit(part))
   const summary = ["Worker writes completed " + completed.length + "/" + writes.length + "."]
   if (latest !== writes.at(-1)) summary.push("Identical replacements rejected.")
+  let needsReview = false
   if (latest?.state.status !== "completed") {
     summary.push("Last write unconfirmed. Verify state before retrying.")
   } else {
     const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, answer, task) : undefined
-    summary.push(evidence ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
+    needsReview = evidence?.needsReview === true
+    summary.push(evidence?.text ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
   }
   // A read-back by the worker is a verification, not a second write. edit will still
   // authorize and check the current on-disk revision before declaring a duplicate.
@@ -235,5 +244,8 @@ export function verifyWorker(
     latest && writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)
       ? WorkerEdit.receipt(child, brief, answer, latest)
       : undefined
-  return { output: answer + marker + summary.join(" "), ...(applied ? { efpApplied: applied } : {}) }
+  return {
+    output: answer + marker + summary.join(" "),
+    ...(applied ? { efpApplied: applied, efpNeedsReview: needsReview } : {}),
+  }
 }
