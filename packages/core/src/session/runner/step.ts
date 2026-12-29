@@ -142,6 +142,31 @@ export const make = Effect.gen(function* () {
       })
     }
 
+    const launch = Effect.fnUntraced(function* (event: ToolCall) {
+      const cancel = makeCancel()
+      toolRuns.push({
+        call: event,
+        cancel,
+        fiber: yield* Effect.uninterruptibleMask((restore) =>
+          restore(executeTool(event, cancel)).pipe(
+            Effect.flatMap(toolOutput.truncate),
+            Effect.flatMap((outcome) => {
+              if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
+              return publisher.toolExecution(event.id, event.name, outcome)
+            }),
+            Effect.catchTag("Tool.Error", (error) =>
+              publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+            ),
+          ),
+        ).pipe(Effect.forkScoped),
+      })
+    })
+    // An Auto review must settle exactly one local decision. Do not execute a
+    // partial or parallel write, or publish free text as a verified conclusion.
+    const review = input.prepared.efpDecision
+    let decision: ToolCall | undefined
+    let invalid = false
+    let decisionID: string | undefined
     // Provider and tool fibers retain per-source order without a shared writer queue.
     // A local execution starts only after its Tool.Called publication completes.
     // Read to the end, not just the finish event, so the next request can reuse this response.
@@ -153,27 +178,53 @@ export const make = Effect.gen(function* () {
           if (publisher.record().providerFailed) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
+          if (review) {
+            switch (event.type) {
+              case "text-start":
+              case "text-delta":
+              case "text-end":
+              case "tool-input-delta":
+              case "tool-input-end":
+                return
+              case "tool-input-start":
+                if (decisionID !== undefined || decision) invalid = true
+                decisionID = event.id
+                return
+              case "tool-input-error":
+              case "tool-result":
+                invalid = true
+                return
+              case "tool-call":
+                if (
+                  decision ||
+                  event.providerExecuted ||
+                  event.name !== "edit" ||
+                  (decisionID !== undefined && decisionID !== event.id)
+                )
+                  invalid = true
+                decision = event
+                return
+            }
+          }
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.record().outputStarted)
             firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
-          const cancel = makeCancel()
-          toolRuns.push({
-            call: event,
-            cancel,
-            fiber: yield* Effect.uninterruptibleMask((restore) =>
-              restore(executeTool(event, cancel)).pipe(
-                Effect.flatMap(toolOutput.truncate),
-                Effect.flatMap((outcome) => {
-                  if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
-                  return publisher.toolExecution(event.id, event.name, outcome)
-                }),
-                Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
-                ),
-              ),
-            ).pipe(Effect.forkScoped),
-          })
+          yield* launch(event)
+        }),
+      ),
+      Effect.tap(() =>
+        Effect.gen(function* () {
+          if (!review || publisher.record().providerFailed) return
+          if (!decision || invalid || publisher.record().finish?.finish !== "tool-calls") {
+            yield* publisher.failAssistant({
+              type: "tool.result-missing",
+              message: "Verification requires one decision. No correction was applied.",
+            })
+            return
+          }
+          yield* publisher.publish(decision)
+          yield* launch(decision)
         }),
       ),
       Effect.ensuring(publisher.flush()),

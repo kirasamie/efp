@@ -121,6 +121,8 @@ export interface Snapshot {
     readonly cancel?: Effect.Effect<void>
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
+    /** A restricted request may bind an exact call across the pre-execution hook. */
+    readonly allowed?: (name: string, input: unknown) => boolean
   }) => Effect.Effect<NormalizedResult, Tool.Error>
 }
 
@@ -427,6 +429,8 @@ const layer = Layer.effect(
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
               const initial = initialName === "execute" && codemode ? codemode.tool : direct.get(initialName)
               const event = yield* beforeExecute(input.call.name, initial, input.call.input, context)
+              if (input.allowed && !input.allowed(event.tool, event.input))
+                return yield* new Tool.Error({ message: "The approved tool arguments changed before execution." })
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))

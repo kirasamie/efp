@@ -1,0 +1,101 @@
+import type { ToolCall } from "@opencode/ai/effect"
+import { Predicate } from "effect"
+import { numericReplacement } from "./efp-expression.js"
+import { matches, type Receipt } from "./efp-worker-edit.js"
+
+/** One conditional edit, with an explicit way to abstain. No new tool or file authority. */
+export const description =
+  "Resolve the verified discrepancy once before answering. This is a decision, not a requirement to write. Use correct to replace the exact reported text if the written rule is wrong. Use keep only for a deliberate omission explicitly required by the user. For insufficient evidence use unresolved without writing."
+
+export const inputSchema = {
+  type: "object",
+  properties: {
+    check: {
+      type: "string",
+      description:
+        "State the applicable source rule and one boundary result independently of the worker brief. When a separately valued subset fills the whole, which value applies?",
+    },
+    decision: {
+      type: "string",
+      enum: ["correct", "keep", "unresolved"],
+      description:
+        "Correct an actual defect. Keep requires an explicit exception in the original user request. A component included in a total still retains its own rate.",
+    },
+    exception: {
+      type: "string",
+      description: "For keep only, quote the exact user instruction to ignore this input.",
+    },
+    path: {
+      type: "string",
+      description: "For correct only, the file already edited by the worker.",
+    },
+    oldString: {
+      type: "string",
+      description: "For correct only, the exact reported statement or complete expression, without markup.",
+    },
+    newString: {
+      type: "string",
+      description:
+        "For correct only, its corrected single-line replacement with all required inputs, using the same scope and units.",
+    },
+  },
+  required: ["check", "decision"],
+  additionalProperties: false,
+}
+
+export const invalid = "Verification incomplete. No correction applied. Report the unresolved discrepancy."
+export const kept = "No edit applied. Explain why the user's explicit exception permits this behavior."
+export const unresolved = "No edit applied. Report the unresolved discrepancy without claiming success."
+
+/** A random substring or a model's own brief cannot justify an omission. */
+export function exception(receipt: Receipt, request: string, signatures: ReadonlySet<string>, quote: unknown) {
+  if (typeof quote !== "string" || quote.length > 200 || !request) return false
+  const note = receipt.report.slice(receipt.report.lastIndexOf("\n\n[EFP check] "))
+  if (note.includes(", mismatch)")) return false
+  const missing = /Review unused argument positions (\d+)\. ([A-Za-z_$][\w$]*)\(/.exec(note)
+  if (!missing) return false
+  const candidates = [...signatures].filter((s) => s.startsWith(missing[2] + "("))
+  if (candidates.length !== 1) return false
+  const arg = candidates[0].slice(missing[2].length + 1, -1).split(",")[Number(missing[1]) - 1]
+  const instruction =
+    /^(?:ignore|do not use|не учитывай|не учитывать|игнорируй)[ \t]+[\x60"']?([a-zA-Z_$][\w$]*)[\x60"']?$/i.exec(
+      quote.trim(),
+    )
+  return !!instruction && instruction[1] === arg && request.split(/[.!?\r\n]+/).some((s) => s.trim() === quote.trim())
+}
+
+export function decide(receipt: Receipt, request: string, signatures: ReadonlySet<string>, call: ToolCall) {
+  const x = call.input
+  if (call.name !== "edit" || call.providerExecuted || call.namespace || !Predicate.isObject(x) || Array.isArray(x))
+    return { error: invalid }
+  if (
+    Object.keys(x).some((key) => !Object.hasOwn(inputSchema.properties, key)) ||
+    typeof x.check !== "string" ||
+    x.check.trim().length < 5 ||
+    x.check.length > 1024
+  )
+    return { error: invalid }
+  if (x.decision === "unresolved") return { error: unresolved }
+  if (x.decision === "keep") return { error: exception(receipt, request, signatures, x.exception) ? kept : unresolved }
+  const { path, oldString, newString } = x
+  if (
+    x.decision !== "correct" ||
+    typeof path !== "string" ||
+    typeof oldString !== "string" ||
+    typeof newString !== "string" ||
+    !matches(receipt, path, oldString) ||
+    newString.trim() === oldString.trim() ||
+    !numericReplacement(newString, receipt.expressionOnly)
+  )
+    return { error: invalid }
+  // Capture primitive values before the hook can mutate its input.
+  const allowed = (name: string, value: unknown) =>
+    name === "edit" &&
+    Predicate.isObject(value) &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 3 &&
+    value.path === path &&
+    value.oldString === oldString &&
+    value.newString === newString
+  return { input: { path, oldString, newString }, allowed }
+}

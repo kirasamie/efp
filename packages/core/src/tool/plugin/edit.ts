@@ -333,6 +333,17 @@ export const Plugin = {
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
               yield* fileWrite.authorize(target, context, preview)
+              const check = yield* Verification.Current
+              if (
+                check?.decision &&
+                (!check.receipt ||
+                  replacements !== 1 ||
+                  !WorkerEdit.atTarget(check.receipt, source, input.oldString, selected[0]))
+              ) {
+                return yield* new ToolFailure({
+                  message: "The confirmed worker target changed or is ambiguous. No correction applied.",
+                })
+              }
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
@@ -341,7 +352,6 @@ export const Plugin = {
                   save: ["*"],
                   ...Permission.invocation(context),
                 })
-                const check = yield* Verification.Current
                 if (
                   readable &&
                   check &&

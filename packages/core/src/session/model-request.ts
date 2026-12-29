@@ -43,6 +43,7 @@ import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { compactRepeatedReads } from "./efp-read-context.js"
 import { duplicateInstructions } from "./efp-worker-edit.js"
+import * as Decision from "./efp-decision.js"
 import * as EfpVerification from "./efp-verification.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
@@ -75,6 +76,8 @@ export type ExecuteError = Tool.Error | Permission.DeclinedError | QuestionTool.
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
   readonly request: LLMRequest
+  /** One local conditional edit, delayed until the complete model response is known. */
+  readonly efpDecision?: boolean
   readonly options: StreamOptions
   /** True once a managed request may have incurred a charge, even if its buffered response never arrives. */
   readonly mayHaveCharged?: () => boolean
@@ -381,6 +384,25 @@ export const layer = Layer.effect(
       const auto = managed && input.efpAuto && kind === "primary"
       const turn = auto ? input.efpTask : undefined
       const task = turn ? EfpVerification.prepare(turn.text, messages, turn.receipt) : undefined
+      // Never restore a hidden, renamed or narrowed tool. Final, tool-free steps stay tool-free.
+      const edit = hooked.get("edit")
+      const decision =
+        task?.receipt?.needsReview &&
+        input.toolChoice === undefined &&
+        edit?.name === "edit" &&
+        JSON.stringify(edit.inputSchema) === JSON.stringify(byName.get("edit")?.inputSchema)
+          ? {
+              receipt: task.receipt,
+              request: messages.some(
+                (m) => m.role === "user" && m.content.some((p) => p.type === "text" && p.text.includes(task.examples)),
+              )
+                ? task.examples
+                : "",
+              signatures: task.signatures,
+              edit,
+            }
+          : undefined
+      const available = decision ? new Map([["edit", decision.edit]]) : hooked
       const system = turn
         ? [
             ...shaped.system,
@@ -412,14 +434,21 @@ export const layer = Layer.effect(
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
         messages: auto ? compactRepeatedReads(messages) : messages,
-        tools: Array.from(hooked, ([name, t]) => ({
-          ...t,
-          name,
-          ...(task?.receipt && t.name === "edit"
-            ? { description: EfpVerification.correctionOnly + " " + t.description }
-            : {}),
-        })),
-        toolChoice: turn?.stalled || turn?.duplicate ? "none" : input.toolChoice,
+        tools: decision
+          ? [{ name: "edit", description: Decision.description, inputSchema: Decision.inputSchema }]
+          : Array.from(hooked, ([name, t]) => ({
+              ...t,
+              name,
+              ...(task?.receipt && t.name === "edit"
+                ? { description: EfpVerification.correctionOnly + " " + t.description }
+                : {}),
+            })),
+        toolChoice:
+          turn?.stalled || turn?.duplicate || turn?.stoppedReview
+            ? "none"
+            : decision
+              ? { type: "required", disableParallelToolUse: true }
+              : input.toolChoice,
         ...generation,
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
       })
@@ -502,6 +531,7 @@ export const layer = Layer.effect(
       return {
         event: shaped,
         request,
+        efpDecision: !!decision,
         mayHaveCharged: () => sent,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
@@ -511,8 +541,18 @@ export const layer = Layer.effect(
         // including declines a tool rethrew and its wrapper attached to a Tool.Error, as Promise
         // plugin tools do.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
-          tools.execute({ ...call, definitions: hooked }).pipe(
-            Effect.provideService(EfpVerification.Current, task),
+          Effect.suspend(() => {
+            if (!decision) return tools.execute({ ...call, definitions: available })
+            const resolved = Decision.decide(decision.receipt, decision.request, decision.signatures, call.call)
+            if (resolved.error !== undefined) return Effect.fail(new Tool.Error({ message: resolved.error }))
+            return tools.execute({
+              ...call,
+              call: { ...call.call, input: resolved.input },
+              definitions: available,
+              allowed: resolved.allowed,
+            })
+          }).pipe(
+            Effect.provideService(EfpVerification.Current, task && decision ? { ...task, decision: true } : task),
             Effect.map((outcome) => {
               if (!task) return outcome
               const name = hooked.get(call.call.name)?.name ?? call.call.name

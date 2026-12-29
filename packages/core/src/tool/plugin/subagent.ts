@@ -270,6 +270,9 @@ export const Plugin = {
                     ? {
                         efpApplied: output.efpApplied,
                         efpReport: output.efpReport,
+                        ...("efpAnchor" in output && typeof output.efpAnchor === "string"
+                          ? { efpAnchor: output.efpAnchor }
+                          : {}),
                         efpExpressionOnly: "efpExpressionOnly" in output && output.efpExpressionOnly === true,
                         efpNeedsReview: "efpNeedsReview" in output && output.efpNeedsReview === true,
                       }

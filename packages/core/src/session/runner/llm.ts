@@ -323,6 +323,7 @@ const layer = Layer.effect(
             // so they keep only what they use.
             Effect.map((prepared) => ({
               request: prepared.request,
+              efpDecision: prepared.efpDecision,
               options: prepared.options,
               mayHaveCharged: prepared.mayHaveCharged,
               retry: prepared.retry,

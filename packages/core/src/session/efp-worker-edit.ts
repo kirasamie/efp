@@ -15,6 +15,7 @@ export type Receipt = {
   readonly child: string
   readonly digest: string
   readonly expressionOnly: boolean
+  readonly anchor?: string
   readonly callID: string
   readonly report: string
   readonly needsReview: boolean
@@ -33,10 +34,46 @@ export function reportDigest(
   expressionOnly: boolean,
   needsReview: boolean,
   report: string,
+  location?: string,
 ) {
   return createHash("sha256")
-    .update(JSON.stringify([child, digest, expressionOnly, needsReview, report]))
+    .update(JSON.stringify([child, digest, expressionOnly, needsReview, report, location]))
     .digest("hex")
+}
+
+/** Bind the unchanged hunk, including indentation and physical position, without publishing any source. */
+function anchor(lines: readonly string[], index: number, row: number) {
+  if (index < 1 || index + 1 >= lines.length || !Number.isSafeInteger(row) || row < 2) return
+  return createHash("sha256")
+    .update(JSON.stringify([row, lines.slice(index - 1, index + 2)]))
+    .digest("hex")
+}
+
+function hunkAnchor(patch: string) {
+  const [header, ...rest] = patch.split("\n")
+  const start = /^-\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(header)
+  if (!start) return
+  const lines = rest.filter((s) => s.startsWith(" ") || s.startsWith("+"))
+  const index = lines.findIndex((s) => s.startsWith("+"))
+  return anchor(
+    lines.map((s) => s.slice(1).replace(/\r$/, "")),
+    index,
+    Number(start[1]) + index,
+  )
+}
+
+/** Called after authorization on the very snapshot used to compute the preview. */
+export function atTarget(receipt: Receipt, source: string, old: string, match: { start: number; end: number }) {
+  if (!receipt.anchor || source.slice(match.start, match.end) !== old) return false
+  const text = old.trim()
+  const at = source.indexOf(text)
+  if (!text || at < 0 || at !== source.lastIndexOf(text) || at !== match.start + old.length - old.trimStart().length)
+    return false
+  const lines = source.split(/\r?\n/)
+  const index = source.slice(0, at).split("\n").length - 1
+  const line = lines[index]?.trim()
+  if (!line || (receipt.expressionOnly ? reportedValue(line, text) !== text : line !== text)) return false
+  return anchor(lines, index, index + 1) === receipt.anchor
 }
 
 /** Bind only a verbatim, single replacement that the worker reported, in a file named in the brief. */
@@ -64,7 +101,11 @@ export function receipt(
   const hunk = file.patch.split("\n@@ ")
   if (hunk.length !== 2 || !hunk[1].split("\n").some((part) => part.startsWith("+") && part.slice(1).trim() === line))
     return
-  return { digest: fingerprint(child, path, target), expressionOnly: !exact }
+  return {
+    digest: fingerprint(child, path, target),
+    expressionOnly: !exact,
+    anchor: needsReview ? hunkAnchor(hunk[1]) : undefined,
+  }
 }
 
 export function onlyReadBack(calls: readonly SessionMessage.AssistantTool[], edit: SessionMessage.AssistantTool) {
@@ -104,8 +145,17 @@ export function recent(messages: readonly SessionMessage.Info[], end = messages.
   if (tool.state.content.length !== 1 || part?.type !== "text" || !part.text || part.text.length > 16384) return
   const expressionOnly = data.efpExpressionOnly === true
   const needsReview = data.efpNeedsReview === true
-  if (data.efpReport !== reportDigest(child, digest, expressionOnly, needsReview, part.text)) return
-  return { child, digest, expressionOnly, callID: tool.id, report: part.text, needsReview }
+  const anchor = typeof data.efpAnchor === "string" ? data.efpAnchor : undefined
+  if (data.efpReport !== reportDigest(child, digest, expressionOnly, needsReview, part.text, anchor)) return
+  return { child, digest, expressionOnly, anchor, callID: tool.id, report: part.text, needsReview }
+}
+
+export function matches(receipt: Receipt, path: string, target: string) {
+  return (
+    target.length <= 1024 &&
+    !/[\r\n]/.test(target) &&
+    fingerprint(receipt.child, path, target.trim()) === receipt.digest
+  )
 }
 
 export function repeats(
@@ -113,15 +163,7 @@ export function repeats(
   input: { path: string; newString: string; replaceAll?: boolean },
 ) {
   // A reported expression never certifies a whole-line replacement.
-  if (
-    !receipt ||
-    receipt.expressionOnly ||
-    input.replaceAll ||
-    input.newString.length > 1024 ||
-    /[\r\n]/.test(input.newString)
-  )
-    return false
-  return fingerprint(receipt.child, input.path, input.newString.trim()) === receipt.digest
+  return !!receipt && !receipt.expressionOnly && !input.replaceAll && matches(receipt, input.path, input.newString)
 }
 
 /** Called only when the old text is absent and the caller may read this file. */

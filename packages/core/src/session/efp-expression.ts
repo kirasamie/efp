@@ -85,6 +85,19 @@ function calculate(source: string, values: ReadonlyMap<string, number>) {
   if (at === tokens.length && Number.isFinite(value)) return { value, used }
 }
 
+/** Reject executable syntax even if a model attempts to add it in a corrective edit. */
+export function numericReplacement(value: string, expressionOnly: boolean) {
+  if (value.length > 1024 || /[\r\n\u2028\u2029]/.test(value)) return false
+  const body = value.trim()
+  if (!expressionOnly && !/^return[ \t]/.test(body)) return false
+  const expression = returnExpression(expressionOnly ? "return " + body : body, [])
+  if (!expression) return false
+  const names = tokenize(expression)?.filter((x) => identifier.test(x))
+  if (!names) return false
+  const values = new Map(Array.from(new Set(names), (key, i) => [key, i + 1]))
+  return !!calculate(expression, values)
+}
+
 /** Only explicit numeric examples from the task or the caller's independent brief can become inputs. */
 function examples(text: string, name: string, size: number) {
   const cases = new Map<string, { args: number[]; expected?: number }>()

@@ -41,6 +41,7 @@ export const stalledInstructions =
   "Two edits of the same text failed without progress. Tools are now disabled. Report the last confirmed result and any unresolved issues. Do not claim the rejected edits changed a file."
 
 type Task = {
+  readonly decision?: boolean
   readonly receipt?: WorkerEdit.Receipt
   readonly examples: string
   readonly signatures: ReadonlySet<string>
@@ -56,6 +57,7 @@ export type Turn = {
   readonly worker: boolean
   readonly stalled: boolean
   readonly duplicate: boolean
+  readonly stoppedReview: boolean
   readonly receipt?: WorkerEdit.Receipt
 }
 
@@ -118,9 +120,17 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
   // Don't sample partial examples from long requests. The loop guard is independent of parsing.
   const text = request.text.length <= 16384 ? request.text : ""
   const worker = !!request.efpModelPin.autoWorker
+  const last = messages.at(-1)
+  const review =
+    !worker &&
+    last?.type === "assistant" &&
+    last.content.some(
+      (part) => part.type === "tool" && !part.executed && part.name === "edit" && part.state.status === "error",
+    )
   return {
     text,
     worker,
+    stoppedReview: !!review && WorkerEdit.recent(messages, messages.length - 1)?.needsReview === true,
     stalled: repeatedFailedEdit(messages),
     duplicate: !worker && WorkerEdit.skipped(messages),
     receipt: worker ? undefined : WorkerEdit.recent(messages),
@@ -262,7 +272,15 @@ export function verifyWorker(
     output,
     ...(applied
       ? {
-          efpReport: WorkerEdit.reportDigest(child, applied.digest, applied.expressionOnly, needsReview, output),
+          efpReport: WorkerEdit.reportDigest(
+            child,
+            applied.digest,
+            applied.expressionOnly,
+            needsReview,
+            output,
+            applied.anchor,
+          ),
+          ...(applied.anchor ? { efpAnchor: applied.anchor } : {}),
           efpApplied: applied.digest,
           efpExpressionOnly: applied.expressionOnly,
           efpNeedsReview: needsReview,
