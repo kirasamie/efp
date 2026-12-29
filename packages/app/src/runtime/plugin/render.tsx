@@ -161,6 +161,15 @@ export function PluginLinks(props: ParentProps<{ session: MountedSession; active
   const host = usePluginHost()
   const markdown = useMarkdown()
   const desktop = usePlatform().platform === "desktop"
+  const language = useLanguage()
+
+  /** Cached timelines must never open a file from the workspace that replaced them. */
+  const openProjectFile = (sessionID: string, href: string) => {
+    if (!props.active || props.session.id !== sessionID) return
+
+    if (!host.links.open({ href, exact: true, session: props.session }))
+      showToast({ variant: "error", title: language.t("efp.media.unavailable") })
+  }
 
   // Checks untracked: markdown calls this inside its render effect, which must not follow the routed session.
   const localFileExists = createLinkCheck(
@@ -173,6 +182,7 @@ export function PluginLinks(props: ParentProps<{ session: MountedSession; active
       appLinks={desktop}
       readImage={markdown?.readImage}
       openLocalFile={(href) => void host.links.open({ href, session: props.session })}
+      openProjectFile={props.active ? openProjectFile : undefined}
       localFileExists={localFileExists}
       codeBlocks={inner.codeBlocks}
     >

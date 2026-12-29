@@ -6,7 +6,7 @@ import { completeCodeSessions, validCodeAssignments, validCodeSessionPrefix, typ
 import { allowsDocumentationOnly, CodeTaskPlan, CodeTaskReview, isDocumentation, relevantCodePaths } from "./code-task-plan"
 import { type CodeWorkspace, previousCodeSource, withCodeWorkspace } from "./code-workspace"
 import type { ProviderTextConfig, ProviderTextOptions } from "./provider-text"
-import { CodeRuntime, type CodeHostOptions } from "./code-runtime"
+import { CodeRuntime, CodeRuntimeError, type CodeHostOptions } from "./code-runtime"
 import { codeReading, codeUsage, meteredSessions } from "./code-usage"
 import { allowedPaths, assignedSources, batchSources, CodeFailure, planBatch, proposeBatch, type CodeGenerate } from "./code-batch"
 
@@ -110,7 +110,7 @@ export const runCodeExecution = Effect.fnUntraced(function* (
   run: WorkflowRun,
   receipt: CodeReceipt,
   config: ProviderTextConfig,
-  progress: (update: CodeProgress) => Effect.Effect<boolean, unknown>,
+  progress: (update: CodeProgress) => Effect.Effect<boolean | string, unknown>,
   retained: (receipt: CodeReceipt) => void,
   checkpoint: (entry: CodeCheckpoint) => Effect.Effect<boolean, unknown>,
   saved?: CodeCheckpoint,
@@ -185,12 +185,15 @@ export const runCodeExecution = Effect.fnUntraced(function* (
         const reply = await Effect.runPromise(Effect.result(agent.send({
           role: phase === "analysing" ? "decision" : phase === "editing" ? "developer" : "reviewer",
           directory: workspace.directory, text, system, output, maxTokens, workerIndex,
-          account: (measured) => {
-            const reading = measured ? codeReading(measured) : undefined
-            usage = codeUsage(usage, !measured, reading)
-            phaseUsage[phase] = codeUsage(phaseUsage[phase], !measured, reading)
+          account: (charge) => {
+            const reading = charge.kind === "settle" && charge.usage ? codeReading(charge.usage) : undefined
+            usage = codeUsage(usage, charge.kind === "dispatch", reading)
+            phaseUsage[phase] = codeUsage(phaseUsage[phase], charge.kind === "dispatch", reading)
             if (sessions && reading) sessions = meteredSessions(sessions, sessions, reading)
-            return Effect.asVoid(progress({ phase, usage, phaseUsage, subtasks, sessions, review }))
+            return progress({ phase, usage, phaseUsage, subtasks, sessions, review, charge }).pipe(
+              Effect.mapError(() => new CodeRuntimeError({ code: "opencode-incomplete" })),
+              Effect.flatMap((result) => typeof result === "string" ? Effect.fail(new CodeRuntimeError({ code: result })) : Effect.void),
+            )
           },
           record: (value) => {
             sessions = meteredSessions(value, sessions)

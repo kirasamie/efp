@@ -4,6 +4,8 @@ import type {
   ProviderCatalogResult,
   ProviderCatalogSnapshot,
   ProviderDirectory,
+  ProviderAgentRequest,
+  ProviderAgentLibrary,
   ProviderRoutingSave,
   ProviderProfile,
   ProviderSave,
@@ -46,6 +48,10 @@ export type FatalRendererErrorLog = {
 type PlatformBase = {
   /** Available only after the Web gateway has paired this browser with one server and project. */
   efpWeb?: {
+    shared?: boolean
+    managed?: boolean
+    logout?: () => Promise<void>
+    activity?: () => { dirty: boolean; writing: boolean }
     origin: string
     directory: string
     scope: string
@@ -56,8 +62,11 @@ type PlatformBase = {
   setVoiceCallActive?(active: boolean): Promise<void>
   /** Local AI API settings, available in the EFP desktop only. */
   efpProvider?: {
+    /** Opens the existing loopback gateway in an isolated client, without sharing provider credentials. */
+    openLocalWeb?(): Promise<void>
     directory?(): Promise<ProviderDirectory>
     saveRouting?(input: ProviderRoutingSave): Promise<ProviderDirectory>
+    agentProfiles?(input: ProviderAgentRequest): Promise<ProviderAgentLibrary>
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>

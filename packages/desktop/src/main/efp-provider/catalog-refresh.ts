@@ -30,6 +30,22 @@ export function catalogSuccess(
   }
 }
 
+/** Keep the last list for display and explicitly invalidate it for new recommendations and approvals. */
+export function catalogFailure(
+  revision: string, lastFailure: ProviderFailure, attemptedAt: number, previous: ProviderCatalogSnapshot | null,
+): ProviderCatalogSnapshotData {
+  const retry = previous?.lastFailure
+    ? Math.min(maximumRetry, 2 * (previous.nextAttemptAt - previous.attemptedAt))
+    : initialRetry
+  return {
+    revision, lastFailure, attemptedAt, nextAttemptAt: attemptedAt + retry,
+    models: previous?.models ?? [],
+    refreshedAt: previous?.refreshedAt ?? null,
+    addedIds: previous?.addedIds ?? [],
+    unavailableIds: previous?.unavailableIds ?? [],
+  }
+}
+
 /** Attempts a due catalog read and keeps the most recent successful result when the API fails. */
 export const refreshCatalogSnapshot = Effect.fnUntraced(function* (
   revision: string,
@@ -49,19 +65,7 @@ export const refreshCatalogSnapshot = Effect.fnUntraced(function* (
   const attemptedAt = yield* Clock.currentTimeMillis
   if (Result.isFailure(result)) {
     if (result.failure === "stale-profile" || result.failure === "not-configured") return
-    const retry = previous?.lastFailure
-      ? Math.min(maximumRetry, 2 * (previous.nextAttemptAt - previous.attemptedAt))
-      : initialRetry
-    yield* store.replace({
-      revision,
-      models: previous?.models ?? [],
-      refreshedAt: previous?.refreshedAt ?? null,
-      attemptedAt,
-      nextAttemptAt: attemptedAt + retry,
-      lastFailure: result.failure,
-      addedIds: previous?.addedIds ?? [],
-      unavailableIds: previous?.unavailableIds ?? [],
-    })
+    yield* store.replace(catalogFailure(revision, result.failure, attemptedAt, previous))
     return
   }
 

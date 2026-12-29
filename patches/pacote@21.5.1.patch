@@ -56,3 +56,47 @@ index 8518bff9e202a61cd4451d184b74015b43f24ad0..f46620d77c8ee336c20c1c93916307ec
    }
  }
  
+diff --git a/lib/dir.js b/lib/dir.js
+--- a/lib/dir.js
++++ b/lib/dir.js
+@@ -80,4 +80,4 @@
+       })
+-      .then(files => tar.c(tarCreateOptions(this.package), files)
+-        .on('error', er => stream.emit('error', er)).pipe(stream))
++      .then(files => require('node:stream').Readable.fromWeb(tar.c(tarCreateOptions(this.package), files))
++        .on('error', er => stream.emit('error', er)).pipe(stream))
+       .catch(er => stream.emit('error', er))
+diff --git a/lib/fetcher.js b/lib/fetcher.js
+--- a/lib/fetcher.js
++++ b/lib/fetcher.js
+@@ -384,23 +384,8 @@
+-  #extract (dest, tarball) {
+-    const extractor = tar.x(this.#tarxOptions({ cwd: dest }))
+-    const p = new Promise((resolve, reject) => {
+-      extractor.on('end', () => {
+-        resolve({
+-          resolved: this.resolved,
+-          integrity: this.integrity && String(this.integrity),
+-          from: this.from,
+-        })
+-      })
+-
+-      extractor.on('error', er => {
+-        log.warn('tar', er.message)
+-        log.silly('tar', er)
+-        reject(er)
+-      })
+-
+-      tarball.on('error', er => reject(er))
+-    })
+-
+-    tarball.pipe(extractor)
+-    return p
++  async #extract (dest, tarball) {
++    await tar.x({ ...this.#tarxOptions({ cwd: dest }), input: tarball })
++    return {
++      resolved: this.resolved,
++      integrity: this.integrity && String(this.integrity),
++      from: this.from,
++    }
+   }

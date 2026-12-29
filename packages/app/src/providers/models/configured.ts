@@ -1,4 +1,6 @@
 import { createEffect, createMemo, on } from "solid-js"
+import { efpDesktopAutoModelId, efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import { useModels } from "./models"
 import { useData, useServer } from "@/runtime/server/current"
 import { ServerConnection } from "@/runtime/server/registry"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -10,6 +12,7 @@ export function useConfiguredModel() {
   const location = useWorkspaceLocation()
   const server = useServerSDK()
   const platform = usePlatform()
+  const models = useModels()
   const managed = ServerConnection.builtin(useServer().conn) ? platform.efpProviderConnection : undefined
   createEffect(
     on(
@@ -35,6 +38,13 @@ export function useConfiguredModel() {
 
   return Object.assign(model, {
     ready: () => documents() !== undefined && managed?.state() !== "checking",
-    desktop: () => managed?.preferred(),
+    // Both the new composer and open sessions consult this only after checking explicit choices.
+    desktop: () => {
+      if (!platform.efpWeb?.managed || location().directory !== platform.efpWeb.directory) return managed?.preferred()
+      for (const effort of ["standard", "low", "high"] as const) {
+        const preferred = { providerID: efpDesktopProviderId, modelID: efpDesktopAutoModelId(effort) }
+        if (models.find(preferred)) return preferred
+      }
+    },
   })
 }

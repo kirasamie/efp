@@ -139,6 +139,8 @@ export interface Resolved {
   readonly transport?: Provider.Transport
   /** A private per-model HTTP transport supplied by a trusted runtime. */
   readonly fetch?: typeof globalThis.fetch
+  /** Private managed transports can assign a trusted billing scope before request hooks run. */
+  readonly fetchForSession?: EfpDesktopModel["fetchForSession"]
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
 }
@@ -579,6 +581,7 @@ export const layer = Layer.effect(
           cost: selected.cost,
           limit: selected.limit,
           fetch: connection.fetch,
+          fetchForSession: connection.fetchForSession,
           transport: "http" as const,
         }
       }

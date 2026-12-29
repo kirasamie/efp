@@ -62,6 +62,7 @@ export function codePhaseLabel(phase: CodeExecution["phase"]) {
 
 /** A pause request becomes a pause only when the server confirms the checkpoint. */
 export function codeStatus(receipt: CodeExecution, operation?: CodeOperation) {
+  if (operation === "estimate") return "Рассчитываем верхнюю границу расхода…"
   if (operation === "stop") return "Останавливается подготовка правки…"
   if (operation === "resume") return "Возобновляется подготовка правки…"
   if (operation === "pause" || (receipt.status === "running" && receipt.pauseRequested)) return "Пауза после текущего шага"

@@ -15,6 +15,7 @@ interface Connection {
   readonly revision: string
   readonly baseURL: string
   readonly fetch: typeof globalThis.fetch
+  readonly fetchForSession?: EfpDesktopModel["fetchForSession"]
   readonly media?: EfpDesktopModel["media"]
   readonly permits: (id: string, variant?: string) => boolean
   readonly route: (effort: EfpDesktopEffort) => {
@@ -58,6 +59,7 @@ export function desktopPolicy(model?: EfpDesktopModel): Policy {
         revision: model.revision,
         baseURL: efpDesktopModelUrl,
         fetch: model.fetch,
+        fetchForSession: model.fetchForSession,
         media: model.media,
         permits: (id, variant) =>
           (id === model.modelId || model.modelIds?.includes(id) === true) &&
