@@ -17,6 +17,7 @@ type Bootstrap = {
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
   readonly autoReviewModels?: EfpDesktopAutoModels
+  readonly chatOnly?: true
 }
 
 /** Keeps chat and media on separate fixed routes of the authenticated Desktop broker. */
@@ -64,7 +65,7 @@ export function createEfpDesktopModel(
     autoModels: bootstrap.autoModels,
     autoWorkerModels: bootstrap.autoWorkerModels,
     autoReviewModels: bootstrap.autoReviewModels,
-    media: (body, signal) =>
+    media: bootstrap.chatOnly ? undefined : (body, signal) =>
       fetch(broker.origin + "/v1/efp/media", {
         method: "POST",
         headers: {
@@ -85,7 +86,7 @@ export function createEfpDesktopModel(
 }
 
 /** Lists only approved physical models and assigned Auto aliases without exposing broker capabilities. */
-export function desktopProviderConfig(options: Pick<EfpDesktopModel, "modelId" | "modelIds" | "autoModels">, policy?: string) {
+export function desktopProviderConfig(options: Pick<EfpDesktopModel, "modelId" | "modelIds" | "autoModels" | "media">, policy?: string) {
   const efforts = { low: "Low", standard: "Standard", high: "High" }
   const physical = [options.modelId, ...(options.modelIds ?? [])]
   const aliases = efpDesktopEfforts.flatMap((effort) => {
@@ -103,7 +104,7 @@ export function desktopProviderConfig(options: Pick<EfpDesktopModel, "modelId" |
     ...restrictions,
     providers: {
       [efpDesktopProviderId]: {
-        name: "EFP Desktop API",
+        name: policy !== undefined && !options.media ? "EFP Web API" : "EFP Desktop API",
         package: "@opencode/ai/providers/openai-compatible",
         settings: { baseURL: efpDesktopModelUrl },
         models: Object.fromEntries(

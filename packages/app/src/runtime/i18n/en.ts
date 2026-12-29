@@ -24,6 +24,8 @@ export const dict = {
   "efp.web.drafts.copying": "Copying drafts…",
   "efp.web.drafts.failed": "Could not confirm the copy. The originals are safe. Close other tabs for this project and try again, or continue separately.",
   "efp.web.managed": "Models and Auto assignments come from Desktop. Restart the shared workspace after changing them.",
+  "efp.web.budget": "The server sets models and Auto assignments. Each chat and its subtasks share a limit of {{limit}} {{currency}}.",
+  "efp.web.spendingFailed": "Could not read the spending estimate. Refresh to try again.",
   "efp.web.signout": "Sign out of this tab",
   "efp.web.unsaved": "Save your edits and wait for pending writes before signing out.",
   "efp.web.redirect": "Signing in will reload this tab. Continue only if you have saved your work.",

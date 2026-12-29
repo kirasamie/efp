@@ -8,7 +8,8 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { webChannel } from "../release"
-import { webProfile } from "./profile"
+import { databasePath, webProfile } from "./profile"
+export { databasePath } from "./profile"
 
 /** The only information safe to print on failure, without paths, SQLite details or chat text. */
 export class Blocked extends Schema.TaggedError<Blocked>()("MigrationBlocked", { message: Schema.String }) {}
@@ -64,11 +65,6 @@ export function desktop(profile: Profiles) {
     requireSafe(!contains(source, other) && !contains(other, source), "Папки профилей и проекта должны быть раздельны.")
   }
   return databasePath(source)
-}
-
-/** Both launchers use the EFP storage channel inside their own XDG data directory. */
-export function databasePath(home: string) {
-  return path.join(home, "data", "opencode", "opencode-efp.db")
 }
 
 /** Do not follow links or write through files shared with another profile. */

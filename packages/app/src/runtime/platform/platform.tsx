@@ -10,7 +10,7 @@ import type {
   ProviderProfile,
   ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
-import type { EfpWebHistory } from "@opencode/schema/efp-web"
+import type { EfpWebHistory, EfpWebSpending } from "@opencode/schema/efp-web"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
@@ -52,6 +52,7 @@ type PlatformBase = {
     history?: EfpWebHistory
     shared?: boolean
     managed?: boolean
+    spending?: (signal: AbortSignal) => Promise<EfpWebSpending>
     logout?: () => Promise<void>
     activity?: () => { dirty: boolean; writing: boolean }
     origin: string

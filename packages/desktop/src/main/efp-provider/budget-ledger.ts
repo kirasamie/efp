@@ -25,16 +25,23 @@ const receipt = Schema.decodeUnknownSync(ProviderSpending)
 const validID = /^ses_[a-zA-Z0-9_-]{1,128}$/
 const digest = (id: string) => createHash("sha256").update(id).digest("hex")
 
+// Core reserves unprefixed names for its own migrations. Desktop has an existing, separate ledger.
+const tableNames = {
+  desktop: { sessions: "efp_budget_sessions", requests: "efp_budget_requests", index: "efp_budget_root" },
+  web: { sessions: "_efp_budget_sessions", requests: "_efp_budget_requests", index: "_efp_budget_root" },
+} as const
+type Tables = (typeof tableNames)[keyof typeof tableNames]
+
 /** Bind children to a previously admitted parent or to the root independently verified by Core. */
-function resolveRoot(db: DatabaseSync, context: BudgetContext): string {
+function resolveRoot(db: DatabaseSync, context: BudgetContext, tables: Tables): string {
   const { session, parent } = context
   if (!validID.test(session) || (parent !== undefined && (!validID.test(parent) || parent === session)) ||
       (context.root !== undefined && (!parent || !validID.test(context.root) || context.root === session)))
     throw new BudgetBlock("budget-history")
-  const lookup = db.prepare("SELECT root, parent FROM efp_budget_sessions WHERE id=?")
+  const lookup = db.prepare(`SELECT root, parent FROM ${tables.sessions} WHERE id=?`)
   const id = digest(session)
   const owner = parent === undefined ? null : digest(parent)
-  const trusted = context.root && resolveRoot(db, { session: context.root })
+  const trusted = context.root && resolveRoot(db, { session: context.root }, tables)
   const prior = lookup.get(id)
   if (prior) {
     if (prior.parent !== owner || typeof prior.root !== "string" || (trusted && prior.root !== trusted))
@@ -43,7 +50,7 @@ function resolveRoot(db: DatabaseSync, context: BudgetContext): string {
   }
   const root = owner === null ? id : lookup.get(owner)?.root ?? trusted
   if (typeof root !== "string" || (trusted && root !== trusted)) throw new BudgetBlock("budget-history")
-  db.prepare("INSERT INTO efp_budget_sessions (id, parent, root, label) VALUES (?,?,?,?)")
+  db.prepare(`INSERT INTO ${tables.sessions} (id, parent, root, label) VALUES (?,?,?,?)`)
     .run(id, owner, root, session.slice(-12))
   return root
 }
@@ -62,7 +69,8 @@ export function withProviderTransaction<A>(db: DatabaseSync, run: () => A) {
 }
 
 /** No request body or credential is stored. Incomplete calls from another process stay fully reserved. */
-export function budgetLedger(database: BudgetDatabase) {
+export function budgetLedger(database: BudgetDatabase, store: "desktop" | "web" = "desktop") {
+  const tables = store === "web" ? tableNames.web : tableNames.desktop
   const owner = randomUUID()
   let writeFailed = false
   const use = <A>(run: (db: DatabaseSync) => A) => {
@@ -71,16 +79,16 @@ export function budgetLedger(database: BudgetDatabase) {
     return value
   }
   const prepare = () => use(db => {
-    db.exec(`CREATE TABLE IF NOT EXISTS efp_budget_sessions (
+    db.exec(`CREATE TABLE IF NOT EXISTS ${tables.sessions} (
       id TEXT PRIMARY KEY, parent TEXT, root TEXT NOT NULL, label TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS efp_budget_requests (
+    CREATE TABLE IF NOT EXISTS ${tables.requests} (
       id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, currency TEXT NOT NULL,
       ceiling INTEGER NOT NULL CHECK(ceiling >= 0),
       state TEXT NOT NULL CHECK(state IN ('pending','settled','uncertain')),
       cost INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0
     );
-    CREATE INDEX IF NOT EXISTS efp_budget_root ON efp_budget_requests(root)`)
+    CREATE INDEX IF NOT EXISTS ${tables.index} ON ${tables.requests}(root)`)
     return true
   })
 
@@ -90,7 +98,7 @@ export function budgetLedger(database: BudgetDatabase) {
       SUM(r.input) AS input, SUM(r.output) AS output,
       SUM(CASE WHEN r.state = 'settled' THEN 0 ELSE r.ceiling END) AS reserved,
       MAX(CASE WHEN r.state='uncertain' OR (r.state='pending' AND r.owner<>?) THEN 1 ELSE 0 END) AS uncertain
-      FROM efp_budget_requests r JOIN efp_budget_sessions s ON r.root=s.id
+      FROM ${tables.requests} r JOIN ${tables.sessions} s ON r.root=s.id
       WHERE r.root=? GROUP BY r.root, s.label`).get(owner, root)
     if (!totals) return
     const limit = scaled(policy.limit, 1_000_000)
@@ -107,7 +115,7 @@ export function budgetLedger(database: BudgetDatabase) {
   }
 
   const recent = (policy: ProviderBudget) => use(db => {
-    const rows = db.prepare("SELECT root FROM efp_budget_requests GROUP BY root ORDER BY MAX(rowid) DESC LIMIT 8").all()
+    const rows = db.prepare(`SELECT root FROM ${tables.requests} GROUP BY root ORDER BY MAX(rowid) DESC LIMIT 8`).all()
     return rows.map(row => {
       if (typeof row.root !== "string") throw new BudgetBlock("budget-history")
       const total = summary(db, row.root, policy)
@@ -121,13 +129,13 @@ export function budgetLedger(database: BudgetDatabase) {
     if (!Number.isSafeInteger(ceiling) || ceiling < 0) throw new BudgetBlock("budget-pricing")
     const id = randomUUID()
     use(db => withProviderTransaction(db, () => {
-      const root = resolveRoot(db, context)
+      const root = resolveRoot(db, context, tables)
       const prior = summary(db, root, policy)
       if (prior && prior.currency !== policy.currency) throw new BudgetBlock("budget-history")
       if (prior?.uncertain) throw new BudgetBlock("budget-unknown")
       if (ceiling > (prior?.remainingMicros ?? scaled(policy.limit, 1_000_000)))
         throw new BudgetBlock("budget-exhausted")
-      db.prepare(`INSERT INTO efp_budget_requests (id, root, owner, currency, ceiling, state)
+      db.prepare(`INSERT INTO ${tables.requests} (id, root, owner, currency, ceiling, state)
         VALUES (?, ?, ?, ?, ?, 'pending')`).run(id, root, owner, policy.currency, ceiling)
       return true
     }))
@@ -144,7 +152,7 @@ export function budgetLedger(database: BudgetDatabase) {
       try {
         use(db => withProviderTransaction(db, () => {
           if (record && !settled) throw new BudgetBlock("budget-unknown")
-          const updated = db.prepare(`UPDATE efp_budget_requests SET state=?, cost=?, input=?, output=?
+          const updated = db.prepare(`UPDATE ${tables.requests} SET state=?, cost=?, input=?, output=?
             WHERE id=? AND owner=? AND state=?`).run(settled ? "settled" : "uncertain",
             settled?.micros ?? 0, settled?.input ?? 0, settled?.output ?? 0, id, owner, done ?? "pending")
           if (updated.changes !== 1) throw new BudgetBlock("budget-unavailable")

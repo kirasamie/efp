@@ -4,7 +4,6 @@ import {
   type ProviderDirectory,
   type ProviderModel,
   type ProviderProfile,
-  type ProviderSpending,
 } from "@opencode/schema/efp-desktop-provider"
 import { Button } from "@opencode/ui/button"
 import { TextField } from "@opencode/ui/text-field"
@@ -13,6 +12,7 @@ import { Schema } from "effect"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
+import { RecentSpending } from "./efp-recent-spending"
 
 const currencyValid = Schema.is(ProviderBudget.fields.currency)
 const limitValid = Schema.is(ProviderBudget.fields.limit)
@@ -403,56 +403,5 @@ export function EfpProviderBudget(props: {
         </Show>
       </Show>
     </div>
-  )
-}
-
-/** These are local calculations and reservations, including unknown outcomes held against the limit. */
-function RecentSpending(props: { rows: readonly ProviderSpending[]; currency?: string; money: (micros: number) => string }) {
-  const language = useLanguage()
-  const counts = createMemo(() => new Intl.NumberFormat(language.locale()))
-  return (
-    <details
-      class="text-11-regular text-v2-text-text-weak"
-      data-component="efp-budget-spending"
-      open={props.rows.some((row) => row.uncertain)}
-    >
-      <summary class="cursor-pointer text-12-medium text-v2-text-text-base">
-        {language.t("settings.efpProvider.budgetRecent")}
-      </summary>
-      <ul class="mt-1 flex flex-col gap-1 tabular-nums">
-        <For each={props.rows.slice(0, 8)}>
-          {(row) => (
-            <li class="border-t border-v2-border-border-base py-1">
-              <p class="text-v2-text-text-base">
-                {language.t(
-                  row.currency === props.currency
-                    ? "settings.efpProvider.budgetSession"
-                    : "settings.efpProvider.budgetHistoryCurrency",
-                  {
-                    session: row.session,
-                    currency: row.currency,
-                    remaining: props.money(row.remainingMicros),
-                    limit: props.money(row.limitMicros),
-                  },
-                )}
-              </p>
-              <p>{language.t("settings.efpProvider.budgetCharges", {
-                calculated: props.money(row.calculatedMicros),
-                reserved: props.money(row.reservedMicros),
-                currency: row.currency,
-              })}</p>
-              <p>{language.t("settings.efpProvider.budgetTokens", {
-                requests: counts().format(row.requests),
-                input: counts().format(row.inputTokens),
-                output: counts().format(row.outputTokens),
-              })}</p>
-              <Show when={row.uncertain}>
-                <p class="text-v2-state-fg-danger">{language.t("settings.efpProvider.budgetUnknown")}</p>
-              </Show>
-            </li>
-          )}
-        </For>
-      </ul>
-    </details>
   )
 }

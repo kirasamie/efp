@@ -49,6 +49,14 @@ export function checkout() {
       "script/efp/dev.mjs",
       "script/efp/docker",
       "packages/core/script/efp",
+      "packages/cli/src/services/efp-broker-bootstrap.ts",
+      "packages/cli/src/services/efp-desktop-model.ts",
+      "packages/schema/src/efp-web.ts",
+      "packages/desktop/src/main/efp-provider",
+      "packages/schema/src/efp-desktop-provider.ts",
+      "packages/schema/src/efp-desktop-runtime.ts",
+      "packages/schema/src/efp-workflow-budget.ts",
+      "packages/util/src/efp-budget.ts",
     )
   )
     throw new Error()

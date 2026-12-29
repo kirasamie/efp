@@ -8,3 +8,8 @@ export function webProfile(root: string) {
   const scope = createHash("sha256").update(root).digest("hex").slice(0, 32)
   return { scope, home: resolve(base, "EFP", "web", scope) }
 }
+
+/** Both launchers use the EFP storage channel inside their own XDG data directory. */
+export function databasePath(home: string) {
+  return join(home, "data", "opencode", "opencode-efp.db")
+}

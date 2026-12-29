@@ -1,4 +1,4 @@
-import { EfpWebHistory } from "@opencode/schema/efp-web"
+import { EfpWebHistory, EfpWebSpending } from "@opencode/schema/efp-web"
 import { Context, Effect, Layer, Schema } from "effect"
 import { createSignal } from "solid-js"
 import type { Platform } from "./platform"
@@ -19,6 +19,7 @@ const Session = Schema.Struct({
 const Version = Schema.Struct({ revision: Schema.String, protocol: Schema.Int })
 
 const decodeVersion = Schema.decodeUnknownPromise(Version)
+const decodeSpending = Schema.decodeUnknownPromise(EfpWebSpending, { onExcessProperty: "error" })
 
 const Proof = Schema.Struct({ proof: Schema.String.check(Schema.isPattern(/^[\w-]{32}$/)) })
 
@@ -102,7 +103,7 @@ export function createWebLink(expired: () => void) {
       target.origin !== origin ||
       !proof ||
       (!target.pathname.startsWith("/api/") &&
-        !["/efp/version", "/efp/session", "/efp/logout"].includes(target.pathname))
+        !["/efp/version", "/efp/session", "/efp/logout", "/efp/spending"].includes(target.pathname))
     )
       throw new Error("Unpaired destination")
     const headers = new Headers(request.headers)
@@ -226,6 +227,11 @@ export function createWebLink(expired: () => void) {
 
   return {
     layer,
+    async spending(signal: AbortSignal) {
+      const response = await send("/efp/spending", { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) })
+      if (!response.ok) throw new Error("offline")
+      return decodeSpending(await response.json())
+    },
     async logout() {
       const result = await send("/efp/logout", { method: "POST", signal: AbortSignal.timeout(8_000) })
       if (!result.ok && result.status !== 401) throw new Error("offline")

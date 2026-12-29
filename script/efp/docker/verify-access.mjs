@@ -4,8 +4,9 @@ import { randomBytes, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
 import { localEngine, localEnvironment } from "./engine.mjs"
+import { chat, verifyChat } from "./verify-chat.mjs"
 
-/** Continue the existing disposable restore scenario. No accounts, source credentials or model traffic. */
+/** Continue the existing disposable restore scenario. No real accounts, secrets or external model traffic. */
 export async function verifyAccess({ compose, request, pair, workflow, web, client }) {
   const name = process.env.COMPOSE_PROJECT_NAME
   assert.equal(process.env.GITHUB_ACTIONS, "true")
@@ -50,7 +51,7 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
   }
   const up = (...args) => execFileSync("docker", ["compose", "up", "-d", "--no-build", ...args], { timeout: 210000 })
   up()
-  for (const service of ["web", "workflow"]) {
+  async function ready(service) {
     for (let n = 0; ; n++) {
       const probe = spawnSync(
         "docker",
@@ -62,6 +63,8 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
       await delay(500)
     }
   }
+  await ready("web")
+  await ready("workflow")
 
   function send(service, data, expect) {
     const input = JSON.stringify(data)
@@ -76,12 +79,14 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
     if (expect === "closed") assert.ok(result.stderr.includes("not waiting"))
   }
   send("web", { github: { client: "offline", secret: github } }, "invalid")
+  send("web", { chat: { ...chat, key: github } }, "invalid")
+  send("web", { ...registration, chat: { ...chat, autoModels: { high: "unpriced" } } }, "invalid")
   send("workflow", { ...access, developer: { key: developer } }, "invalid")
   send("workflow", { ...access, decision: { ...access.decision, baseURL: "https:///v1" } }, "invalid")
   for (const url of [web + "/efp/login", workflow + "/health"]) {
     await assert.rejects(fetch(url, { signal: AbortSignal.timeout(3000) }))
   }
-  send("web", registration, "accepted")
+  send("web", { ...registration, chat }, "accepted")
   send("workflow", access, "accepted")
   up("--wait", "--wait-timeout", "180")
   send("web", registration, "closed")
@@ -101,7 +106,19 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
     assert.equal(query.get("client_id"), owner.client)
     assert.equal(query.get("redirect_uri"), web + "/efp/oauth/" + service + "/callback")
   }
-  await pair()
+  await verifyChat({
+    compose,
+    request,
+    pair,
+    web,
+    async restart() {
+      clean(compose("logs", "--no-color", "web"))
+      up("--force-recreate", "--no-deps", "web")
+      await ready("web")
+      send("web", { chat }, "accepted")
+      up("--wait", "--wait-timeout", "180", "--no-deps", "web")
+    },
+  })
   const repository = await (await request(workflow, "/api/efp/repository", { headers: client })).json()
   const run = await (
     await request(workflow, "/api/efp/runs", {

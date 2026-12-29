@@ -46,6 +46,9 @@ function options() {
     throw new Error("Use a canonical HTTPS origin behind a trusted reverse proxy.")
   const baseURL = values["model-url"]
   const desktop = values["desktop-stdio"] === true
+  if (container && process.env.EFP_OPERATOR_INPUT === "1" &&
+      (baseURL !== undefined || values.model !== undefined || values.tools))
+    throw new Error("Operator input cannot be combined with a local relay.")
   if (
     container &&
     (process.platform !== "linux" || !existsSync("/.dockerenv") || desktop || values.origin !== undefined ||
@@ -131,20 +134,29 @@ async function start() {
   const operator = input.container
     ? await containerAccess("web", (body) => readWebAccess(body, input.remote), input.remote)
     : undefined
-  if (input.container && input.remote && !operator?.length)
+  if (input.container && input.remote && !operator?.providers.length)
     throw new Error("HTTPS in Compose requires an owner registration.")
   const saved = operator ? {} : await savedClients(new URL(input.remote ?? "http://127.0.0.1:" + input.port))
   const shutdown = new AbortController()
   const stop = () => shutdown.abort()
-  const broker = input.desktop ? await desktopFrame(stop) : undefined
+  const desktop = input.desktop ? await desktopFrame(stop) : undefined
   const bundled = await openWebChannel().catch(() => {
     throw new Error("Build the EFP Web client first with npm run build:efp:web in the checkout.")
   })
   const { root, home, scope, history } = await workspace(input.directory, input.container)
   shutdown.signal.throwIfAborted()
-  const cli = await startWebSidecar({ root, home, model: input.model, broker })
+  const managed = operator?.chat && await (await import("./operator-broker")).startOperatorBroker(home, operator.chat)
+  const broker = desktop ?? managed?.bootstrap
+  const cli = await startWebSidecar({ root, home, model: input.model, broker }).catch(async error => {
+    await managed?.close()
+    throw error
+  })
   const feed = input.container && process.env.EFP_WEB_UPDATES === "1"
-    ? await composeWebChannel(bundled, "/run/efp-web-updates") : undefined
+    ? await composeWebChannel(bundled, "/run/efp-web-updates").catch(async error => {
+        await cli.close().finally(() => managed?.close())
+        throw error
+      })
+    : undefined
   const channel = feed ?? bundled
   const signal = AbortSignal.any([cli.signal, shutdown.signal])
   let gateway: Bun.Server<undefined> | undefined
@@ -152,7 +164,8 @@ async function start() {
   let terminal: ReturnType<typeof createInterface> | undefined
   try {
     signal.throwIfAborted()
-    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization, signal, desktop: !!broker })
+    managed?.attach()
+    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization, signal, desktop: !!desktop })
     gateway = Bun.serve({
       hostname: input.container ? "0.0.0.0" : "127.0.0.1",
       port: input.port,
@@ -179,7 +192,7 @@ async function start() {
             if (broker && path.startsWith("/api/integration") && request.method !== "GET")
               return responseHeaders(new Response(null, { status: 403 }))
             const stream = path === "/api/event" && request.method === "GET"
-            const recovery = !!broker && videoCommandRoute(request.method, path)
+            const recovery = !!desktop && videoCommandRoute(request.method, path)
             if (stream || recovery) server.timeout(request, 0)
             const remaining = Math.max(1, user.expires - Date.now())
             const signal = AbortSignal.any([
@@ -190,6 +203,13 @@ async function start() {
             return responseHeaders(await proxy(new Request(request, { signal })))
           }
           if (request.method !== "GET" || url.search) return responseHeaders(new Response(null, { status: 404 }))
+          if (path === "/efp/spending" && managed) {
+            try {
+              return responseHeaders(Response.json(managed.spending()))
+            } catch {
+              return responseHeaders(new Response(null, { status: 503 }))
+            }
+          }
           const { revision, protocol } = await channel.current()
           if (path === "/efp/version") return responseHeaders(Response.json({ revision, protocol }))
           if (path === "/efp/session")
@@ -217,7 +237,7 @@ async function start() {
     signal.throwIfAborted()
     const origin = new URL(input.remote ?? "http://127.0.0.1:" + gateway.port)
     const access = createWebAccess(origin)
-    const oauth = createOAuth(origin, access.grant, undefined, operator ?? oauthClients(origin, saved))
+    const oauth = createOAuth(origin, access.grant, undefined, operator?.providers ?? oauthClients(origin, saved))
     const pairing = !input.remote || !oauth.providers.length
     if (input.container) {
       const boot = randomUUID()
@@ -286,7 +306,7 @@ async function start() {
     try {
       await Promise.all([control?.stop(true), gateway?.stop(true)])
     } finally {
-      await Promise.all([cli.close(), feed?.dispose()])
+      await Promise.all([cli.close(), feed?.dispose()]).finally(() => managed?.close())
     }
   }
 }

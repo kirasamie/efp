@@ -39,6 +39,14 @@ const decodeTarget = Schema.decodeUnknownOption(TargetModel)
 /** Only the main process can bind a native confirmation host to this particular broker. */
 export const openModelBroker = Effect.fnUntraced(function* (confirm?: MediaHost["confirm"]) {
   const provider = yield* DesktopProvider.Service
+  return yield* openProviderBroker(provider, confirm)
+})
+
+/** Reuse the same authenticated transport in supervised Web without opening a native credential store. */
+export const openProviderBroker = Effect.fnUntraced(function* (
+  provider: Pick<DesktopProvider.Service["Service"], "complete" | "media" | "receiveVideo">,
+  confirm?: MediaHost["confirm"],
+) {
   const token = Redacted.make(randomBytes(32).toString("base64url"))
   const expected = Buffer.from("Bearer " + Redacted.value(token))
   let activeRequests = 0
@@ -247,7 +255,7 @@ const budgetMessages = new Map([
   ["budget-pricing", "EFP requires a saved text rate for this model. Check AI API settings and remove non-text attachments."],
   ["budget-history", "EFP could not match this chat to the saved budget. Check the original chat and currency."],
   ["budget-context", "The request and output limit exceed the configured context window. Shorten the request or check the model limits."],
-  ["budget-exhausted", "The remaining chat budget cannot cover the next request. Review spending in Desktop AI API settings."],
+  ["budget-exhausted", "The remaining chat budget cannot cover the next request. Review the spending limit for this conversation."],
   ["budget-unknown", "A previous request has no confirmed usage. EFP has kept its reservation. Check the provider before continuing."],
   ["budget-unavailable", "EFP could not confirm the saved budget. Check local storage before continuing."],
 ])
