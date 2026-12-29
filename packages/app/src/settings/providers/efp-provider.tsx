@@ -30,6 +30,7 @@ import { acceptProviderCatalogSnapshot, selectProviderCatalogModels, type LivePr
 import { initializeAutoSettings } from "./efp-auto-setup"
 import { venice } from "./efp-provider-presets"
 import { EfpProviderMedia } from "./efp-provider-media"
+import { createAgentProfileEditor } from "./efp-agent-profiles"
 import { createProviderBudgetDraft } from "./efp-provider-budget"
 import { EfpProviderRouting } from "./efp-provider-routing"
 
@@ -103,12 +104,33 @@ export function EfpProviderSettings(props: {
   const [snapshot, setSnapshot] = createSignal<ProviderCatalogSnapshot>()
   const [snapshotCheckedAt, setSnapshotCheckedAt] = createSignal(0)
   const [invalidRevision, setInvalidRevision] = createSignal<string>()
+  const [staleDirectory, setStaleDirectory] = createSignal<string>()
   const [actionState, setActionState] = createSignal<ProviderSettingsState>({ type: "idle" })
 
   const dispatch = (event: Parameters<typeof transitionProviderSettings>[1]) =>
     setActionState((current) => transitionProviderSettings(current, event))
 
   const budget = createProviderBudgetDraft(directory, () => dispatch({ type: "reset" }))
+  const agents = createAgentProfileEditor((input, receive) => {
+    // Share the settings action lock with connection edits, calibration and routing saves.
+    void perform(async (attempt) => {
+      const current = directory()
+      const request = props.api.agentProfiles
+      if (!current || current.revision !== input.expectedRevision || !request || invalidated()) return
+
+      const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)])
+      const expired = new Promise<undefined>((resolve) => deadline.addEventListener("abort", () => resolve(undefined), { once: true }))
+      const result = await Promise.race([request(input).catch(providerFailure), expired])
+      const state = actionState()
+      if (state.type !== "pending" || state.attempt !== attempt || directory() !== current || invalidated()) return
+      if (result === "stale-profile") {
+        setStaleDirectory(current.revision)
+        return
+      }
+      if (typeof result === "string") throw result
+      receive(result)
+    })
+  })
 
   const busy = () => actionState().type === "pending"
 
@@ -741,15 +763,21 @@ export function EfpProviderSettings(props: {
         {(saved) => (
           <EfpProviderRouting
             directory={saved}
+            agents={props.api.agentProfiles && agents}
             budget={budget}
             selected={savedEndpoint() && !invalidated() ? profile() : null}
             catalog={models()}
-            disabled={busy() || invalidated()}
+            disabled={busy() || invalidated() || staleDirectory() === saved.revision}
             onRefresh={refreshSpending}
             onEdit={() => dispatch({ type: "reset" })}
             onApply={(changes) => applyRouting(saved.revision, changes)}
           />
         )}
+      </Show>
+      <Show when={staleDirectory() && staleDirectory() === directory()?.revision}>
+        <p role="alert" class="mt-2 text-12-regular text-v2-state-fg-danger">
+          {language.t("settings.efpProvider.error.stale")}
+        </p>
       </Show>
       <Show when={busy()}>
         <div class="mt-2 flex items-center gap-2 text-11-regular text-v2-text-text-muted" role="status">

@@ -1,4 +1,5 @@
 import type {
+  ProviderAgentApproval,
   ProviderDirectory,
   ProviderModel,
   ProviderProfile,
@@ -7,13 +8,15 @@ import type {
 } from "@opencode/schema/efp-desktop-provider"
 import { efpDesktopEfforts, type EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
 import { Button } from "@opencode/ui/button"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { batch, createMemo, createSignal, For, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
+import { AgentConditions, type createAgentProfileEditor, EfpAgentProfiles } from "./efp-agent-profiles"
 import { type createProviderBudgetDraft, EfpProviderBudget } from "./efp-provider-budget"
 import { hasVeniceTemplate } from "./efp-provider-presets"
 
 const roles = ["decision", "worker", "review"] as const
 type Role = (typeof roles)[number]
+type Selection = { approval: ProviderAgentApproval; before: ProviderRouting }
 
 /** Resolve only model IDs belonging to the exact saved profile, even when API catalogs overlap. */
 function assignments(directory: ProviderDirectory, profile: ProviderProfile | null) {
@@ -44,6 +47,7 @@ function inherited(directory: ProviderDirectory, draft: ProviderRouting, role: R
 /** A directory revision owns a routing draft. Editing a connection never applies this draft. */
 export function EfpProviderRouting(props: {
   directory: ProviderDirectory
+  agents?: ReturnType<typeof createAgentProfileEditor>
   budget: ReturnType<typeof createProviderBudgetDraft>
   selected: ProviderProfile | null
   catalog: readonly ProviderModel[]
@@ -55,6 +59,11 @@ export function EfpProviderRouting(props: {
   const language = useLanguage()
   const directory = props.directory
   const [draft, setDraft] = createSignal(directory.routing)
+  const [checks, setChecks] = createSignal<Partial<Record<EfpDesktopEffort, Selection | null>>>({})
+  const active = createMemo(() => efpDesktopEfforts.flatMap((effort) => {
+    const selection = checks()[effort]
+    return selection ? [selection.approval] : []
+  }))
   const budget = props.budget
   const saved = createMemo(() => assignments(directory, props.selected))
   const template = createMemo<ProviderRouting | undefined>(() => {
@@ -84,17 +93,53 @@ export function EfpProviderRouting(props: {
   }
 
   const tooLarge = createMemo(() => !budget.review().issue && oversized(draft(), budget.review().value))
-  const blocked = () => props.disabled || stale() || orphan() || budget.stale() || !!budget.review().issue || tooLarge()
+  const conflict = () => active().length > 0 && budget.review().edited
+  const blocked = () => props.disabled || stale() || orphan() || budget.stale() || !!budget.review().issue || tooLarge() || conflict()
 
   function apply() {
     if (blocked()) return
     const value = budget.review().value
-    props.onApply({ routing: draft(), ...(value !== undefined && { budget: value }) })
+    props.onApply({
+      routing: draft(),
+      ...(value !== undefined && { budget: value }),
+      ...(active().length > 0 && { checks: active() }),
+    })
   }
 
-  function edit(value: ProviderRouting) {
-    props.onEdit()
-    setDraft(value)
+  /** An explicit edit releases only the checks for levels whose role assignments changed. */
+  function edit(value: ProviderRouting, approval?: ProviderAgentApproval) {
+    const next = { ...checks() }
+    for (const effort of efpDesktopEfforts) {
+      if (next[effort] && roles.some((role) => value[role][effort] !== draft()[role][effort])) next[effort] = null
+    }
+    if (approval) next[approval.effort] = { approval, before: checks()[approval.effort]?.before ?? draft() }
+    batch(() => {
+      props.onEdit()
+      setDraft(value)
+      setChecks(next)
+    })
+  }
+
+  /** Restore only levels still owned by proposals, retaining independent manual changes and budget edits. */
+  function undoProposals() {
+    const value = draft()
+    const next = { decision: { ...value.decision }, worker: { ...value.worker }, review: { ...value.review } }
+    const selections = { ...checks() }
+    for (const { effort } of active()) {
+      const saved = selections[effort]
+      if (!saved) continue
+      for (const role of roles) {
+        const id = saved.before[role][effort]
+        if (id) next[role][effort] = id
+        else delete next[role][effort]
+      }
+      delete selections[effort]
+    }
+    batch(() => {
+      props.onEdit()
+      setDraft(next)
+      setChecks(selections)
+    })
   }
 
   function change(role: Role, effort: EfpDesktopEffort, id: string) {
@@ -112,7 +157,7 @@ export function EfpProviderRouting(props: {
   }
 
   return (
-    <Show when={directory.models.length || configured || directory.budget || directory.spending?.length || budget.review().edited}>
+    <Show when={directory.models.length || configured || directory.budget || directory.spending?.length || budget.review().edited || props.agents}>
       <fieldset
         class="mt-4 flex min-w-0 flex-col gap-3 border-t border-v2-border-border-base pt-4"
         disabled={props.disabled}
@@ -120,6 +165,19 @@ export function EfpProviderRouting(props: {
       >
         <legend class="text-12-medium text-v2-text-text-base">{language.t("settings.efpProvider.routing")}</legend>
         <p class="text-12-regular text-v2-text-text-weak">{language.t("settings.efpProvider.routingHint")}</p>
+        <Show when={props.agents}>
+          {(editor) => (
+            <EfpAgentProfiles
+              editor={editor()}
+              directory={directory}
+              routing={draft()}
+              labels={models}
+              disabled={props.disabled || budget.stale()}
+              budgetEdited={budget.review().edited}
+              onTransfer={edit}
+            />
+          )}
+        </Show>
         <Show when={template()}>
           {(value) => (
             <div class="flex flex-col items-start gap-1 text-11-regular text-v2-text-text-base">
@@ -189,6 +247,14 @@ export function EfpProviderRouting(props: {
                   )
                 }}
               </For>
+              <Show when={checks()[effort] !== undefined}>
+                <p class="flex flex-col text-11-regular text-v2-text-text-base sm:col-span-3" role="status">
+                  {language.t(checks()[effort] ? "settings.efpProvider.agent.checked" : "settings.efpProvider.agent.manual", {
+                    effort: language.t(`settings.efpProvider.autoEffort.${effort}`),
+                  })}
+                  <Show when={checks()[effort]?.approval}>{(approval) => <AgentConditions check={approval()} />}</Show>
+                </p>
+              </Show>
             </div>
           )}
         </For>
@@ -209,7 +275,10 @@ export function EfpProviderRouting(props: {
         <Show when={tooLarge()}>
           <p role="alert" class="text-11-regular text-v2-state-fg-danger">{language.t("settings.efpProvider.budgetSize")}</p>
         </Show>
-        <div>
+        <Show when={conflict()}>
+          <p role="alert" class="text-11-regular text-v2-state-fg-danger">{language.t("settings.efpProvider.agent.budgetConflict")}</p>
+        </Show>
+        <div class="flex flex-wrap gap-2">
           <Button
             type="button"
             data-action="efp-routing-apply"
@@ -218,6 +287,11 @@ export function EfpProviderRouting(props: {
           >
             {language.t(budget.review().edited ? "settings.efpProvider.budgetApply" : "settings.efpProvider.routeApply")}
           </Button>
+          <Show when={active().length}>
+            <Button type="button" variant="ghost" data-action="efp-agent-undo" onClick={undoProposals}>
+              {language.t("settings.efpProvider.agent.undo")}
+            </Button>
+          </Show>
         </div>
       </fieldset>
     </Show>

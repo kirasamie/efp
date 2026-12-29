@@ -4,6 +4,8 @@ import type {
   ProviderCatalogResult,
   ProviderCatalogSnapshot,
   ProviderDirectory,
+  ProviderAgentRequest,
+  ProviderAgentLibrary,
   ProviderRoutingSave,
   ProviderProfile,
   ProviderSave,
@@ -62,6 +64,7 @@ type PlatformBase = {
   efpProvider?: {
     directory?(): Promise<ProviderDirectory>
     saveRouting?(input: ProviderRoutingSave): Promise<ProviderDirectory>
+    agentProfiles?(input: ProviderAgentRequest): Promise<ProviderAgentLibrary>
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>

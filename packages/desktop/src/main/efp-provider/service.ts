@@ -11,6 +11,8 @@ import {
   type ProviderCatalogSnapshot,
   type ProviderCatalogSnapshotData,
   type ProviderDirectory,
+  type ProviderAgentRequest,
+  type ProviderAgentLibrary,
   type ProviderRoutingSave,
   type ProviderFailure,
   type ProviderModel,
@@ -24,7 +26,7 @@ import { calibrateCatalogModel, catalogModels, completionHeaders, probeModel } f
 import { selectVerifiedEfforts, type VerifiedEffortCandidate } from "./effort-selection"
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
-import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
+import { catalogFailure, catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
 import type { MediaAdapter, MediaFailure, MediaOperation, VideoReceipt } from "./media"
 import { BudgetBlock, type BudgetContext } from "./budget-ledger"
 import type { CompletionFailure } from "./budget"
@@ -91,6 +93,7 @@ export class Service extends Context.Service<
     readonly directory?: () => Effect.Effect<ProviderDirectory, ProviderFailure>
     /** Saves only approved routes against the expected aggregate revision. */
     readonly saveRouting?: (input: ProviderRoutingSave) => Effect.Effect<ProviderDirectory, ProviderFailure>
+    readonly agentProfiles?: (input: ProviderAgentRequest) => Effect.Effect<ProviderAgentLibrary, ProviderFailure>
     /** Checks sealed provider metadata before it can affect a cross-connection assignment. */
     readonly verify?: (revision: string) => Effect.Effect<void, ProviderFailure>
     /** The exact endpoint recognized by this connection's media adapter, if installed. */
@@ -357,6 +360,9 @@ export const make = Effect.gen(function* () {
       return models
     })
 
+    // A failed SQLite write must not make an older price or a missing model look current.
+    let unsavedCatalog: { revision: string; at: number } | undefined
+
     /** Saves explicitly loaded metadata after Apply without making cache failures block setup. */
     const rememberCatalog = Effect.fnUntraced(function* (revision: string, models: readonly ProviderModel[]) {
       const store = deps.catalogStore
@@ -366,19 +372,23 @@ export const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       const next = catalogSuccess(revision, models, now, current)
 
-      if (!next) return current?.successfulSequence ?? null
-
-      return yield* store.replace(next).pipe(
+      unsavedCatalog = { revision, at: now }
+      const cached = yield* store.replace(next ?? catalogFailure(revision, "catalog-unavailable", now, current)).pipe(
         Effect.andThen(store.read(revision)),
-        Effect.map((cached) => cached?.successfulSequence ?? null),
-        Effect.orElseSucceed(() => current?.successfulSequence ?? null),
+        Effect.orElseSucceed(() => null),
       )
+      if (!cached || cached.attemptedAt !== now || !next || cached.lastFailure !== null) return null
+      unsavedCatalog = undefined
+      return cached.successfulSequence
     })
 
     const snapshot = Effect.fnUntraced(function* (revision: string) {
       yield* configured(revision)
 
-      return deps.catalogStore ? yield* deps.catalogStore.read(revision) : null
+      const saved = deps.catalogStore ? yield* deps.catalogStore.read(revision) : null
+      if (unsavedCatalog?.revision === revision && saved && !saved.lastFailure && saved.attemptedAt <= unsavedCatalog.at)
+        return null
+      return saved
     })
 
     const refreshCatalogIfDue = Effect.gen(function* () {
@@ -392,7 +402,7 @@ export const make = Effect.gen(function* () {
 
     /** Excludes catalog entries explicitly incompatible with a text and tool workflow. */
     const eligibleForCalibration = (model: ProviderModel) =>
-      !model.conflicting && validModelId(model.id) &&
+      !model.offline && !model.conflicting && validModelId(model.id) &&
       (model.type === undefined || model.type === "chat") &&
       (!model.inputModalities || model.inputModalities.includes("text")) &&
       (!model.outputModalities || model.outputModalities.includes("text")) &&

@@ -13,6 +13,7 @@ import { mediaHost } from "./media-live"
 import { veniceMediaAdapter } from "./media-venice"
 import { budgetLedger } from "./budget-ledger"
 import { videoRecovery } from "./video-recovery"
+import { agentProfileStore } from "./agent-profile-store"
 
 /** Decodes the one stored profile without including the ciphertext in diagnostics. */
 const ProfileJson = Schema.fromJsonString(ProviderProfile)
@@ -84,16 +85,17 @@ async function requireVault() {
 }
 
 const policies = readDesktopAutoPolicy(process.env.EFP_DESKTOP_AUTO_POLICY)
-const video = videoRecovery(use => withDatabase(0, use), {
-  seal: async text => {
+const vault = {
+  seal: async (text: string) => {
     await requireVault()
     return safeStorage.encryptStringAsync(text)
   },
-  open: async bytes => {
+  open: async (bytes: Uint8Array) => {
     await requireVault()
     return (await safeStorage.decryptStringAsync(Buffer.from(bytes))).result
   },
-})
+}
+const video = videoRecovery(use => withDatabase(0, use), vault)
 const mediaControls = { ...mediaHost(use => withDatabase(0, use)), video }
 const media = veniceMediaAdapter(mediaControls)
 
@@ -153,6 +155,7 @@ export const DesktopProviderLive = Layer.effect(DesktopProvider.Service, Effect.
     DesktopProvider.make.pipe(Effect.provideService(DesktopProvider.Dependencies, dependencies(slot))))
   return yield* makePool(slots, routingStore(dependencies(0)), {
     ledger: budgetLedger(use => withDatabase(0, use)),
+    profiles: agentProfileStore(use => withDatabase(0, use), vault),
     confirm: mediaControls.confirm,
     video,
   })

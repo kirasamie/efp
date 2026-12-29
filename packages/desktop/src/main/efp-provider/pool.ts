@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto"
 import {
-  ProviderBudget, ProviderRouting, type ProviderFailure, type ProviderRoutingSave,
+  ProviderBudget, ProviderRouting, type ProviderDirectory, type ProviderFailure, type ProviderRoutingSave,
 } from "@opencode/schema/efp-desktop-provider"
-import { Effect, Option, Redacted, Schema, Semaphore } from "effect"
+import { Clock, Effect, Option, Redacted, Schema, Semaphore } from "effect"
 import { DesktopProvider } from "./service"
 import { planRoutes, type Connection } from "./routes"
 import { normalizeBaseUrl } from "./model-policy"
 import type { MediaFailure, MediaHost } from "./media"
 import type { BudgetLedger } from "./budget-ledger"
 import { budgetedChat, budgetedMedia, validBudget } from "./budget"
+import { agentProfiles } from "./agent-profiles"
+import type { AgentProfileStore } from "./agent-profile-store"
+import { checkRoles, effectiveRoles } from "./agent-selection"
 
 /** Storage for authenticated user choices, independent of each provider's credential. */
 export interface RoutingStore {
@@ -29,7 +32,12 @@ const invalid = Effect.fail<ProviderFailure>("invalid-input")
 export const makePool = Effect.fnUntraced(function* (
   slots: readonly DesktopProvider.Service["Service"][],
   store: RoutingStore,
-  control?: { readonly ledger: BudgetLedger; readonly confirm: MediaHost["confirm"]; readonly video?: MediaHost["video"] },
+  control?: {
+    readonly ledger: BudgetLedger
+    readonly confirm: MediaHost["confirm"]
+    readonly video?: MediaHost["video"]
+    readonly profiles?: AgentProfileStore
+  },
 ) {
   // Four broker calls may run in parallel. Mutations wait for admissions already in progress.
   const gate = yield* Semaphore.make(4)
@@ -46,7 +54,7 @@ export const makePool = Effect.fnUntraced(function* (
   })
 
   /** Validate all participating records before deriving a route that may send context to a second API. */
-  const view = Effect.gen(function* () {
+  const inspect = Effect.fnUntraced(function* (verifySingle: boolean) {
     const connections = yield* list
     const saved = yield* store.read()
     const state = saved ? Option.getOrUndefined(decodeRoutes(Redacted.value(saved))) : {
@@ -54,7 +62,7 @@ export const makePool = Effect.fnUntraced(function* (
     }
     if (!state || (state.budget && (!control || !validBudget(state.budget))))
       return yield* Effect.fail<ProviderFailure>("storage-unavailable")
-    if (connections.length > 1 || saved) {
+    if (verifySingle || connections.length > 1 || saved) {
       for (const connection of connections) {
         const verify = slots[connection.slot]?.verify
         if (!verify) return yield* invalid
@@ -62,10 +70,12 @@ export const makePool = Effect.fnUntraced(function* (
       }
     }
     return yield* Effect.try({
-      try: () => ({ ...planRoutes(connections, state.routing, state.generation), budget: state.budget }),
+      try: () => ({ ...planRoutes(connections, state.routing, state.generation), connections, budget: state.budget }),
       catch: (): ProviderFailure => "invalid-input",
     })
   })
+
+  const view = inspect(false)
 
   /** Look up by trusted revision, never by URL, display name or array index supplied by the UI. */
   const lookup = Effect.fnUntraced(function* (revision: string) {
@@ -82,11 +92,20 @@ export const makePool = Effect.fnUntraced(function* (
       catch: (): ProviderFailure => "storage-unavailable",
     })
 
+  /** Read only the catalog revisions from the verified connection list, never a second unverified profile. */
+  const facts = Effect.fnUntraced(function* (
+    { directory, connections }: { directory: ProviderDirectory; connections: readonly Connection[] }, budget?: ProviderBudget,
+  ) {
+    const snapshots = yield* Effect.forEach(connections, ({ slot, profile }) => slots[slot].snapshot(profile.revision))
+    const now = yield* Clock.currentTimeMillis
+    return { directory, budget, snapshots: snapshots.filter(item => item !== null), now }
+  })
+
   const saveRouting = Effect.fnUntraced(function* (input: ProviderRoutingSave) {
-    const current = yield* view
+    const current = yield* inspect(true)
     if (input.expectedRevision !== current.directory.revision) return yield* stale
     const generation = randomUUID()
-    const next = planRoutes(yield* list, input.routing, generation)
+    const next = planRoutes(current.connections, input.routing, generation)
     if (!next.valid || !next.runtime) return yield* invalid
     const budget = input.budget === undefined ? current.budget : input.budget ?? undefined
     if (budget) {
@@ -94,6 +113,15 @@ export const makePool = Effect.fnUntraced(function* (
           budget.rates.some(rate => !next.directory.models.some(model => model.id === rate.id)))
         return yield* invalid
       yield* Effect.try({ try: control.ledger.prepare, catch: (): ProviderFailure => "storage-unavailable" })
+    }
+    if (input.checks?.length) {
+      if (new Set(input.checks.map(item => item.effort)).size !== input.checks.length) return yield* invalid
+      const source = yield* facts(current, budget)
+      for (const check of input.checks) {
+        const roles = effectiveRoles(current.directory, input.routing, check.effort)
+        const result = checkRoles(source, check, roles)
+        if (result.proposal?.proof !== check.proof) return yield* stale
+      }
     }
     const encoded = JSON.stringify({ generation, routing: input.routing, budget })
     if (Buffer.byteLength(encoded) > 8192) return yield* invalid
@@ -106,6 +134,12 @@ export const makePool = Effect.fnUntraced(function* (
     read: () => gate.withPermit(view.pipe(Effect.map(value => value.runtime))),
     directory: () => gate.withPermit(view.pipe(Effect.flatMap(value => describe(value.directory, value.budget)))),
     saveRouting: input => exclusive(saveRouting(input)),
+    agentProfiles: input => exclusive(Effect.gen(function* () {
+      const current = yield* inspect(true)
+      if (input.expectedRevision !== current.directory.revision) return yield* stale
+      if (!control?.profiles) return yield* Effect.fail<ProviderFailure>("unavailable")
+      return yield* agentProfiles(control.profiles, input, facts(current, current.budget))
+    })),
     save: input => exclusive(Effect.gen(function* () {
       const connections = yield* list
       const previous = connections.find(c => c.profile.revision === input.expectedRevision)
@@ -117,12 +151,12 @@ export const makePool = Effect.fnUntraced(function* (
       if (!url || connections.some(c => c.slot !== slot && c.profile.baseUrl === url)) return yield* invalid
       return yield* service.save(input)
     })),
-    catalog: revision => lookup(revision).pipe(Effect.flatMap(s => s.catalog(revision))),
+    catalog: revision => gate.withPermit(lookup(revision).pipe(Effect.flatMap(s => s.catalog(revision)))),
     snapshot: revision => lookup(revision).pipe(Effect.flatMap(s => s.snapshot(revision))),
     configureAuto: (revision, calibrate) => exclusive(lookup(revision).pipe(Effect.flatMap(s => s.configureAuto(revision, calibrate)))),
     probe: (revision, modelId) => lookup(revision).pipe(Effect.flatMap(s => s.probe(revision, modelId))),
     refreshCatalogIfDue: Effect.forEach(slots, service =>
-      service.refreshCatalogIfDue.pipe(Effect.catch(() => Effect.void)), { discard: true }),
+      gate.withPermit(service.refreshCatalogIfDue.pipe(Effect.catch(() => Effect.void))), { discard: true }),
     receiveVideo: (revision, receipt) => gate.withPermit(Effect.gen(function* () {
       const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
       if (current.directory.revision !== revision) return false
