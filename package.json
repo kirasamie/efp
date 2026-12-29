@@ -22,6 +22,8 @@
     "audit:efp": "node script/efp/dev.mjs dependency-audit",
     "build:efp:web": "node script/efp/dev.mjs web-build",
     "activate:efp:web": "node script/efp/dev.mjs web-activate",
+    "sync:efp:web": "node script/efp/dev.mjs web-sync",
+    "rollback:efp:web": "node script/efp/dev.mjs web-rollback",
     "test:efp": "node script/efp/dev.mjs test",
     "test:efp:desktop-edit": "bun script/efp/desktop-edit-smoke.mjs",
     "dev": "bun run --cwd packages/cli src/index.ts",

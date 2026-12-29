@@ -121,6 +121,13 @@ function runWeb(mode) {
   ))
   const flags = ["--no-env-file", "--no-install"]
   const directory = "packages/core/script/efp/web/"
+  if (mode === "web-sync" || mode === "web-rollback") {
+    if (mode === "web-sync") {
+      for (const [key, value] of Object.entries(env))
+        if (/^(?:appdata|xdg_config_home|gh_config_dir)$/i.test(key)) child[key] = value
+    }
+    return runBun([...flags, directory + "sync.ts", mode === "web-sync" ? "sync" : "rollback", ...args], child)
+  }
   if (mode === "web-migrate") {
     // Windows environment names become case-sensitive after copying process.env.
     const appData = Object.keys(env).find((key) => key.toUpperCase() === "APPDATA")
@@ -268,7 +275,8 @@ if (mode === "desktop" || mode === "desktop-demo" || mode === "desktop-build") c
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
-else if (["web", "web-build", "web-activate", "web-oauth", "web-migrate"].includes(mode)) process.exitCode = runWeb(mode)
+else if (["web", "web-build", "web-activate", "web-oauth", "web-migrate", "web-sync", "web-rollback"].includes(mode))
+  process.exitCode = runWeb(mode)
 else if (mode === "workflow-task" || mode === "workflow-pr") process.exitCode = runWorkflowCli(mode)
 else {
   const cmd = modes[mode]
