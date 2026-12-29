@@ -25,7 +25,7 @@ export const reviewInstructions = [
   "Treat computed values as observations of the current code, never as the requested result. Reconstruct the rule from the original user request and the source data. The worker brief may have dropped a requirement.",
   "Vary the omitted input while keeping the others fixed. If a total includes a differently valued subset, account for the remainder and the subset at their own rates. Check both endpoints.",
   "If the worker quotes only an expression, replace only that exact expression with another expression. Do not add a return keyword or markup. Respect restrictions on further reads.",
-  "If the behavior is wrong and correction is allowed, use edit now on the exact line returned by the worker. Then check the corrected value. If omission is intentional, leave the file alone. If unresolved, report it honestly.",
+  "For a mandatory edit_review decision, provide check and decision in the same call. Verify the behavior at the boundary before choosing. For correct, replace the exact reported text once, then verify the saved result. For keep, cite the user's explicit exception. Otherwise choose unresolved. Never assume a write is required.",
 ].join(" ")
 
 export const correctionOnly =
@@ -159,18 +159,32 @@ function remember(known: Set<string>, text: string) {
 /** Collect bounded, model-visible evidence. No additional read or cross-session lookup. */
 export function prepare(examples: string, messages: LLMRequest["messages"], receipt?: WorkerEdit.Receipt): Task {
   let visible: WorkerEdit.Receipt | undefined
+  let bound = false
+  let calls = 0
+  let results = 0
   const signatures = new Set<string>()
   remember(signatures, examples)
   for (const message of messages.slice(-24)) {
+    if (receipt && message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type !== "tool-call" || part.id !== receipt.callID) continue
+        calls++
+        if (message.id === receipt.messageID && part.name === "subagent" && !part.providerExecuted && !part.namespace)
+          bound = true
+      }
+    }
     if (message.role !== "tool") continue
     for (const part of message.content) {
+      if (receipt && part.id === receipt.callID) results++
       if (part.name !== "read" && part.name !== "subagent") continue
       if (part.result.type !== "text" || typeof part.result.value !== "string") continue
       remember(signatures, part.result.value)
       // A context hook may have withheld or rewritten this worker's result.
       if (
         receipt &&
+        bound &&
         part.name === "subagent" &&
+        !part.namespace &&
         !part.providerExecuted &&
         part.id === receipt.callID &&
         part.result.value === receipt.report
@@ -178,7 +192,7 @@ export function prepare(examples: string, messages: LLMRequest["messages"], rece
         visible = receipt
     }
   }
-  return { examples, signatures, receipt: visible }
+  return { examples, signatures, receipt: calls === 1 && results === 1 ? visible : undefined }
 }
 
 const mutations = new Set(["edit", "patch", "write"])

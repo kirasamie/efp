@@ -390,6 +390,8 @@ export const layer = Layer.effect(
         task?.receipt?.needsReview &&
         input.toolChoice === undefined &&
         edit?.name === "edit" &&
+        !byName.has(Decision.wireName) &&
+        !hooked.has(Decision.wireName) &&
         JSON.stringify(edit.inputSchema) === JSON.stringify(byName.get("edit")?.inputSchema)
           ? {
               receipt: task.receipt,
@@ -413,6 +415,7 @@ export const layer = Layer.effect(
             ...(turn.stalled ? [SystemPart.make(EfpVerification.stalledInstructions)] : []),
           ]
         : shaped.system
+      const view = decision ? Decision.independentView(messages, decision.receipt, decision.request) : messages
       const base = ai.request({
         model: model.model,
         http: {
@@ -433,9 +436,9 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
-        messages: auto ? compactRepeatedReads(messages) : messages,
+        messages: auto ? compactRepeatedReads(view) : view,
         tools: decision
-          ? [{ name: "edit", description: Decision.description, inputSchema: Decision.inputSchema }]
+          ? [{ name: Decision.wireName, description: Decision.description, inputSchema: Decision.inputSchema }]
           : Array.from(hooked, ([name, t]) => ({
               ...t,
               name,

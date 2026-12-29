@@ -1,11 +1,55 @@
-import type { ToolCall } from "@opencode/ai/effect"
+import { AssistantMessage, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import { Predicate } from "effect"
 import { numericReplacement } from "./efp-expression.js"
 import { matches, type Receipt } from "./efp-worker-edit.js"
 
+/** A wire name disambiguates this one request from ordinary edits in the history. */
+export const wireName = "edit_review"
+const omitted =
+  "Unverified delegation omitted for independent review. Use the original user request and observed source data."
+
+/** Omit the lead's proposed solution only from this review, never from the stored turn. */
+export function independentView(messages: LLMRequest["messages"], receipt: Receipt, request: string) {
+  if (!request) return messages
+  const from = messages.findLastIndex(
+    (message) => message.role === "user" && message.content.some((p) => p.type === "text" && p.text.includes(request)),
+  )
+  if (from < 0) return messages
+  const index = messages.findLastIndex((message) => message.role === "assistant")
+  const message = messages[index]
+  if (index <= from || message.role !== "assistant" || message.id !== receipt.messageID || message.providerMetadata)
+    return messages
+  const calls = message.content.filter((part) => part.type === "tool-call")
+  if (calls.length !== 1) return messages
+  const call = calls[0]
+  if (
+    call.name !== "subagent" ||
+    call.id !== receipt.callID ||
+    call.providerExecuted ||
+    call.namespace ||
+    call.providerMetadata
+  )
+    return messages
+  const input = call.input
+  if (!Predicate.isObject(input) || Array.isArray(input) || typeof input.prompt !== "string") return messages
+  const content = message.content.map((part) =>
+    part === call
+      ? {
+          ...call,
+          input: {
+            ...input,
+            prompt: omitted,
+            ...(typeof input.description === "string" ? { description: omitted } : {}),
+          },
+        }
+      : part,
+  )
+  return messages.map((entry, i) => (i === index ? new AssistantMessage({ ...message, content }) : entry))
+}
+
 /** One conditional edit, with an explicit way to abstain. No new tool or file authority. */
 export const description =
-  "Resolve the verified discrepancy once before answering. This is a decision, not a requirement to write. Use correct to replace the exact reported text if the written rule is wrong. Use keep only for a deliberate omission explicitly required by the user. For insufficient evidence use unresolved without writing."
+  "Review the discrepancy independently as a conditional edit. First state check with the expected boundary value, then decision. Choose correct when a required contribution was omitted or the result is wrong. Supply the original path, the exact oldString and corrected newString in that same call. Choose keep only with the user's explicit exception. Choose unresolved if evidence is missing. Only correct requests a write."
 
 export const inputSchema = {
   type: "object",

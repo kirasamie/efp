@@ -17,6 +17,7 @@ import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
+import { wireName as decisionName } from "../efp-decision.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
@@ -189,11 +190,20 @@ export const make = Effect.gen(function* () {
               case "text-start":
               case "text-delta":
               case "text-end":
+                return
               case "tool-input-delta":
               case "tool-input-end":
+                if (event.namespace || event.name !== decisionName || event.id !== decisionID) invalid = true
                 return
               case "tool-input-start":
-                if (decisionID !== undefined || decision) invalid = true
+                if (
+                  decisionID !== undefined ||
+                  decision ||
+                  event.namespace ||
+                  event.name !== decisionName ||
+                  event.providerExecuted
+                )
+                  invalid = true
                 decisionID = event.id
                 return
               case "tool-input-error":
@@ -204,7 +214,8 @@ export const make = Effect.gen(function* () {
                 if (
                   decision ||
                   event.providerExecuted ||
-                  event.name !== "edit" ||
+                  event.namespace ||
+                  event.name !== decisionName ||
                   (decisionID !== undefined && decisionID !== event.id)
                 )
                   invalid = true
@@ -229,8 +240,10 @@ export const make = Effect.gen(function* () {
             })
             return
           }
-          yield* publisher.publish(decision)
-          yield* launch(decision)
+          // The review spelling is provider-only. Publish and authorize the underlying edit.
+          const edit = { ...decision, name: "edit" }
+          yield* publisher.publish(edit)
+          yield* launch(edit)
         }),
       ),
       Effect.ensuring(publisher.flush()),

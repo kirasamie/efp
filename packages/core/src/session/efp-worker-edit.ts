@@ -17,6 +17,7 @@ export type Receipt = {
   readonly expressionOnly: boolean
   readonly anchor?: string
   readonly callID: string
+  readonly messageID: string
   readonly report: string
   readonly needsReview: boolean
 }
@@ -135,7 +136,9 @@ function oneTool(message: SessionMessage.Info | undefined) {
 export function recent(messages: readonly SessionMessage.Info[], end = messages.length): Receipt | undefined {
   const last = messages[end - 1]
   const notice = last?.type === "synthetic" ? last.metadata : undefined
-  const tool = oneTool(notice ? messages[end - 2] : last)
+  const owner = notice ? messages[end - 2] : last
+  if (owner?.type !== "assistant") return
+  const tool = oneTool(owner)
   if (tool?.name !== "subagent" || tool.state.status !== "completed") return
   const data = tool.state.metadata
   if (data?.status !== "completed" || data.truncated === true) return
@@ -149,7 +152,7 @@ export function recent(messages: readonly SessionMessage.Info[], end = messages.
   const needsReview = data.efpNeedsReview === true
   const anchor = typeof data.efpAnchor === "string" ? data.efpAnchor : undefined
   if (data.efpReport !== reportDigest(child, digest, expressionOnly, needsReview, part.text, anchor)) return
-  return { child, digest, expressionOnly, anchor, callID: tool.id, report: part.text, needsReview }
+  return { child, digest, expressionOnly, anchor, messageID: owner.id, callID: tool.id, report: part.text, needsReview }
 }
 
 export function matches(receipt: Receipt, path: string, target: string) {
