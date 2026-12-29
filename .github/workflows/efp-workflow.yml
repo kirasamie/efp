@@ -53,11 +53,13 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --silent --show-error --fail --retry 10 --retry-connrefused http://127.0.0.1:4318/health | jq -e --arg sha "$EFP_REVISION" '.status == "ok" and .revision == $sha'
-      - name: Retain the checked Web client for a separate rollout
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Retain Web for internal PR review or a separate main rollout
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: EFP-Web-${{ github.sha }}
+          name: EFP-Web-${{ github.event_name == 'pull_request' && 'preview-' || '' }}${{ github.sha }}
           path: dist/efp-web/releases/${{ github.sha }}/
           if-no-files-found: error
           include-hidden-files: true

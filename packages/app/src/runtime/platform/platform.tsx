@@ -46,6 +46,10 @@ export type FatalRendererErrorLog = {
 type PlatformBase = {
   /** Available only after the Web gateway has paired this browser with one server and project. */
   efpWeb?: {
+    shared?: boolean
+    managed?: boolean
+    logout?: () => Promise<void>
+    activity?: () => { dirty: boolean; writing: boolean }
     origin: string
     directory: string
     scope: string
