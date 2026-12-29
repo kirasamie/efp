@@ -20,7 +20,8 @@ export class RoutingService extends Context.Service<
     /** Returns the visible state of the pinned profile without exposing file paths. */
     readonly catalog: () => Effect.Effect<WorkflowRoutingCatalog>
     /** Resolves a preview using only the pinned profile and submitted task. */
-    readonly preview: (input: WorkflowRoutingPreview) => Effect.Effect<WorkflowRoutingDecision>
+    readonly preview: (input: WorkflowRoutingPreview, pinned?: readonly string[],
+      scope?: { manualOnly: readonly string[]; batch: boolean }) => Effect.Effect<WorkflowRoutingDecision>
   }
 >()("EFP/RoutingService") {}
 
@@ -30,6 +31,10 @@ function hasUniqueAssignments(profile: WorkflowRoutingProfile) {
   if (new Set(modelKeys).size !== modelKeys.length) return false
   for (const assignments of Object.values(profile.auto)) {
     if (new Set(assignments.map(({ role }) => role)).size !== assignments.length) return false
+    for (const assignment of assignments) {
+      const ids = [assignment.model.modelId, ...(assignment.fallbacks ?? [])]
+      if (new Set(ids).size !== ids.length) return false
+    }
   }
   return profile.models.every(({ reasoningEfforts }) => new Set(reasoningEfforts).size === reasoningEfforts.length)
 }
@@ -53,7 +58,7 @@ const loadProfile = Effect.fnUntraced(
 )
 
 /** Pins the profile to the lifetime of the workflow runtime. */
-export function routingServiceLayer(profilePath?: string) {
+export function routingServiceLayer(profilePath?: string, manualOnly: readonly string[] = []) {
   return Layer.effect(
     RoutingService,
     Effect.gen(function* () {
@@ -62,13 +67,15 @@ export function routingServiceLayer(profilePath?: string) {
       const status = profile ? "ready" : path ? "invalid" : "unconfigured"
       const catalog = {
         status,
+        ...(profile?.taskBudget && { taskBudget: profile.taskBudget }),
         profileVersion: profile?.version ?? null,
         models: profile?.models ?? [],
       } satisfies WorkflowRoutingCatalog
 
       return RoutingService.of({
         catalog: () => Effect.succeed(catalog),
-        preview: (input) => Effect.sync(() => previewWorkflowRouting(input, profile)),
+        preview: (input, pinned, scope) => Effect.sync(() =>
+          previewWorkflowRouting(input, profile, pinned, new Set([...manualOnly, ...(scope?.manualOnly ?? [])]), scope?.batch)),
       })
     }),
   ).pipe(Layer.provide(NodeServices.layer))

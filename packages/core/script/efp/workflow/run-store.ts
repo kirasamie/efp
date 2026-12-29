@@ -1,6 +1,9 @@
 import type { WorkflowResearchReceipt } from "@opencode/schema/efp-routing"
 import { reservedWorkflowBranch } from "./git-workspace"
 import { codeUsage } from "./code-usage"
+import {
+  closeCodeBudget, meterCodeCall, prepareCodeBudget, releaseWorkers, type CodeAdmission, type CodeCharge,
+} from "./code-budget"
 import { reviewedCommit } from "./code-publication"
 import { createDesktopTraceStore } from "./desktop-trace-store"
 import { createResearchStore, interruptResearch, researchDeadline } from "./research-store"
@@ -64,6 +67,7 @@ export class RunCommandError extends Data.TaggedError("EFP/RunCommandError")<{
     | "invalid-transition"
     | "request-conflict"
     | "provider-in-progress"
+    | "budget-unavailable"
 }> {}
 
 const pendingWindowMs = 120_000
@@ -119,15 +123,17 @@ export class RunStore extends Context.Service<
       /** Keep evidence only for the approved Git object. The last observation is never a merge authorization. */
       readonly publication: (run: WorkflowRun, publication: NonNullable<CodeReceipt["publication"]>) =>
         Effect.Effect<void, RunStoreError>
-      readonly begin: (run: WorkflowRun, model: CodeRoute, resume: boolean) =>
+      /** Reserve the task's complete chain in the same commit that authorizes this attempt. */
+      readonly begin: (run: WorkflowRun, model: CodeRoute, resume: boolean, admission: CodeAdmission) =>
         Effect.Effect<{ fresh: boolean; receipt: CodeReceipt; reservedBranch?: string; checkpoint?: CodeCheckpoint }, RunStoreError | RunCommandError>
       readonly control: (runId: string, action: "pause" | "stop") => Effect.Effect<CodeReceipt, RunStoreError | RunCommandError>
       readonly checkpoint: (runId: string, startedAt: number, entry: CodeCheckpoint) => Effect.Effect<boolean, RunStoreError>
-      readonly audit: (run: WorkflowRun, providerId: string, result?: CodeAudit) =>
-        Effect.Effect<{ fresh: boolean; receipt: CodeReceipt }, RunStoreError | RunCommandError>
+      /** Audit shares the attempt's grant but always requires its own explicit command. */
+      readonly audit: (run: WorkflowRun, providerId: string, admission: CodeAdmission, result?: CodeAudit, charge?: CodeCharge) =>
+        Effect.Effect<{ fresh: boolean; receipt: CodeReceipt; denied?: string }, RunStoreError | RunCommandError>
       /** Persists the active step while the same execution is still running. */
       readonly progress: (run: WorkflowRun, providerId: string, startedAt: number, update: CodeProgress) =>
-        Effect.Effect<boolean, RunStoreError>
+        Effect.Effect<boolean | string, RunStoreError>
       readonly finish: (run: WorkflowRun, providerId: string, receipt: CodeReceipt) =>
         Effect.Effect<CodeReceipt, RunStoreError>
       /** Reserves an explicit test request exactly once for the saved patch in this repository. */
@@ -297,6 +303,20 @@ const storeLayer = Layer.effect(
       return row ? yield* decodeCodeReceipt(row.receipt) : undefined
     })
 
+    /** Derive the task family from server-owned retry edges, including siblings and older attempts. */
+    const readFamily = Effect.fnUntraced(function* (taskId: string, repoId: string) {
+      const rows = yield* sql<{ receipt: string }>`
+        WITH RECURSIVE family(run_id) AS (
+          SELECT run_id FROM efp_runs_v1 WHERE run_id = ${taskId} AND repo_id = ${repoId}
+          UNION
+          SELECT child.run_id FROM efp_runs_v1 AS child JOIN family ON child.retry_of = family.run_id
+          WHERE child.repo_id = ${repoId}
+        )
+        SELECT e.receipt FROM efp_code_execution_v1 AS e JOIN family ON family.run_id = e.run_id
+      `
+      return yield* Effect.forEach(rows, (row) => decodeCodeReceipt(row.receipt))
+    })
+
     /** Stale claims outlive all processes' scheduled termination and are recovered on the next read. */
     const verificationExpired = (verification: CodeVerification | undefined, now: number) =>
       verification?.status === "running" &&
@@ -454,11 +474,12 @@ const storeLayer = Layer.effect(
       if (!parent.receipt) return yield* new RunCommandError({ code: "invalid-transition" })
 
       const receipt = yield* decodeCodeReceipt(parent.receipt)
+      if (receipt.retryAllowed === false) return yield* new RunCommandError({ code: "invalid-transition" })
       if (feedback) {
         if (canRepairCode(receipt, feedback.reason)) return
         return yield* new RunCommandError({ code: "invalid-transition" })
       }
-      if (receipt.status === "failed" && receipt.retryAllowed !== false) return
+      if (receipt.status === "failed") return
       if (receipt.status === "succeeded" && receipt.humanReview?.decision === "request-changes") return
       return yield* new RunCommandError({ code: "invalid-transition" })
     }, Effect.mapError((error) => error instanceof RunCommandError ? error : storeError()))
@@ -653,6 +674,12 @@ const storeLayer = Layer.effect(
         )
         .pipe(Effect.mapError(storeError))
 
+    /** A restarted service cannot spend outside a previously committed task policy. */
+    const hasBudget = Effect.fnUntraced(function* (run: WorkflowRun) {
+      if ((yield* readCode(run.runId))?.allocation) return true
+      return !!run.retryOf && !!(yield* readCode(run.retryOf))?.allocation
+    })
+
     const reserveProviderAttempt = (
       repoId: string,
       runId: string,
@@ -666,6 +693,7 @@ const storeLayer = Layer.effect(
             if (!run) return yield* new RunCommandError({ code: "run-not-found" })
             const replay = yield* attempts.byRequest(runId, requestId)
             if (replay) return { fresh: false, attempt: observeAttempt(replay, attempt.startedAt) }
+            if (yield* hasBudget(run)) return yield* new RunCommandError({ code: "budget-unavailable" })
             if (run.status !== "accepted") return yield* new RunCommandError({ code: "invalid-transition" })
             if (yield* attempts.active(runId, attempt.startedAt - pendingWindowMs)) {
               return yield* new RunCommandError({ code: "provider-in-progress" })
@@ -746,6 +774,8 @@ const storeLayer = Layer.effect(
             if (!receipt) return yield* storeError()
             if (receipt.status !== "awaiting-input" || !receipt.checkpointId || run.status !== "accepted")
               return { receipt }
+            if (receipt.mode === "live" && (yield* hasBudget(run)))
+              return yield* new RunCommandError({ code: "budget-unavailable" })
             const checkpoint = yield* clarifications.read(runId)
             if (checkpoint?.checkpointId !== receipt.checkpointId || !checkpoint.answer) return { receipt }
             const accepted = yield* saveResearch(
@@ -841,7 +871,8 @@ const storeLayer = Layer.effect(
             return yield* new RunCommandError({ code: "invalid-transition" })
 
           const decidedAt = yield* Clock.currentTimeMillis
-          const receipt = { ...previous, humanReview: { ...input, decidedAt } } satisfies CodeReceipt
+          const receipt = { ...previous, humanReview: { ...input, decidedAt },
+            ...(previous.allocation && { allocation: closeCodeBudget(previous.allocation) }) } satisfies CodeReceipt
           const sequence = (yield* journal.latest(runId)) + 1
           yield* journal.append({
             runId,
@@ -871,8 +902,12 @@ const storeLayer = Layer.effect(
               return paused
             }
             if (checkpoint) yield* sql`DELETE FROM efp_code_checkpoint_v2 WHERE run_id = ${runId}`
-            yield* saveCode(runId, observed)
-            return observed
+            const closed = current.allocation ? {
+              ...observed, allocation: closeCodeBudget(current.allocation),
+              ...(current.allocation.pending && { retryAllowed: false }),
+            } : observed
+            yield* saveCode(runId, closed)
+            return closed
           }))
         }, Effect.mapError(storeError)),
         publication: (run, publication) => sql.withTransaction(Effect.gen(function* () {
@@ -888,7 +923,7 @@ const storeLayer = Layer.effect(
               old.snapshot.checkedAt > snapshot.checkedAt)) return
           yield* saveCode(run.runId, { ...previous, publication })
         })).pipe(Effect.mapError(storeError)),
-        audit: (run, providerId, result) => sql.withTransaction(Effect.gen(function* () {
+        audit: (run, providerId, admission, result, charge) => sql.withTransaction(Effect.gen(function* () {
           const current = yield* get(run.repoId, run.runId)
           const previous = yield* readCode(run.runId)
           const tests = previous?.verification
@@ -901,8 +936,17 @@ const storeLayer = Layer.effect(
           if (!result && active) return { fresh: false, receipt: previous }
           if (previous.humanReview || (result && (active?.status !== "running" || active.startedAt !== result.startedAt)))
             return yield* new RunCommandError({ code: "invalid-transition" })
+          if (!result) {
+            const permit = prepareCodeBudget(previous, providerId, admission, [])
+            if (permit.kind !== "ready" || previous.allocation && previous.allocation.slots[0]?.role !== "audit")
+              return { fresh: false, receipt: previous, denied: permit.kind === "blocked" ? permit.failure : "budget-history" }
+          }
           const audit: CodeAudit = result ?? { status: "running", startedAt: yield* Clock.currentTimeMillis }
-          const receipt: CodeReceipt = { ...previous, audit }
+          const grant = previous.allocation && charge ? meterCodeCall(previous.allocation, charge) : previous.allocation
+          if (charge?.kind === "dispatch" && grant?.blocked) return { fresh: false, receipt: previous, denied: grant.blocked }
+          const allocation = grant && audit.status !== "running" ? closeCodeBudget(grant) : grant
+          const receipt: CodeReceipt = { ...previous, audit, allocation,
+            ...(audit.status === "failed" && (allocation?.pending || allocation?.blocked) && { retryAllowed: false }) }
           const dispatched = !!audit.attempted && !active?.attempted
           const measured = audit.knownTokens != null && active?.knownTokens == null ? audit : undefined
           const add = (before: typeof previous.usage) => codeUsage(before, dispatched, measured)
@@ -912,7 +956,7 @@ const storeLayer = Layer.effect(
             yield* appendCodeEvent(run, previous.roleProviders?.reviewer ?? providerId, previous.models.reviewer, "reviewer",
               !active ? "started" : audit.status === "accepted" ? "succeeded" : "failed")
           yield* saveCode(run.runId, updated)
-          return { fresh: !active, receipt: updated }
+          return { fresh: !active, receipt: updated, ...(charge && grant?.blocked && { denied: grant.blocked }) }
         })).pipe(Effect.mapError((error) => error instanceof RunCommandError ? error : storeError())),
         control: (runId, action) => sql.withTransaction(Effect.gen(function* () {
           const previous = yield* readCode(runId)
@@ -924,7 +968,8 @@ const storeLayer = Layer.effect(
             return pending
           }
           if (previous.status !== "paused") return previous
-          const stopped = { ...previous, status: "failed", failure: "interrupted", phase: undefined } satisfies CodeReceipt
+          const stopped = { ...previous, status: "failed", failure: "interrupted", phase: undefined,
+            ...(previous.allocation && { allocation: closeCodeBudget(previous.allocation) }) } satisfies CodeReceipt
           yield* sql`DELETE FROM efp_code_checkpoint_v2 WHERE run_id = ${runId}`
           yield* saveCode(runId, stopped)
           return stopped
@@ -937,7 +982,7 @@ const storeLayer = Layer.effect(
           yield* saveCode(runId, { ...previous, completedSteps: entry.answers.length })
           return !!previous.pauseRequested
         })).pipe(Effect.mapError(storeError)),
-        begin: (run, model, resume) => sql.withTransaction(Effect.gen(function* () {
+        begin: (run, model, resume, policy) => sql.withTransaction(Effect.gen(function* () {
           const previous = yield* readCode(run.runId)
           const now = yield* Clock.currentTimeMillis
           if (previous && (!resume || previous.status !== "paused")) return { fresh: false, receipt: observeCodeReceipt(previous, now) }
@@ -953,8 +998,12 @@ const storeLayer = Layer.effect(
           if (resume) {
             const checkpoint = yield* readCheckpoint(run.runId)
             if (!previous || previous.revision !== current.baseRevision || previous.connectionId !== model.connectionId ||
-                !checkpoint || checkpoint.inFlight || checkpoint.answers.length !== previous.completedSteps)
+                !checkpoint || checkpoint.inFlight || checkpoint.answers.length !== previous.completedSteps ||
+                (previous.usage?.totalAttempts ?? 0) !== checkpoint.answers.length)
               return yield* new RunCommandError({ code: "invalid-transition" })
+            const permit = prepareCodeBudget(previous, model.providerId, policy, [])
+            if (permit.kind !== "ready" || (!!policy.catalog.taskBudget && !previous.allocation))
+              return { fresh: false, receipt: { ...previous, failure: permit.kind === "blocked" ? permit.failure : "budget-history" } }
             const receipt = { ...previous, status: "running", startedAt: now, pauseRequested: false, failure: undefined } satisfies CodeReceipt
             yield* saveCode(run.runId, receipt)
             return { fresh: true, receipt, checkpoint, ...(current.branch === branch ? { reservedBranch: branch } : {}) }
@@ -971,14 +1020,31 @@ const storeLayer = Layer.effect(
               JSON.stringify(parent.batch) !== JSON.stringify(model.batch) ||
               parent.revision !== current.baseRevision))
             return yield* new RunCommandError({ code: "invalid-transition" })
-          const receipt: CodeReceipt = {
+          const draft: CodeReceipt = {
             taskId: parent?.taskId ?? current.retryOf ?? current.runId, attemptId: current.runId, profile: "opencode-v2",
             models: model.models, manual: model.manual, connectionId: model.connectionId, responseFormat: model.responseFormat,
+            substitutions: model.substitutions,
             completedSteps: 0, effort: model.effort, batch: model.batch, roleProviders: model.roleProviders, repair: feedback,
             ...(feedback?.reusePlan && { subtasks: parent?.subtasks }),
             status: "running", phase: "analysing", changedPaths: [], modelId: model.modelId,
             revision: run.baseRevision, startedAt: now,
           }
+          const family = current.retryOf ? yield* readFamily(parent?.taskId ?? current.retryOf, run.repoId) : []
+          if (policy.catalog.taskBudget && ((yield* attempts.list(run.runId)).length || (yield* research.get(run.runId))?.mode === "live"))
+            return yield* new RunCommandError({ code: "budget-unavailable" })
+          const permit = prepareCodeBudget(draft, model.providerId, policy, family)
+          if (permit.kind !== "ready") {
+            const preview: CodeReceipt = {
+              status: "pending", changedPaths: [], budgetRequired: true, failure: permit.failure,
+              ...(permit.kind === "preview" && { budget: permit.budget }),
+              ...(feedback && { repair: feedback, batch: draft.batch, models: draft.models, roleProviders: draft.roleProviders, effort: draft.effort }),
+            }
+            return { fresh: false, receipt: preview }
+          }
+          // A linked repair of failed checks supersedes the parent's unstarted audit atomically.
+          if (feedback && parent?.allocation && current.retryOf && parent.allocation.slots.length)
+            yield* saveCode(current.retryOf, { ...parent, allocation: closeCodeBudget(parent.allocation) })
+          const receipt: CodeReceipt = { ...draft, allocation: permit.allocation }
           yield* sql`INSERT INTO efp_code_execution_v1 (run_id, receipt) VALUES (${run.runId}, ${JSON.stringify(receipt)})`
           yield* appendCodeEvent(run, model.providerId, model.modelId, "decision", "started")
           return { fresh: true, receipt, ...(current.branch === branch ? { reservedBranch: branch } : {}) }
@@ -988,7 +1054,12 @@ const storeLayer = Layer.effect(
           if (previous?.status !== "running" || !previous.modelId || previous.startedAt !== startedAt) return yield* storeError()
           // Serialize the last pause request with the right to apply a patch.
           if (update.phase === "verifying" && previous.pauseRequested) return true
-          yield* sql`UPDATE efp_code_execution_v1 SET receipt = ${JSON.stringify({ ...previous, ...update })} WHERE run_id = ${run.runId}`
+          const { charge, ...fields } = update
+          const grant = previous.allocation && fields.subtasks ? releaseWorkers(previous.allocation, fields.subtasks.length) : previous.allocation
+          const allocation = grant && charge ? meterCodeCall(grant, charge) : grant
+          if (charge?.kind === "dispatch" && allocation?.blocked) return allocation.blocked
+          yield* saveCode(run.runId, { ...previous, ...fields, allocation })
+          if (charge && allocation?.blocked) return allocation.blocked
           if (previous.phase === update.phase) return false
           if (previous.phase && previous.phase !== "verifying")
             yield* appendCodeEvent(run, previous.roleProviders?.[codeRoles[previous.phase]] ?? providerId,
@@ -1002,7 +1073,14 @@ const storeLayer = Layer.effect(
           const previous = yield* readCode(run.runId)
           if (!previous || previous.status !== "running" || !previous.modelId) return yield* storeError()
           if (receipt.startedAt !== previous.startedAt) return yield* storeError()
-          const terminal = { ...receipt, sessions: previous.sessions, usage: previous.usage, criteria: previous.criteria,
+          // A 401/403/429 is an explicit refusal. Legacy runs can be retried manually once the operator resolves it.
+          const refused = receipt.failure === "provider-auth" || receipt.failure === "provider-rate-limit"
+          const unresolved = previous.allocation?.pending || (!refused &&
+            (previous.usage?.totalAttempts ?? 0) > (previous.completedSteps ?? 0))
+          const allocation = previous.allocation && receipt.status !== "paused"
+            ? closeCodeBudget(previous.allocation, receipt.status === "succeeded") : previous.allocation
+          const terminal = { ...receipt, sessions: previous.sessions, usage: previous.usage, criteria: previous.criteria, allocation,
+            ...(receipt.status === "failed" && (unresolved || allocation?.blocked) && { retryAllowed: false }),
             completedSteps: previous.completedSteps, pauseRequested: false, phaseUsage: previous.phaseUsage, subtasks: previous.subtasks,
             review: receipt.review ?? previous.review }
           if (terminal.status !== "paused") yield* sql`DELETE FROM efp_code_checkpoint_v2 WHERE run_id = ${run.runId}`
@@ -1026,6 +1104,8 @@ const storeLayer = Layer.effect(
                 if (!run) return yield* new RunCommandError({ code: "run-not-found" })
                 const previous = yield* research.get(receipt.runId)
                 if (previous) return { fresh: false, receipt: previous }
+                if (receipt.mode === "live" && (yield* hasBudget(run)))
+                  return yield* new RunCommandError({ code: "budget-unavailable" })
                 if (run.status !== "accepted" || run.baseRevision !== receipt.baseRevision)
                   return yield* new RunCommandError({ code: "invalid-transition" })
                 const reserved = yield* research.reserve(receipt)
