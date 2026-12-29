@@ -386,7 +386,7 @@ export const layer = Layer.effect(
             ...shaped.system,
             SystemPart.make(EfpVerification.instructions),
             SystemPart.make(turn.worker ? EfpVerification.workerInstructions : EfpVerification.leadInstructions),
-            ...(turn.receipt?.needsReview ? [SystemPart.make(EfpVerification.reviewInstructions)] : []),
+            ...(task?.receipt?.needsReview ? [SystemPart.make(EfpVerification.reviewInstructions)] : []),
             ...(turn.duplicate ? [SystemPart.make(duplicateInstructions)] : []),
             ...(turn.stalled ? [SystemPart.make(EfpVerification.stalledInstructions)] : []),
           ]
@@ -415,7 +415,7 @@ export const layer = Layer.effect(
         tools: Array.from(hooked, ([name, t]) => ({
           ...t,
           name,
-          ...(turn?.receipt && t.name === "edit"
+          ...(task?.receipt && t.name === "edit"
             ? { description: EfpVerification.correctionOnly + " " + t.description }
             : {}),
         })),

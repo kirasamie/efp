@@ -141,16 +141,27 @@ function remember(known: Set<string>, text: string) {
 
 /** Collect bounded, model-visible evidence. No additional read or cross-session lookup. */
 export function prepare(examples: string, messages: LLMRequest["messages"], receipt?: WorkerEdit.Receipt): Task {
+  let visible: WorkerEdit.Receipt | undefined
   const signatures = new Set<string>()
   remember(signatures, examples)
   for (const message of messages.slice(-24)) {
     if (message.role !== "tool") continue
     for (const part of message.content) {
       if (part.name !== "read" && part.name !== "subagent") continue
-      if (part.result.type === "text" && typeof part.result.value === "string") remember(signatures, part.result.value)
+      if (part.result.type !== "text" || typeof part.result.value !== "string") continue
+      remember(signatures, part.result.value)
+      // A context hook may have withheld or rewritten this worker's result.
+      if (
+        receipt &&
+        part.name === "subagent" &&
+        !part.providerExecuted &&
+        part.id === receipt.callID &&
+        part.result.value === receipt.report
+      )
+        visible = receipt
     }
   }
-  return { examples, signatures, receipt }
+  return { examples, signatures, receipt: visible }
 }
 
 const mutations = new Set(["edit", "patch", "write"])
