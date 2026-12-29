@@ -66,6 +66,8 @@ function hunkAnchor(patch: string) {
 export function atTarget(receipt: Receipt, source: string, old: string, match: { start: number; end: number }) {
   if (!receipt.anchor || source.slice(match.start, match.end) !== old) return false
   const text = old.trim()
+  // Expression-only edits must preserve both delimiters of the return statement.
+  if (receipt.expressionOnly && old !== text) return false
   const at = source.indexOf(text)
   if (!text || at < 0 || at !== source.lastIndexOf(text) || at !== match.start + old.length - old.trimStart().length)
     return false

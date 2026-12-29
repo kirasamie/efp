@@ -61,7 +61,7 @@ export function exception(receipt: Receipt, request: string, signatures: Readonl
     /^(?:ignore|do not use|не учитывай|не учитывать|игнорируй)[ \t]+[\x60"']?([a-zA-Z_$][\w$]*)[\x60"']?$/i.exec(
       quote.trim(),
     )
-  return !!instruction && instruction[1] === arg && request.split(/[.!?\r\n]+/).some((s) => s.trim() === quote.trim())
+  return !!instruction && instruction[1] === arg && request.split(/[.\r\n]+/).some((s) => s.trim() === quote.trim())
 }
 
 export function decide(receipt: Receipt, request: string, signatures: ReadonlySet<string>, call: ToolCall) {

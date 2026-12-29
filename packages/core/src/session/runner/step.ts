@@ -155,7 +155,13 @@ export const make = Effect.gen(function* () {
               return publisher.toolExecution(event.id, event.name, outcome)
             }),
             Effect.catchTag("Tool.Error", (error) =>
-              publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+              publisher
+                .failTool(
+                  event.id,
+                  toSessionError(error),
+                  input.prepared.efpDecision ? { ...error.metadata, efpDecision: true } : error.metadata,
+                )
+                .pipe(Effect.asVoid),
             ),
           ),
         ).pipe(Effect.forkScoped),

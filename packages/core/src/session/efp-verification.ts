@@ -125,7 +125,12 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
     !worker &&
     last?.type === "assistant" &&
     last.content.some(
-      (part) => part.type === "tool" && !part.executed && part.name === "edit" && part.state.status === "error",
+      (part) =>
+        part.type === "tool" &&
+        !part.executed &&
+        part.name === "edit" &&
+        part.state.status === "error" &&
+        part.state.metadata?.efpDecision === true,
     )
   return {
     text,
