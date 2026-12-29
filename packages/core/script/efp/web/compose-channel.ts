@@ -32,6 +32,11 @@ export async function composeWebChannel(bundled: Channel, root: string) {
     return { ...result, readers: 0, retired: false }
   }
 
+  function retry(key: string) {
+    failure = { key, until: Date.now() + 60_000 }
+    console.warn("EFP Web could not load a client version. Retrying on a later request.")
+  }
+
   async function refresh() {
     const pointer = await readComposePointer(root).catch(() => undefined)
     if (!pointer) return
@@ -39,22 +44,32 @@ export async function composeWebChannel(bundled: Channel, root: string) {
     if (key === installed || (failure?.key === key && Date.now() < failure.until)) return
     const next = new Map<string, Snapshot>()
     try {
-      const current = await load(pointer.current)
+      let incomplete = false
+      const current = await load(pointer.current).catch(error => {
+        // Keep the live snapshot on warm failure. A cold start can recover from the last good ZIP.
+        if (installed || active) throw error
+        incomplete = true
+        return load(pointer.previous ?? null)
+      })
       if (current) next.set(current.build.revision, current)
-      // Warm the rollback target for lazy chunks in older tabs after a container restart.
-      const previous = await load(pointer.previous ?? null).catch(() => undefined)
+      // The host may have skipped a version between two requests. Keep the last actually served client.
+      const previous = incomplete ? undefined : active && active !== current ? active :
+        await load(pointer.previous ?? null).catch(() => {
+          incomplete = true
+          return undefined
+        })
       if (previous) next.set(previous.build.revision, previous)
       if (JSON.stringify(await readComposePointer(root)) !== key) throw new Error("Web feed changed")
       const prior = cache
       active = current
       cache = next
-      installed = key
-      failure = undefined
+      installed = incomplete ? "" : key
+      if (incomplete) retry(key)
+      else failure = undefined
       for (const [id, snapshot] of prior) if (!cache.has(id)) await discard(snapshot)
     } catch {
       for (const [id, snapshot] of next) if (!cache.has(id)) await discard(snapshot)
-      failure = { key, until: Date.now() + 60_000 }
-      console.warn("EFP Web rejected a client update. Keeping the last verified version.")
+      retry(key)
     }
   }
 
