@@ -36,6 +36,9 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
   const [comment, setComment] = createSignal("")
   const [state, setState] = createSignal<ReviewState>({ type: "ready" })
   const view = createMemo(() => reviewView(state(), props.receipt, props.active))
+  // This is a display hint only. The CLI independently checks the running container and both Git trees.
+  const compose = () => props.receipt.worktree?.startsWith("/data/worktrees/efp-code-" + props.runId + "-")
+  const preview = () => "node script/efp/dev.mjs workflow-pr " + props.runId + (compose() ? " --compose <имя-проекта>" : "")
   let outcome: HTMLParagraphElement | undefined
   onCleanup(() => {
     setState({ type: "disposed" })
@@ -123,12 +126,18 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
       </p>
       <Show when={props.receipt.humanReview?.comment}>{(value) => <p>{value()}</p>}</Show>
       <Show when={props.receipt.profile === "opencode-v2" && props.receipt.humanReview?.decision === "accept"}>
-        <p>Проверь дерево Git из корня репозитория. Команда покажет SHA и целевую ветку без отправки.</p>
-        <pre class="workflow-review-diff" tabindex="0">node script/efp/dev.mjs workflow-pr {props.runId}</pre>
-        <p>Для отправки PR в develop подтверди публикацию в терминале. Проверить PR можно в отчёте по номеру и SHA коммита.</p>
-        <Show when={props.receipt.batch}>
-          <p>После перевода PR в режим ревью проверь его по номеру. Workflow вычислит ожидаемый коммит и сверит CI.</p>
-          <pre class="workflow-review-diff" tabindex="0">node script/efp/dev.mjs workflow-pr {props.runId} --check &lt;номер-PR&gt;</pre>
+        <Show when={!compose() || (props.receipt.batch && props.receipt.tree)}
+          fallback={<p>Для PR из Compose нужна задача со списком файлов и сохранённым деревом Git.</p>}>
+          <Show when={compose()}>
+            <p>На хосте укажи путь к клону в <code>EFP_WORKFLOW_PROJECT</code>. Подставь имя проекта Compose из <code>docker compose ls</code>. В контейнере нужен <code>EFP_WORKFLOW_GITHUB_REPO</code>.</p>
+          </Show>
+          <p>Проверь дерево Git из корня EFP. Команда покажет SHA и целевую ветку без отправки.</p>
+          <pre class="workflow-review-diff" tabindex="0">{preview()}</pre>
+          <p>Для отправки PR в develop подтверди публикацию в терминале. Проверить PR можно в отчёте по номеру и SHA коммита.</p>
+          <Show when={props.receipt.batch}>
+            <p>После перевода PR в режим ревью проверь его по номеру. Workflow вычислит ожидаемый коммит и сверит CI.</p>
+            <pre class="workflow-review-diff" tabindex="0">{preview()} --check &lt;номер-PR&gt;</pre>
+          </Show>
         </Show>
       </Show>
       <Show when={props.receipt.diff && !props.receipt.humanReview}>

@@ -52,6 +52,7 @@ services:
     environment:
       EFP_OPERATOR_INPUT: "${EFP_WORKFLOW_OPERATOR_INPUT:-0}"
       EFP_WORKFLOW_REPO: /workspace
+      EFP_WORKFLOW_GITHUB_REPO: "${EFP_WORKFLOW_GITHUB_REPO:-}"
       EFP_WORKFLOW_DB: /data/runs.sqlite
       EFP_WORKFLOW_WORKTREES: /data/worktrees
       EFP_WORKFLOW_TEST_COMMANDS_JSON: '[{"label":"Staged syntax and Bun test bindings","command":"node","args":["/opt/efp/script/efp/verify-staged.mjs"]}]'

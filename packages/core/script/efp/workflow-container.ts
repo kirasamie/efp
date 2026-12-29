@@ -63,6 +63,7 @@ const access = await containerAccess("workflow", readWorkflowAccess)
 const configured = access && {
   repoRoot: process.env.EFP_WORKFLOW_REPO,
   gitBaseBranch: "develop",
+  githubPr: { repository: process.env.EFP_WORKFLOW_GITHUB_REPO ?? "" },
   codeVerificationCommandsJson: process.env.EFP_WORKFLOW_TEST_COMMANDS_JSON,
   routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
   webOrigin: origin,

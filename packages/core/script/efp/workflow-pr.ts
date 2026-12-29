@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { delimiter, join } from "node:path"
+import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { Option, Schema } from "effect"
 import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
 import { WorkflowRun } from "@opencode/schema/efp-workflow"
@@ -47,7 +48,7 @@ const environment = {
 }
 
 /** Execute a CLI directly with no stdin, inherited tokens or unfiltered diagnostics. */
-function command(tool: "git" | "gh", cwd: string, args: string[], extra: Record<string, string> = {}) {
+function command(tool: "git" | "gh" | "node", cwd: string, args: string[], extra: Record<string, string> = {}) {
   const file = Bun.which(tool)
   if (!file) throw new Blocked("Не найден " + tool + " в PATH.")
   return new Promise<string>((resolve, reject) => {
@@ -79,18 +80,43 @@ function originName(raw: string) {
 /** Read one result only from the local Workflow service, never following redirects. */
 async function readWorkflow(url: string) {
   const response = await fetch(url, {
-    method: "GET", headers: { "x-efp-client": "workflow" }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    method: "GET", headers: { "x-efp-client": "workflow" }, proxy: false, redirect: "error", signal: AbortSignal.timeout(10_000),
   })
   if (!response.ok) throw new Blocked("Workflow не вернул данные запуска.")
   return response.json()
 }
 
+type ReviewedTree = {
+  readonly repo: string
+  readonly base: string
+  readonly branch: string
+  readonly approved: number
+  readonly checks: number
+  readonly tree: string
+}
+
+/** Match both independent inspections without exporting source, absolute paths or credentials. */
+function evidence(runId: string, item: ReviewedTree) {
+  return JSON.stringify([runId, item.repo, item.base, item.branch, item.approved, item.checks, item.tree])
+}
+
+/** A Compose checkout lives inside Linux. The host must have its own trusted copy of the exact Git objects. */
+async function checkCompose(project: string, runId: string, item: ReviewedTree) {
+  const docker = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => /^(?:docker_(?:context|host|config)|xdg_runtime_dir)$/i.test(name))) as Record<string, string>
+  const source = resolve(import.meta.dir, "../../../..")
+  const proof = await command("node", source, ["script/efp/docker/workflow-evidence.mjs", project, runId], docker)
+    .catch(() => { throw new Blocked("Проверьте проект Compose, ревизию образа и принятую правку внутри Workflow.") })
+  if (proof.trim() !== evidence(runId, item))
+    throw new Blocked("Подтверждения на хосте и в Workflow не совпадают.")
+}
+
 /** Pin both operator approval and the tested byte-for-byte patch to the candidate tree. */
-async function inspect(root: string, runId: string, port: number, scratch: string) {
+async function inspect(root: string, runId: string, port: number, scratch: string, project?: string) {
   const url = "http://127.0.0.1:" + port + "/api/efp/runs/" + runId
   const run = Option.getOrUndefined(decodeRun(await readWorkflow(url)))
   const receipt = Option.getOrUndefined(decodeReceipt(await readWorkflow(url + "/code-execution")))
-  if (!run || !receipt || run.repoId !== createHash("sha256").update(root).digest("hex"))
+  if (!run || !receipt || run.repoId !== createHash("sha256").update(project ? "/workspace" : root).digest("hex"))
     throw new Blocked("Проверьте запуск Workflow и корень репозитория.")
   const accepted = acceptedChange(runId, run, receipt)
   if (accepted === "execution") throw new Blocked("Нужен завершённый запуск Workflow v2 на его зарезервированной ветке.")
@@ -102,17 +128,29 @@ async function inspect(root: string, runId: string, port: number, scratch: strin
   }
   const base = (await git(root, "rev-parse", "--verify", "refs/heads/develop")).trim()
   if (base !== run.baseRevision) throw new Blocked("Локальная develop отличается от проверенного SHA.")
-  const directory = await verifySavedCodeWorkspace(root, run, receipt, AbortSignal.timeout(20_000))
-  // write-tree may refresh the index and materialize objects. Keep both in the disposable snapshot.
-  const index = (await git(directory, "rev-parse", "--path-format=absolute", "--git-path", "index")).trim()
   const objects = (await git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")).trim()
   const snapshot = join(scratch, "objects")
   if (objects.includes(delimiter) || snapshot.includes(delimiter)) throw new Blocked("Неоднозначный путь к объектам Git.")
-  await copyFile(index, join(scratch, "index"))
+  const directory = project ? root : await verifySavedCodeWorkspace(root, run, receipt, AbortSignal.timeout(20_000))
   const staged = (...args: string[]) => command("git", directory, [...gitArgs(directory), ...args], {
     GIT_INDEX_FILE: join(scratch, "index"), GIT_OBJECT_DIRECTORY: snapshot, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
   })
-  const tree = (await staged("write-tree")).trim()
+  const tree = await (async () => {
+    if (project) {
+      // Docker Desktop translates bind paths. Match the repository and immutable objects, not a host path string.
+      if (!receipt.batch || !receipt.tree || !objectId.test(receipt.tree) ||
+          await realpath(objects) !== join(root, ".git", "objects") || existsSync(join(objects, "info", "alternates")) ||
+          (await git(root, "rev-parse", "--verify", "refs/heads/" + accepted.branch)).trim() !== base)
+        throw new Blocked("Для Compose нужен отдельный Git-клон с веткой и деревом принятой многофайловой задачи.")
+      await checkCompose(project, runId, { repo, base, tree: receipt.tree, ...accepted })
+      if ((await staged("cat-file", "-t", receipt.tree)).trim() !== "tree") throw new Blocked("Нет проверенного дерева Git.")
+      return receipt.tree
+    }
+    // write-tree may refresh the index and materialize objects. Keep both in the disposable snapshot.
+    const index = (await git(directory, "rev-parse", "--path-format=absolute", "--git-path", "index")).trim()
+    await copyFile(index, join(scratch, "index"))
+    return (await staged("write-tree")).trim()
+  })()
   if (!objectId.test(tree) || (receipt.batch && tree !== receipt.tree))
     throw new Blocked("Дерево Git расходится с проверенным результатом.")
   const diff = await staged("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
@@ -138,7 +176,7 @@ async function checkPull(candidate: Candidate, port: number, runId: string, pull
 
   const url = "http://127.0.0.1:" + port + "/api/efp/runs/" + runId
   const response = await fetch(url + "/github-pr", {
-    method: "POST", headers: { "x-efp-client": "workflow", "content-type": "application/json", origin },
+    method: "POST", headers: { "x-efp-client": "workflow", "content-type": "application/json", origin }, proxy: false,
     body: JSON.stringify(input), redirect: "error", signal: AbortSignal.timeout(40_000),
   })
   if (!response.ok) throw new Blocked("Workflow не смог проверить PR.")
@@ -245,20 +283,36 @@ async function publish(candidate: Candidate, recheck: () => Promise<void>) {
 
 /** Preview by default. Both the exact destination and tree must be explicitly supplied to publish. */
 async function main() {
-  const args = Bun.argv.slice(2)
+  const raw = Bun.argv.slice(2)
+  const project = raw[1] === "--compose" ? raw[2] : undefined
+  const proof = raw.length === 2 && raw[1] === "--container-evidence"
+  if (raw[1] === "--compose" && (!project || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(project)))
+    throw new Blocked("Укажите имя локального проекта Compose.")
+  if (proof && (process.platform !== "linux" || !existsSync("/.dockerenv") ||
+      process.env.EFP_WORKFLOW_REPO !== "/workspace" || process.env.EFP_WORKFLOW_WORKTREES !== "/data/worktrees"))
+    throw new Blocked("Проверка рабочей копии должна выполняться внутри Workflow.")
+  const args = proof ? [raw[0]] : project ? [raw[0], ...raw.slice(3)] : raw
   const [runId, action, target, tree] = args
   if (!runId || !/^[0-9a-z-]{1,80}$/i.test(runId) ||
       !(args.length === 1 || (args.length === 3 && action === "--check" && target && /^[1-9]\d{0,9}$/.test(target)) ||
         (args.length === 4 && action === "--publish" && target && repository.test(target) && tree && objectId.test(tree)))) {
-    throw new Blocked("node script/efp/dev.mjs workflow-pr <runId> [--publish <owner/repo> <treeSHA> | --check <number>]")
+    throw new Blocked("node script/efp/dev.mjs workflow-pr <runId> [--compose <project>] [--publish <owner/repo> <treeSHA> | --check <number>]")
   }
-  const port = Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
+  const port = project || proof ? 4176 : Number(process.env.EFP_WORKFLOW_PORT ?? 4318)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Blocked("Недопустимый EFP_WORKFLOW_PORT.")
-  const root = await realpath(process.env.EFP_WORKFLOW_REPO ?? process.cwd())
+  const source = project ? process.env.EFP_WORKFLOW_PROJECT : process.env.EFP_WORKFLOW_REPO ?? process.cwd()
+  if (!source || (project && !isAbsolute(source))) throw new Blocked("Укажите абсолютный путь EFP_WORKFLOW_PROJECT на хосте.")
+  const root = await realpath(source)
   const scratch = await mkdtemp(join(tmpdir(), "efp-workflow-tree-"))
   try {
     await mkdir(join(scratch, "objects"))
-    const candidate = await inspect(root, runId, port, scratch)
+    const candidate = await inspect(root, runId, port, scratch, project)
+    if (proof) {
+      if (process.env.EFP_WORKFLOW_GITHUB_REPO?.toLowerCase() !== candidate.repo.toLowerCase())
+        throw new Blocked("Не совпадают EFP_WORKFLOW_GITHUB_REPO и адрес origin.")
+      console.log(evidence(runId, candidate))
+      return
+    }
     console.log("Origin", candidate.repo)
     console.log("Base SHA", candidate.base)
     console.log("Tree SHA", candidate.tree)
@@ -267,7 +321,7 @@ async function main() {
     if (action === "--check") return await checkPull(candidate, port, runId, Number(target))
     if (target !== candidate.repo || tree !== candidate.tree) throw new Blocked("Подтверждённые репозиторий или дерево изменились.")
     const link = await publish(candidate, async () => {
-      const current = await inspect(root, runId, port, scratch)
+      const current = await inspect(root, runId, port, scratch, project)
       if (JSON.stringify(current) !== JSON.stringify(candidate)) throw new Blocked("Контекст запуска изменился.")
     })
     console.log(link)

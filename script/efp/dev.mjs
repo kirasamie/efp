@@ -156,10 +156,13 @@ function runWeb(mode) {
 
 /** Both CLIs address the same local Workflow. Only publication needs gh's config directories. */
 function runWorkflowCli(mode) {
+  const compose = mode === "workflow-pr" && args[1] === "--compose"
   const child = Object.fromEntries(Object.entries(env).filter(([key]) =>
     /^(?:path|pathext|systemroot|windir|comspec|systemdrive|tmp|temp|tmpdir|homedrive|homepath|userprofile|home)$/i.test(key) ||
-      (mode === "workflow-pr" && /^(?:appdata|localappdata|xdg_config_home|gh_config_dir)$/i.test(key)),
+      (mode === "workflow-pr" && /^(?:appdata|localappdata|xdg_config_home|gh_config_dir)$/i.test(key)) ||
+      (compose && /^(?:efp_workflow_project|docker_(?:config|host|context)|xdg_runtime_dir)$/i.test(key)),
   ))
+  if (compose) return runBun(modes[mode], child)
   const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
   for (const key of ["EFP_WORKFLOW_REPO", "EFP_WORKFLOW_PORT", "EFP_WORKFLOW_WEB_ORIGIN"]) {
     const value = env[key] ?? local[key]

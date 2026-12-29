@@ -8,6 +8,9 @@ on:
       - script/efp/docker/**
       - script/efp/docker-verify.mjs
       - .github/workflows/efp-compose.yml
+      - .github/scripts/efp-*.mjs
+      - script/efp/dev.mjs
+      - packages/core/script/efp/workflow-pr.ts
       - packages/core/script/efp/workflow-container.ts
       - packages/core/script/efp/container-access.ts
       - packages/core/script/efp/workflow/container-access.ts
@@ -51,7 +54,7 @@ jobs:
           node script/efp/docker-verify.mjs before
           docker compose stop --timeout 30 workflow
           run_id="$(node -p 'require(process.env.RUNNER_TEMP + "/efp-compose-state.json").runId')"
-          docker compose run --rm --no-deps -T --entrypoint bun workflow --no-env-file --no-install script/efp/docker/verify-patch.mjs "$run_id"
+          docker compose run --rm --no-deps -T --entrypoint bun workflow --no-env-file --no-install - "$run_id" stage < .github/scripts/efp-compose-patch.mjs
           docker compose down --timeout 30
           export COMPOSE_FILE=compose.yaml:compose.web-updates.yaml
           docker compose config --quiet
@@ -70,6 +73,30 @@ jobs:
           export COMPOSE_PROJECT_NAME="$restored"
           docker compose up -d --no-build --wait --wait-timeout 180
           node script/efp/docker-verify.mjs restored
+      - name: Preview the restored change on the host without publishing
+        run: |
+          export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
+          export EFP_WORKFLOW_GITHUB_REPO=example/efp-compose-fixture
+          export EFP_WORKFLOW_PROJECT="$RUNNER_TEMP/approved-checkout"
+          run_id="$(node -p 'require(process.env.RUNNER_TEMP + "/efp-compose-state.json").runId')"
+          docker compose exec -T workflow git -C /workspace remote add origin "https://github.com/$EFP_WORKFLOW_GITHUB_REPO.git"
+          docker compose stop --timeout 30 workflow
+          docker compose run --rm --no-deps -T --entrypoint bun workflow --no-env-file --no-install - "$run_id" audit < .github/scripts/efp-compose-patch.mjs
+          docker compose up -d --no-build --wait --wait-timeout 180 workflow
+          node .github/scripts/efp-approve-fixture.mjs
+          test ! -e "$EFP_WORKFLOW_PROJECT"
+          docker cp "$(docker compose ps -q workflow):/workspace" "$EFP_WORKFLOW_PROJECT"
+          npm install --prefix "$RUNNER_TEMP/efp-tools" --no-save bun@1.4.4
+          export PATH="$RUNNER_TEMP/efp-tools/node_modules/.bin:$PATH"
+          bun install --frozen-lockfile --ignore-scripts --filter @opencode/core
+          node script/efp/dev.mjs workflow-pr "$run_id" --compose "$COMPOSE_PROJECT_NAME"
+          git -C "$EFP_WORKFLOW_PROJECT" -c core.hooksPath=/dev/null -c core.fsmonitor=false remote set-url origin https://github.com/example/other.git
+          if node script/efp/dev.mjs workflow-pr "$run_id" --compose "$COMPOSE_PROJECT_NAME" >"$RUNNER_TEMP/mismatch.log" 2>&1; then
+            echo "Unexpected acceptance for a different host origin" >&2
+            exit 1
+          fi
+          grep -F 'Подтверждения на хосте и в Workflow не совпадают' "$RUNNER_TEMP/mismatch.log"
+          echo 'Workflow host preview verified and mismatched origin refused'
       - name: Verify opt-in owner login and a Workflow quote without provider traffic
         run: |
           export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
