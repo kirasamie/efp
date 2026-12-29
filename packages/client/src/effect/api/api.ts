@@ -1033,6 +1033,7 @@ export type ExperimentalSessionLogOutput =
             readonly rawFinish?: string | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly cost: Money.USD
+            readonly billing?: Money.Billing | undefined
             readonly tokens: {
               readonly input: number
               readonly output: number
@@ -1066,6 +1067,7 @@ export type ExperimentalSessionLogOutput =
             readonly rawFinish?: string | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly cost?: Money.USD | undefined
+            readonly billing?: Money.Billing | undefined
             readonly tokens?:
               | {
                   readonly input: number
@@ -1417,8 +1419,9 @@ export type ExperimentalSessionLogOutput =
             | undefined
           readonly data: {
             readonly sessionID: Session.ID
-            readonly source: "title" | "compaction" | "generate"
+            readonly source: "title" | "compaction" | "generate" | "attempt"
             readonly cost: Money.USD
+            readonly billing?: Money.Billing | undefined
             readonly tokens: {
               readonly input: number
               readonly output: number

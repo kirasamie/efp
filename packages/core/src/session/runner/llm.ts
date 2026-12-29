@@ -145,7 +145,10 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
-                    const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID, managedModels))
+                    const selected = yield* context.select(
+                      sessionID,
+                      yield* readEfpModelPin(db, sessionID, managedModels),
+                    )
                     const model = yield* context.resolveModel(
                       selected.session,
                       {
@@ -318,6 +321,7 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
+              mayHaveCharged: prepared.mayHaveCharged,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),

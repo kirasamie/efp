@@ -57,6 +57,8 @@ export type SessionMessageID = string
 
 export type MoneyUSD = number
 
+export type MoneyBilling = { amounts: Array<{ currency: string; amount: string }>; partial: boolean }
+
 export type TokenUsageInfo = {
   input: number
   output: number
@@ -1706,6 +1708,7 @@ export type SessionStepEnded = {
     rawFinish?: string
     native?: SessionMessageNative1
     cost: MoneyUSD
+    billing?: MoneyBilling
     tokens: TokenUsageInfo
     snapshot?: SnapshotID
     files?: Array<RelativePath>
@@ -1727,6 +1730,7 @@ export type SessionStepFailed = {
     rawFinish?: string
     native?: SessionMessageNative1
     cost?: MoneyUSD
+    billing?: MoneyBilling
     tokens?: TokenUsageInfo
     snapshot?: SnapshotID
     files?: Array<RelativePath>
@@ -1920,7 +1924,13 @@ export type SessionUsageRecorded = {
   type: "session.usage.recorded"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; source: "title" | "compaction" | "generate"; cost: MoneyUSD; tokens: TokenUsageInfo }
+  data: {
+    sessionID: SessionID
+    source: "title" | "compaction" | "generate" | "attempt"
+    cost: MoneyUSD
+    billing?: MoneyBilling
+    tokens: TokenUsageInfo
+  }
 }
 
 export type SessionEfpProcess = {
@@ -2017,7 +2027,7 @@ export type SessionUsageUpdated = {
   metadata?: { [x: string]: any }
   type: "session.usage.updated"
   location?: LocationRef
-  data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
+  data: { sessionID: SessionID; cost: MoneyUSD; billing?: MoneyBilling; tokens: TokenUsageInfo }
 }
 
 export type SessionTextDelta = {
@@ -2702,6 +2712,7 @@ export type SessionInfo = {
   agent?: AgentID
   model?: ModelRef
   cost: MoneyUSD
+  billing?: MoneyBilling
   tokens: TokenUsageInfo
   outcome?: "succeeded" | "failed" | "interrupted"
   time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
@@ -4284,6 +4295,10 @@ export type ExperimentalSessionImportInput = {
     readonly agent?: string
     readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
     readonly cost: number
+    readonly billing?: {
+      readonly amounts: ReadonlyArray<{ readonly currency: string; readonly amount: string }>
+      readonly partial: boolean
+    }
     readonly tokens: {
       readonly input: number
       readonly output: number

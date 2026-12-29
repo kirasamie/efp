@@ -73,6 +73,8 @@ export interface Prepared<Event = SessionRequest> {
   readonly event: Event
   readonly request: LLMRequest
   readonly options: StreamOptions
+  /** True once a managed request may have incurred a charge, even if its buffered response never arrives. */
+  readonly mayHaveCharged?: () => boolean
   readonly retry: (event: PluginHooks.Domains["session"]["retry"]) => Effect.Effect<void>
   /** Runs a tool call against the tools this request advertised. */
   readonly executeTool: (
@@ -265,7 +267,10 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionModelRequest") {}
 
 /** A command may delegate before the parent has paid for its first request. Resolve its trusted scope from Core. */
-const billingRoot = Effect.fnUntraced(function* (store: SessionStore.Interface | undefined, session: SessionSchema.Info) {
+const billingRoot = Effect.fnUntraced(function* (
+  store: SessionStore.Interface | undefined,
+  session: SessionSchema.Info,
+) {
   if (!store || !session.parentID) return
   const seen = new Set([session.id])
   let id = session.parentID
@@ -291,8 +296,24 @@ export const layer = Layer.effect(
       const session = input.session
       const model = input.model
       // Bind the resolved physical model and billing scope before mutable provider and HTTP hooks run.
-      const fetch = model.fetchForSession
-        ? model.fetchForSession(model.ref.id, session.id, session.parentID, yield* billingRoot(store, session))
+      const managed = model.fetchForSession?.(
+        model.ref.id,
+        session.id,
+        session.parentID,
+        yield* billingRoot(store, session),
+      )
+      let sent = false
+      // Only wrap the session-bound broker. A local validation failure or budget refusal is not an API charge.
+      const fetch = managed
+        ? Object.assign(
+            async (...args: Parameters<typeof managed>) => {
+              sent = true
+              const response = await managed(...args)
+              sent = response.ok || response.status >= 500 || response.headers.get("x-efp-charge") === "unknown"
+              return response
+            },
+            { preconnect: managed.preconnect },
+          )
         : model.fetch
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
       const tools = input.tools ?? {
@@ -453,6 +474,7 @@ export const layer = Layer.effect(
       return {
         event: shaped,
         request,
+        mayHaveCharged: () => sent,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),

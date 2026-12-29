@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ac9f2868-e371-4a58-be76-42ce00b06cb5",
-  "prevIds": ["ea7fb45e-fef3-40b6-8e09-42b781c5bf23"],
+  "id": "f319ede2-6a0c-4750-9309-5d5f5f63a95a",
+  "prevIds": ["ac9f2868-e371-4a58-be76-42ce00b06cb5"],
   "ddl": [
     {
       "name": "account_state",
@@ -1885,6 +1885,16 @@
       "default": "0",
       "generated": null,
       "name": "cost",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "billing",
       "entityType": "columns",
       "table": "session_v2"
     },

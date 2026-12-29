@@ -8,6 +8,7 @@ import {
   type ToolCall,
 } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
@@ -100,6 +101,16 @@ export const make = Effect.gen(function* () {
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
+    // A buffered managed response may be interrupted before any content is visible to the runner.
+    const saveAttempt = () => {
+      const finish = publisher.record().finish
+      if (!finish && !input.prepared.mayHaveCharged?.()) return Effect.void
+      return bus.publish(SessionEvent.UsageRecorded, {
+        sessionID: input.sessionID,
+        source: "attempt",
+        ...SessionUsage.record(finish?.usage, input.model.cost, input.model.ref.providerID),
+      })
+    }
     let endsTurn = false
     const toolRuns: Array<{
       readonly call: ToolCall
@@ -174,14 +185,16 @@ export const make = Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
         const streamInterrupted = Exit.hasInterrupts(stream)
-        // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
+        // No assistant step exists before the start snapshot. Only account for a dispatched request.
         if (
           Exit.isFailure(stream) &&
           streamInterrupted &&
           !publisher.hasStarted() &&
           !pendingStartSnapshot.pollUnsafe()
-        )
+        ) {
+          yield* saveAttempt()
           return yield* Effect.failCause(stream.cause)
+        }
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
@@ -201,8 +214,9 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        const recorded = publisher.record()
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           isContextOverflowFailure(streamFailure) &&
           (yield* restore(input.recoverOverflow))
         ) {
@@ -211,10 +225,9 @@ export const make = Effect.gen(function* () {
             model: input.model.ref,
             message: streamFailure?.message,
           })
+          yield* saveAttempt()
           return Outcome.Compacted()
         }
-
-        const recorded = publisher.record()
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
@@ -245,8 +258,10 @@ export const make = Effect.gen(function* () {
           llmFailure?.reason._tag === "Transport" &&
           (llmFailure.reason.recovery === "retry-full" || llmFailure.reason.recovery === "rotate-and-retry-full") &&
           !recorded.outputStarted
-        )
+        ) {
+          yield* saveAttempt()
           return Outcome.RecoverFull()
+        }
         const retry =
           llmFailure && llmError && !isContextOverflowFailure(llmFailure)
             ? yield* restore(
@@ -260,6 +275,7 @@ export const make = Effect.gen(function* () {
             : undefined
         if (llmError && retry?.retry && !recorded.outputStarted) {
           // Retry state projects onto the existing assistant, even before it has produced output.
+          yield* saveAttempt()
           yield* publisher.startAssistant()
           return Outcome.Retry({ error: llmError, decision: retry })
         }
@@ -304,7 +320,13 @@ export const make = Effect.gen(function* () {
                     .files({ from: startSnapshot, to: snapshot })
                     .pipe(Effect.orElseSucceed(() => undefined))
               : undefined
-          const usage = record.finish ? SessionUsage.record(record.finish.usage, input.model.cost) : undefined
+          // An interrupted stream that already produced output may have been charged. Preserve the gap.
+          const usage =
+            record.finish ||
+            input.prepared.mayHaveCharged?.() ||
+            (record.outputStarted && input.model.ref.providerID === efpDesktopProviderId)
+              ? SessionUsage.record(record.finish?.usage, input.model.cost, input.model.ref.providerID)
+              : undefined
           if (usage) yield* Effect.annotateCurrentSpan("opencode.usage.cost_usd", usage.cost)
           if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files })
           if (record.finish && usage && !record.failure)

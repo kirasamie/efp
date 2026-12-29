@@ -932,6 +932,7 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, {
             cost: event.data.cost,
+            billing: event.data.billing,
             tokens: event.data.tokens,
           })
         return

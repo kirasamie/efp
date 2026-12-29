@@ -1006,7 +1006,7 @@ const mapUsage = (
     cacheWriteInputTokens: cacheWrite,
     reasoningTokens: reasoning,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
-    ...ProviderShared.reportedBilling(usage, frame),
+    ...ProviderShared.reportedChatBilling(usage, frame),
     providerMetadata: { [providerMetadataKey]: usage },
   })
 }

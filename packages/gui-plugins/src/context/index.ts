@@ -1,8 +1,19 @@
 import { builtinCatalog } from "@opencode/plugin/gui/builtin"
-import { Plugin } from "@opencode/plugin/gui"
+import { Plugin, Store } from "@opencode/plugin/gui"
+import { Schema } from "effect"
 import en from "./i18n/en"
 
+/** Per-client display preferences only. Conversion never changes the receipt or the model's budget. */
+const Display = Schema.Struct({
+  target: Schema.Literals(["", "RUB", "USD", "EUR", "CNY", "GBP", "JPY"]),
+  rates: Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(24))),
+})
+export type Display = typeof Display.Type
+
 export default Plugin.define({
+  stores: {
+    display: Store.global(Display, { target: "", rates: {} }),
+  },
   i18n: builtinCatalog({
     en,
     am: () => import("./i18n/am"),

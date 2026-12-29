@@ -14,6 +14,10 @@ import type { SessionMessageInfo } from "@opencode/client/promise"
 import { lastAssistantWithUsage } from "@opencode/client/solid"
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { catalogModel, syncCatalog } from "./catalog"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import type definition from "./index"
+import { money } from "./billing"
+import { BillingView } from "./billing-view"
 import { fetchSessionExport, sessionExportFilename } from "./export"
 import { createSessionContextFormatter } from "./format"
 import {
@@ -48,9 +52,7 @@ function RawMessageContent(props: { message: SessionMessageInfo; onRendered: () 
     }
   })
 
-  return (
-    <File mode="text" file={file()} overflow="wrap" class="select-text" onRendered={props.onRendered} />
-  )
+  return <File mode="text" file={file()} overflow="wrap" class="select-text" onRendered={props.onRendered} />
 }
 
 function RawMessage(props: {
@@ -85,7 +87,7 @@ function RawMessage(props: {
 const emptyMessages: SessionMessageInfo[] = []
 
 export default function SessionContextTab(props: { session: MountedSession }) {
-  const ctx = usePlugin()
+  const ctx = usePlugin<typeof definition>()
   const layout = ctx.layout
   const system = ctx.system
   const i18n = useI18n()
@@ -104,14 +106,6 @@ export default function SessionContextTab(props: { session: MountedSession }) {
     },
     emptyMessages,
     { equals: same },
-  )
-
-  const usd = createMemo(
-    () =>
-      new Intl.NumberFormat(i18n.locale(), {
-        style: "currency",
-        currency: "USD",
-      }),
   )
 
   // Same step as the TUI and the header button: after the last completed compaction and before an undo boundary.
@@ -142,17 +136,19 @@ export default function SessionContextTab(props: { session: MountedSession }) {
 
   const formatter = createMemo(() => createSessionContextFormatter(i18n.locale()))
 
+  const bill = createMemo(() => {
+    const billing = info()?.billing
+    const ref = info()?.model ?? messages().findLast((item) => item.type === "assistant")?.model
+    return billing?.amounts.length || ref?.providerID === efpDesktopProviderId ? billing : undefined
+  })
+
   const cost = createMemo(() => {
-    if (!props.session.id) return
+    if (!props.session.id || bill()) return
+    const ref = info()?.model ?? messages().findLast((item) => item.type === "assistant")?.model
+    if (ref?.providerID === efpDesktopProviderId) return ctx.t("billing.noCurrency")
     const spent = data().session.cost(props.session.id)
-
-    if (spent === 0) {
-      const ref = info()?.model ?? messages().findLast((item) => item.type === "assistant")?.model
-
-      if (ref?.providerID === "opencode-go") return
-    }
-
-    return usd().format(spent)
+    if (spent === 0 && ref?.providerID === "opencode-go") return
+    return money(i18n.locale(), "USD", spent)
   })
 
   const counts = createMemo(() => {
@@ -189,7 +185,7 @@ export default function SessionContextTab(props: { session: MountedSession }) {
     { label: "stats.provider", value: providerLabel },
     { label: "stats.model", value: modelLabel },
     { label: "stats.limit", value: () => formatter().number(context()?.limit) },
-    { label: "stats.totalTokens", value: () => formatter().number(context()?.total) },
+    { label: "billing.tokens", value: () => formatter().number(context()?.total) },
     { label: "stats.usage", value: () => formatter().percent(context()?.usage) },
     { label: "stats.inputTokens", value: () => formatter().number(context()?.input) },
     { label: "stats.outputTokens", value: () => formatter().number(context()?.tokens.output) },
@@ -365,10 +361,7 @@ export default function SessionContextTab(props: { session: MountedSession }) {
   )
 
   // New messages grow the content, so a restore clamped by shorter content can now reach its offset.
-  createKeyed(
-    createMemo(on(messages, (list) => list, { defer: true })),
-    () => dispatchScroll(contentChanged),
-  )
+  createKeyed(createMemo(on(messages, (list) => list, { defer: true })), () => dispatchScroll(contentChanged))
 
   // Writes the offset the save frame has not stored yet.
   onCleanup(() => dispatchScroll({ type: "disposed" }))
@@ -393,6 +386,7 @@ export default function SessionContextTab(props: { session: MountedSession }) {
       }
     >
       <div data-slot="session-usage-content" class="px-4 pt-4 pb-6 flex flex-col gap-6 md:px-6 md:pb-10 md:gap-10">
+        <Show when={bill()}>{(billing) => <BillingView billing={billing()} />}</Show>
         <div class="grid grid-cols-1 @[32rem]:grid-cols-2 gap-4">
           <For each={stats}>
             {(stat) => <Show when={stat.value()}>{(value) => <Stat label={ctx.t(stat.label)} value={value()} />}</Show>}
@@ -418,7 +412,11 @@ export default function SessionContextTab(props: { session: MountedSession }) {
           <Accordion multiple>
             <For each={messages()}>
               {(message) => (
-                <RawMessage message={message} onRendered={() => dispatchScroll(contentChanged)} time={formatter().time} />
+                <RawMessage
+                  message={message}
+                  onRendered={() => dispatchScroll(contentChanged)}
+                  time={formatter().time}
+                />
               )}
             </For>
           </Accordion>

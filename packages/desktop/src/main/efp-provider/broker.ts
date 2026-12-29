@@ -173,6 +173,7 @@ export const openProviderBroker = Effect.fnUntraced(function* (
       if (response.writableEnded || response.destroyed) return
       if (Exit.isFailure(result)) {
         const code = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error
+        if (code === "budget-unknown") response.setHeader("X-EFP-Charge", "unknown")
         if (code?.startsWith("budget-")) return reply(response, 422, code)
         if (code === "stale-profile" || code === "not-configured") return reply(response, 409, code)
         if (code === "invalid-input") return reply(response, 400, "model-unavailable")
