@@ -59,6 +59,12 @@
       "node": "./src/filesystem/fff.node.ts",
       "default": "./src/filesystem/fff.bun.ts"
     },
+    "#efp-project-image": {
+      "types": "./src/tool/plugin/efp-project-image.ts",
+      "workerd": "./src/tool/plugin/efp-project-image.noop.ts",
+      "bun": "./src/tool/plugin/efp-project-image.ts",
+      "default": "./src/tool/plugin/efp-project-image.noop.ts"
+    },
     "#photon-wasm": {
       "workerd": "./src/image/photon-wasm.workerd.ts",
       "bun": "./src/image/photon-wasm.bun.ts",

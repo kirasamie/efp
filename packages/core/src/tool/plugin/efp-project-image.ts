@@ -300,3 +300,6 @@ export const Plugin = {
     }))
   }),
 }
+
+/** Only the local Bun runtime can register the managed media tool and its native decoder. */
+export const Plugins = [Plugin] as const
