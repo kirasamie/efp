@@ -26,6 +26,19 @@ const fingerprint = (child: string, path: string, line: string) =>
     .update(JSON.stringify([child, path, line]))
     .digest("hex")
 
+/** Reject stale metadata when an execute.after hook rewrites the worker text. */
+export function reportDigest(
+  child: string,
+  digest: string,
+  expressionOnly: boolean,
+  needsReview: boolean,
+  report: string,
+) {
+  return createHash("sha256")
+    .update(JSON.stringify([child, digest, expressionOnly, needsReview, report]))
+    .digest("hex")
+}
+
 /** Bind only a verbatim, single replacement that the worker reported, in a file named in the brief. */
 export function receipt(
   child: string,
@@ -89,14 +102,10 @@ export function recent(messages: readonly SessionMessage.Info[], end = messages.
   if (notice && (notice.source !== "subagent" || notice.childID !== child || notice.state !== "completed")) return
   const [part] = tool.state.content
   if (tool.state.content.length !== 1 || part?.type !== "text" || !part.text || part.text.length > 16384) return
-  return {
-    child,
-    digest,
-    expressionOnly: data.efpExpressionOnly === true,
-    callID: tool.id,
-    report: part.text,
-    needsReview: data.efpNeedsReview === true,
-  }
+  const expressionOnly = data.efpExpressionOnly === true
+  const needsReview = data.efpNeedsReview === true
+  if (data.efpReport !== reportDigest(child, digest, expressionOnly, needsReview, part.text)) return
+  return { child, digest, expressionOnly, callID: tool.id, report: part.text, needsReview }
 }
 
 export function repeats(

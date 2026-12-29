@@ -263,9 +263,13 @@ export const Plugin = {
                 metadata: {
                   sessionID: output.sessionID,
                   status: output.status,
-                  ...("efpApplied" in output && typeof output.efpApplied === "string"
+                  ...("efpApplied" in output &&
+                  typeof output.efpApplied === "string" &&
+                  "efpReport" in output &&
+                  typeof output.efpReport === "string"
                     ? {
                         efpApplied: output.efpApplied,
+                        efpReport: output.efpReport,
                         efpExpressionOnly: "efpExpressionOnly" in output && output.efpExpressionOnly === true,
                         efpNeedsReview: "efpNeedsReview" in output && output.efpNeedsReview === true,
                       }

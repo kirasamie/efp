@@ -257,10 +257,16 @@ export function verifyWorker(
     latest && writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)
       ? WorkerEdit.receipt(child, brief, answer, latest, needsReview)
       : undefined
+  const output = answer + marker + summary.join(" ")
   return {
-    output: answer + marker + summary.join(" "),
+    output,
     ...(applied
-      ? { efpApplied: applied.digest, efpExpressionOnly: applied.expressionOnly, efpNeedsReview: needsReview }
+      ? {
+          efpReport: WorkerEdit.reportDigest(child, applied.digest, applied.expressionOnly, needsReview, output),
+          efpApplied: applied.digest,
+          efpExpressionOnly: applied.expressionOnly,
+          efpNeedsReview: needsReview,
+        }
       : {}),
   }
 }
