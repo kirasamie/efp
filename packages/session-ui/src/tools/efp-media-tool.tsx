@@ -56,7 +56,7 @@ export function EfpMediaTool(props: ToolProps) {
                   {(source) => <span>{i18n.t("efp.media.source", { image: image(source()) })}</span>}
                 </Show>
                 <Show when={receipt.image}>{(result) => <span>{image(result())}</span>}</Show>
-                <span>{receipt.bytes.toLocaleString(i18n.locale(), { style: "unit", unit: "byte" })}</span>
+                <span>{receipt.bytes.toLocaleString(i18n.locale(), { style: "unit", unit: "byte", unitDisplay: "long" })}</span>
               </div>
               <div class="flex flex-wrap gap-x-3 gap-y-1 text-v2-text-text-muted">
                 <Show when={receipt.model}>

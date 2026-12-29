@@ -170,6 +170,8 @@ export function currentContentDefaultOpen(
   // Errored tools render the error card, which starts collapsed.
   if (content.state.status === "error") return false
 
+  if (content.name === EFP_PROJECT_IMAGE && content.state.status === "completed") return true
+
   if (content.name === "shell" || content.name === "execute") return shellExpanded
 
   if (content.name === "patch") return editExpanded
