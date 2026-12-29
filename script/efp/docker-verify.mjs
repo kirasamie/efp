@@ -22,7 +22,14 @@ function compose(...args) {
 async function request(origin, path, { method = "GET", headers, body, status = 200 } = {}) {
   const response = await fetch(origin + path, {
     method,
-    headers: { origin, ...headers, ...(body ? { "content-type": "application/json" } : {}) },
+    // The binding check stops and starts the server via synchronous Compose calls in this same process.
+    // Never reuse a socket from the previous container lifetime or retry a state-changing request.
+    headers: {
+      origin,
+      ...(phase === "binding" ? { connection: "close" } : {}),
+      ...headers,
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
     body: body && JSON.stringify(body),
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
