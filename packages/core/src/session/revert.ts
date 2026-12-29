@@ -1,7 +1,7 @@
 export * as SessionRevert from "./revert.js"
 
 import { and, asc, eq, gt } from "drizzle-orm"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { App } from "../app.js"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -21,20 +21,28 @@ interface BoundaryInput {
   readonly messageID: SessionMessage.ID
 }
 
+/** Standalone snapshot services need no App. A strict session policy survives a change of location. */
+const mediaPolicy = Effect.fnUntraced(function* (owner?: App.Info) {
+  if (owner?.requireVerifiedMediaRevert) return owner
+  const local = Option.getOrUndefined(yield* Effect.serviceOption(App.Service))
+  if (local && MediaUndo.enabled(local)) return local
+  return owner && MediaUndo.enabled(owner) ? owner : undefined
+})
+
 export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
   session: SessionSchema.Info
   messageID: SessionMessage.ID
   files?: boolean
-}) {
+}, owner?: App.Info) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service
-    const app = yield* App.Service
-    const selected = yield* plan(database.db, { sessionID: input.session.id, messageID: input.messageID }, MediaUndo.enabled(app))
-    if (MediaUndo.enabled(app)) {
+    const app = yield* mediaPolicy(owner)
+    const selected = yield* plan(database.db, { sessionID: input.session.id, messageID: input.messageID }, !!app)
+    if (app) {
       const restored = yield* MediaUndo.restore(database.db, bus, app, {
         ...input, boundary: selected.boundary, messages: selected.messages, redo: false,
       })
@@ -65,15 +73,15 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
   }).pipe(instances.provide(input.session))
 })
 
-export const clear = Effect.fn("SessionRevert.clear")(function* (session: SessionSchema.Info) {
+export const clear = Effect.fn("SessionRevert.clear")(function* (session: SessionSchema.Info, owner?: App.Info) {
   const instances = yield* Instance.Service
   const bus = yield* Bus.Service
   const database = yield* Database.Service
   yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service
     if (!session.revert) return
-    const app = yield* App.Service
-    if (MediaUndo.enabled(app)) {
+    const app = yield* mediaPolicy(owner)
+    if (app) {
       const messageID = session.revert.messageID
       const selected = yield* plan(database.db, { sessionID: session.id, messageID }, true).pipe(
         Effect.mapError(MediaUndo.unavailable),
