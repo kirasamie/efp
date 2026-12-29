@@ -30,7 +30,7 @@ export type Turn = { readonly text: string; readonly stalled: boolean }
 function emptyEdit(tool: SessionMessage.AssistantTool) {
   if (tool.executed || tool.name !== "edit" || tool.state.status !== "error") return
   const { path, oldString, newString } = tool.state.input
-  if (typeof path !== "string" || typeof oldString !== "string" || !oldString || oldString !== newString) return
+  if (typeof path !== "string" || typeof oldString !== "string" || oldString !== newString) return
   if (
     tool.state.error.type !== "tool.execution" ||
     tool.state.error.message !== "No changes to apply: oldString and newString are identical."
@@ -68,11 +68,13 @@ function repeatedEmptyEdit(messages: readonly SessionMessage.Info[]) {
 /** A steer without its own pin cannot re-enable corrections on a review. Unmarked legacy workers abstain. */
 export function taskFor(messages: readonly SessionMessage.Info[]) {
   const request = messages.findLast((message) => message.type === "user")
-  if (!request?.efpModelPin?.autoEffort || request.text.length > 16384) return
+  if (!request?.efpModelPin?.autoEffort) return
   const role = request.metadata?.efpAutoReview
   if (role === true || (request.efpModelPin.autoWorker && role !== false)) return
   if (isEfpReviewRequest(request.text, request.metadata?.displayText) || isEfpReviewRequest(request.text)) return
-  return { text: request.text, stalled: repeatedEmptyEdit(messages) } satisfies Turn
+  // Don't sample partial examples from long requests. The loop guard is independent of parsing.
+  const text = request.text.length <= 16384 ? request.text : ""
+  return { text, stalled: repeatedEmptyEdit(messages) } satisfies Turn
 }
 
 /** A signature is usable only if the recipient already saw its exact name and parameter order. */
