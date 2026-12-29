@@ -38,6 +38,21 @@ export function receipt(child: string, brief: string, answer: string, tool: Sess
   return fingerprint(child, path, line)
 }
 
+export function onlyReadBack(calls: readonly SessionMessage.AssistantTool[], edit: SessionMessage.AssistantTool) {
+  if (edit.state.status !== "completed") return false
+  const path = edit.state.input.path
+  const index = calls.indexOf(edit)
+  return (
+    index !== -1 &&
+    calls
+      .slice(index + 1)
+      .every(
+        (part) =>
+          !part.executed && part.name === "read" && part.state.status === "completed" && part.state.input.path === path,
+      )
+  )
+}
+
 function oneTool(message: SessionMessage.Info | undefined) {
   if (message?.type !== "assistant" || message.error) return
   const calls = message.content.filter((part) => part.type === "tool")

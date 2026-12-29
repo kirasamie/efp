@@ -229,8 +229,10 @@ export function verifyWorker(
     const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, answer, task) : undefined
     summary.push(evidence ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
   }
+  // A read-back by the worker is a verification, not a second write. edit will still
+  // authorize and check the current on-disk revision before declaring a duplicate.
   const applied =
-    latest && calls.at(-1) === latest && writes.length === 1
+    latest && writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)
       ? WorkerEdit.receipt(child, brief, answer, latest)
       : undefined
   return { output: answer + marker + summary.join(" "), ...(applied ? { efpApplied: applied } : {}) }
