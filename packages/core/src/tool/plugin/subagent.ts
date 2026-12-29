@@ -266,6 +266,7 @@ export const Plugin = {
                   ...("efpApplied" in output && typeof output.efpApplied === "string"
                     ? {
                         efpApplied: output.efpApplied,
+                        efpExpressionOnly: "efpExpressionOnly" in output && output.efpExpressionOnly === true,
                         efpNeedsReview: "efpNeedsReview" in output && output.efpNeedsReview === true,
                       }
                     : {}),

@@ -15,6 +15,7 @@ export const instructions = [
 
 export const leadInstructions = [
   "Delegate the change itself, not a suggestion. Give the worker exact constraints, units, and any allowed example calls verbatim. Request the declaration and saved line.",
+  "Preserve the user's rules and exceptions in the brief, including each distinct rate. Let the worker derive the solution independently. Do not prescribe an unverified formula or discard a condition because two quantities overlap.",
   "A worker writes directly to the shared project. Review its result. If correct, answer immediately without tools. Never apply the worker's patch a second time.",
   "Compute the requested answers independently for each version, respecting the requested format. Do not copy previous claims.",
 ].join(" ")
@@ -23,6 +24,7 @@ export const reviewInstructions = [
   "Independent check required before the final answer. The saved return value disagrees with a supplied example or ignores an input the user named and set to a nonzero value.",
   "Treat computed values as observations of the current code, never as the requested result. Reconstruct the rule from the original user request and the source data. The worker brief may have dropped a requirement.",
   "Vary the omitted input while keeping the others fixed. If a total includes a differently valued subset, account for the remainder and the subset at their own rates. Check both endpoints.",
+  "If the worker quotes only an expression, replace only that exact expression with another expression. Do not add a return keyword or markup. Respect restrictions on further reads.",
   "If the behavior is wrong and correction is allowed, use edit now on the exact line returned by the worker. Then check the corrected value. If omission is intentional, leave the file alone. If unresolved, report it honestly.",
 ].join(" ")
 
@@ -253,10 +255,12 @@ export function verifyWorker(
   // authorize and check the current on-disk revision before declaring a duplicate.
   const applied =
     latest && writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)
-      ? WorkerEdit.receipt(child, brief, answer, latest)
+      ? WorkerEdit.receipt(child, brief, answer, latest, needsReview)
       : undefined
   return {
     output: answer + marker + summary.join(" "),
-    ...(applied ? { efpApplied: applied, efpNeedsReview: needsReview } : {}),
+    ...(applied
+      ? { efpApplied: applied.digest, efpExpressionOnly: applied.expressionOnly, efpNeedsReview: needsReview }
+      : {}),
   }
 }

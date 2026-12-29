@@ -1,6 +1,7 @@
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Option, Schema } from "effect"
 import { createHash } from "node:crypto"
+import { reportedValue } from "./efp-expression.js"
 import type { SessionMessage } from "./message.js"
 
 // An immediate duplicate can only be refused. A receipt never grants access or certifies current disk state.
@@ -13,6 +14,7 @@ export const duplicateInstructions =
 export type Receipt = {
   readonly child: string
   readonly digest: string
+  readonly expressionOnly: boolean
   readonly callID: string
   readonly report: string
   readonly needsReview: boolean
@@ -25,7 +27,13 @@ const fingerprint = (child: string, path: string, line: string) =>
     .digest("hex")
 
 /** Bind only a verbatim, single replacement that the worker reported, in a file named in the brief. */
-export function receipt(child: string, brief: string, answer: string, tool: SessionMessage.AssistantTool) {
+export function receipt(
+  child: string,
+  brief: string,
+  answer: string,
+  tool: SessionMessage.AssistantTool,
+  needsReview: boolean,
+) {
   if (tool.executed || tool.name !== "edit" || tool.state.status !== "completed") return
   const files = tool.state.metadata?.files
   if (!Array.isArray(files) || files.length !== 1) return
@@ -36,12 +44,14 @@ export function receipt(child: string, brief: string, answer: string, tool: Sess
   if (typeof path !== "string" || path !== file.file || !brief.includes(path) || replaceAll === true) return
   if (typeof newString !== "string" || newString.length > 1024 || /[\r\n]/.test(newString)) return
   const line = newString.trim()
-  if (line.length < 20 || !answer.split("\n").some((text) => text.trim() === line)) return
+  const exact = answer.split("\n").some((text) => text.trim() === line)
+  const target = exact ? line : needsReview ? reportedValue(line, answer) : undefined
+  if (!target || target.length < 20) return
   if (file.more || file.additions !== 1 || file.deletions !== 1 || file.patch.length > 16384) return
   const hunk = file.patch.split("\n@@ ")
   if (hunk.length !== 2 || !hunk[1].split("\n").some((part) => part.startsWith("+") && part.slice(1).trim() === line))
     return
-  return fingerprint(child, path, line)
+  return { digest: fingerprint(child, path, target), expressionOnly: !exact }
 }
 
 export function onlyReadBack(calls: readonly SessionMessage.AssistantTool[], edit: SessionMessage.AssistantTool) {
@@ -79,14 +89,29 @@ export function recent(messages: readonly SessionMessage.Info[], end = messages.
   if (notice && (notice.source !== "subagent" || notice.childID !== child || notice.state !== "completed")) return
   const [part] = tool.state.content
   if (tool.state.content.length !== 1 || part?.type !== "text" || !part.text || part.text.length > 16384) return
-  return { child, digest, callID: tool.id, report: part.text, needsReview: data.efpNeedsReview === true }
+  return {
+    child,
+    digest,
+    expressionOnly: data.efpExpressionOnly === true,
+    callID: tool.id,
+    report: part.text,
+    needsReview: data.efpNeedsReview === true,
+  }
 }
 
 export function repeats(
   receipt: Receipt | undefined,
   input: { path: string; newString: string; replaceAll?: boolean },
 ) {
-  if (!receipt || input.replaceAll || input.newString.length > 1024 || /[\r\n]/.test(input.newString)) return false
+  // A reported expression never certifies a whole-line replacement.
+  if (
+    !receipt ||
+    receipt.expressionOnly ||
+    input.replaceAll ||
+    input.newString.length > 1024 ||
+    /[\r\n]/.test(input.newString)
+  )
+    return false
   return fingerprint(receipt.child, input.path, input.newString.trim()) === receipt.digest
 }
 

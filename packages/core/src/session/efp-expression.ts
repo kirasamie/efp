@@ -8,6 +8,15 @@ function tokenize(source: string) {
   if (tokens && tokens.length <= 128) return tokens
 }
 
+/** Only a complete, standalone expression. Never infer missing operands or expose a hidden line. */
+export function reportedValue(line: string, answer: string) {
+  const match = /^return[ \t]+(.+?);?$/.exec(line)
+  if (!match || !tokenize(match[1])) return
+  const body = match[1]
+  const text = answer.trim()
+  if (text === body || text === "`" + body + "`") return body
+}
+
 /** Expand unsigned decimal constants only. Preserve every operator, parenthesis and token boundary. */
 function returnExpression(line: string, params: readonly string[]) {
   if (line.length > 1024) return
@@ -120,7 +129,12 @@ export function expressionEvidence(signature: string, line: string, reported: st
   const params = declaration[2].split(",").map((v) => v.trim())
   if (params.length > 8 || new Set(params).size !== params.length || !params.every((v) => identifier.test(v))) return
   const expression = returnExpression(line, params)
-  if (!expression || !reported.split("\n").some((text) => returnExpression(text, params) === expression)) return
+  if (!expression) return
+  if (
+    !reportedValue(line, reported) &&
+    !reported.split("\n").some((text) => returnExpression(text, params) === expression)
+  )
+    return
   const evidence: string[] = []
   const named = new Set(task.match(/[a-zA-Z_$][\w$]*/g))
   let needsReview = false
