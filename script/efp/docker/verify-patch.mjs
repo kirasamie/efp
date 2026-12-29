@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { Redacted } from "effect"
 import { startWorkflowServer } from "../../../packages/core/script/efp/workflow-server.ts"
+import { readProviderTextConfig } from "../../../packages/core/script/efp/workflow/provider-text.ts"
 
 // CI only. Run with the main Workflow service stopped so only one process owns the database.
 // The production router, SDK sessions, Git and SQLite are real. Only provider replies are local.
@@ -17,18 +17,20 @@ const replies = [
   { file1: [{ before: "", after: "export const footer = 2\n" }] },
   { verdict: "accept", comment: "Both values match." },
 ]
+const providerConfig = readProviderTextConfig({
+  AI_API_PROVIDER: "fixture",
+  AI_API_BASE_URL: "https://fixture.invalid/v1",
+  AI_MODEL_ID: "fixture/text",
+  AI_API_KEY: "offline-fixture",
+  AI_API_RESPONSE_FORMAT: "json_schema",
+})
+assert.ok(providerConfig)
 const server = startWorkflowServer(0, undefined, {
   repoRoot: "/workspace",
   gitBaseBranch: "develop",
   dbPath: "/data/runs.sqlite",
   webOrigin,
-  providerConfig: {
-    provider: "fixture",
-    endpoint: "https://fixture.invalid/v1/chat/completions",
-    model: "fixture/text",
-    key: Redacted.make("offline-fixture"),
-    responseFormat: "json_schema",
-  },
+  providerConfig,
   providerOptions: {
     fetch: async () => {
       const reply = replies.shift()
