@@ -64,7 +64,7 @@ async function pair() {
 async function create(headers, repository) {
   const marker = randomUUID()
   const path = "compose-" + marker + ".txt"
-  const session = await (
+  const { data: session } = await (
     await request(web, "/api/session", {
       method: "POST",
       headers,
