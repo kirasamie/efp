@@ -359,7 +359,7 @@
     "title": "W21 · Ручной Docker Compose",
     "detail": "Linux в Actions. После пересоздания контейнеров и восстановления в четыре новых тома сохранились файл и сессия Web, задача Workflow, её ветка, две подготовленные правки и четыре агентные сессии. Проверка TypeScript прошла без повторной генерации. Для ключей и входа владельца доступен отдельный режим при запуске.",
     "status": "done",
-    "evidence": "https://github.com/kirasamie/efp/actions/runs/52485728167/job/162371098415",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/52485728167",
     "scope": "later"
   },
   {
