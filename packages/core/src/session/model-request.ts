@@ -380,8 +380,14 @@ export const layer = Layer.effect(
       const auto = managed && input.efpAuto && kind === "primary"
       const turn = auto ? input.efpTask : undefined
       const task = turn ? EfpVerification.prepare(turn.text, messages) : undefined
-      const system = task ? [...shaped.system, SystemPart.make(EfpVerification.instructions)] : shaped.system
-      if (turn?.stalled) system.push(SystemPart.make(EfpVerification.stalledInstructions))
+      const system = turn
+        ? [
+            ...shaped.system,
+            SystemPart.make(EfpVerification.instructions),
+            SystemPart.make(turn.worker ? EfpVerification.workerInstructions : EfpVerification.leadInstructions),
+            ...(turn.stalled ? [SystemPart.make(EfpVerification.stalledInstructions)] : []),
+          ]
+        : shaped.system
       const base = ai.request({
         model: model.model,
         http: {

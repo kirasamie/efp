@@ -2,11 +2,37 @@
 const identifier = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
 const decimal = /^(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?$/
 
+function tokenize(source: string) {
+  if (source.length > 512 || /[^\w$+*/(). \t-]|\+\+|--|\/\/|\/\*|\*\*/.test(source)) return
+  const tokens = source.match(/[\w$.]+|[+*/()-]/g)
+  if (tokens && tokens.length <= 128) return tokens
+}
+
+/** Expand unsigned decimal constants only. Preserve every operator, parenthesis and token boundary. */
+function returnExpression(line: string, params: readonly string[]) {
+  if (line.length > 1024) return
+  const body = /^(?:const[ \t]+([^;]{1,512});[ \t]*)?return[ \t]+(.+?);?$/.exec(line.trim())
+  if (!body) return
+  const bindings = new Map<string, string>()
+  if (body[1] !== undefined) {
+    for (const binding of body[1].split(",")) {
+      const pair = binding.split("=").map((part) => part.trim())
+      if (pair.length !== 2 || !identifier.test(pair[0]) || !decimal.test(pair[1])) return
+      if (bindings.size >= 8 || bindings.has(pair[0]) || params.includes(pair[0])) return
+      bindings.set(pair[0], pair[1])
+    }
+  }
+  const tokens = tokenize(body[2])
+  if (!tokens) return
+  const expanded = tokens.map((token) => bindings.get(token) ?? token).join(" ")
+  if (expanded.length > 512) return
+  return expanded
+}
+
 /** A deliberately small numeric grammar. Refuse ambiguous syntax and non-finite intermediate results. */
 function calculate(source: string, values: ReadonlyMap<string, number>) {
-  if (source.length > 512 || /[^\w$+*/().\s-]|\+\+|--|\/\/|\/\*|\*\*/.test(source)) return
-  const tokens = source.match(/[\w$.]+|[+*/()-]/g)
-  if (!tokens || tokens.length > 128) return
+  const tokens = tokenize(source)
+  if (!tokens) return
   const used = new Set<string>()
   let at = 0
 
@@ -77,12 +103,21 @@ function examples(text: string, name: string, size: number) {
  * Check only the arithmetic of a reported return line matched to a committed hunk.
  * The signature supplies argument order. No claim is made about guards or the surrounding program.
  */
-export function expressionEvidence(signature: string, line: string, task: string) {
+export function expressionEvidence(signature: string, line: string, reported: string, task: string | undefined) {
+  // Match normalized, visible tokens only. Neither the order nor the values of hidden arguments
+  // may influence whether a match is reported.
+  if (task === undefined) {
+    const saved = returnExpression(line, [])
+    if (saved && reported.split("\n").some((text) => returnExpression(text, []) === saved))
+      return "Reported expression matches the saved edit. Verify semantics against the task."
+    return
+  }
   const declaration = /^\s*(?:export\s+)?function\s+([a-zA-Z_$][\w$]*)\s*\(([^()]*)\)\s*\{\s*$/.exec(signature)
-  const expression = /^\s*return\s+(.+?)\s*;?\s*$/.exec(line)?.[1]
-  if (!declaration || !expression) return
+  if (!declaration) return
   const params = declaration[2].split(",").map((v) => v.trim())
   if (params.length > 8 || new Set(params).size !== params.length || !params.every((v) => identifier.test(v))) return
+  const expression = returnExpression(line, params)
+  if (!expression || !reported.split("\n").some((text) => returnExpression(text, params) === expression)) return
   const evidence: string[] = []
   for (const { args, expected } of examples(task, declaration[1], params.length)) {
     const result = calculate(expression, new Map(params.map((v, i) => [v, args[i]])))
@@ -104,9 +139,9 @@ export function expressionEvidence(signature: string, line: string, task: string
   }
   if (evidence.length) return "Static return expression only. " + evidence.join(". ")
   // The delegating model may omit examples. Inspect references only; never present a synthetic value as a test.
-  const parsed = calculate(expression, new Map(params.map((v, i) => [v, i + 1])))
-  if (!parsed) return
-  const missing = params.flatMap((v, i) => (parsed.used.has(v) ? [] : [i + 1]))
+  const reference = calculate(expression, new Map(params.map((v, i) => [v, i + 1])))
+  if (!reference) return
+  const missing = params.flatMap((v, i) => (reference.used.has(v) ? [] : [i + 1]))
   return (
     "Static return expression only. " +
     (missing.length ? "Review unused argument positions " + missing.join(",") : "All arguments referenced")

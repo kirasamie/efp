@@ -8,15 +8,24 @@ import { isEfpReviewRequest } from "./efp-review.js"
 
 /** Auto checks are evidence for the next ordinary step, never authority to run tools. */
 export const instructions = [
-  "EFP Auto verification. On delegation include exact requirements, changed assumptions, units and relevant example calls. Ask for the function signature and changed line when permitted.",
-  "Check the actual change and an edge case before finishing. Count overlapping inputs only once. Check scale by converting quantities to the stated units before multiplication.",
-  "A successful write is already applied. If correct, finish now. Never use an edit to confirm a write or replace text with itself.",
-  "If incorrect, fix only the discrepancy within permissions and recheck. Stop after two failed corrections and report what is unresolved. Never bypass a denial, run forbidden commands or repeat an uncertain write.",
-  "Use the measured values for each version, not past claims. Respect the requested response format.",
+  "EFP Auto verification. Check the actual change and an edge case. For overlapping quantities, count each part once at its own rate. Normalize units first. Verify scale against one whole unit.",
+  "Fix a demonstrated error within permissions, then recheck. Stop after two failed corrections and report unresolved issues. Never bypass a denial, run forbidden commands or repeat an uncertain write.",
+].join(" ")
+
+export const leadInstructions = [
+  "In each delegation pass the exact constraints, units and changed assumptions. Include relevant example calls verbatim if permitted. Request the declaration and actual changed line.",
+  "Completed worker edits are already on disk. Check the returned work. If correct, finish immediately without calling a tool. Never redo a delegated change, guess missing source or target an obsolete placeholder.",
+  "Compute the requested answers independently for each version, respecting the requested format. Do not copy previous claims.",
+].join(" ")
+
+export const workerInstructions = [
+  "Apply only the requested minimal change. For a single expression use the values directly without adding declarations.",
+  "A successful write is already applied. Check the change. If correct, finish immediately. Never confirm by editing, or replace text with itself.",
+  "Return the exact saved lines, including the function declaration when allowed. Do not paraphrase code.",
 ].join(" ")
 
 export const stalledInstructions =
-  "Two identical empty edits failed. Tools are now disabled. Report the last confirmed result and any unresolved issues. Do not claim the rejected edits changed a file."
+  "Two edits of the same text failed without progress. Tools are now disabled. Report the last confirmed result and any unresolved issues. Do not claim the rejected edits changed a file."
 
 type Task = { readonly examples: string; readonly signatures: ReadonlySet<string> }
 
@@ -25,7 +34,7 @@ export const Current = Context.Reference<Task | undefined>("@opencode/EfpVerific
   defaultValue: () => undefined,
 })
 
-export type Turn = { readonly text: string; readonly stalled: boolean }
+export type Turn = { readonly text: string; readonly worker: boolean; readonly stalled: boolean }
 
 function emptyEdit(tool: SessionMessage.AssistantTool) {
   if (tool.executed || tool.name !== "edit" || tool.state.status !== "error") return
@@ -39,9 +48,20 @@ function emptyEdit(tool: SessionMessage.AssistantTool) {
   return { path, text: oldString }
 }
 
+function failedTarget(tool: SessionMessage.AssistantTool) {
+  const empty = emptyEdit(tool)
+  if (empty) return { ...empty, reason: "identical" }
+  if (tool.executed || tool.name !== "edit" || tool.state.status !== "error") return
+  const { path, oldString } = tool.state.input
+  const error = tool.state.error
+  if (typeof path !== "string" || typeof oldString !== "string" || error.type !== "tool.execution") return
+  if (error.message.startsWith("Could not find oldString in " + path + "."))
+    return { path, text: oldString, reason: "missing" }
+}
+
 /** Only the current turn. A different edit, another tool or a fresh instruction resets the pair. */
-function repeatedEmptyEdit(messages: readonly SessionMessage.Info[]) {
-  let first: ReturnType<typeof emptyEdit>
+function repeatedFailedEdit(messages: readonly SessionMessage.Info[]) {
+  let first: ReturnType<typeof failedTarget>
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.type !== "assistant") break
@@ -56,9 +76,9 @@ function repeatedEmptyEdit(messages: readonly SessionMessage.Info[]) {
         part.state.input.path === first.path
       )
         continue
-      const edit = emptyEdit(part)
+      const edit = failedTarget(part)
       if (!edit) return false
-      if (first) return edit.path === first.path && edit.text === first.text
+      if (first) return edit.reason === first.reason && edit.path === first.path && edit.text === first.text
       first = edit
     }
   }
@@ -74,7 +94,7 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
   if (isEfpReviewRequest(request.text, request.metadata?.displayText) || isEfpReviewRequest(request.text)) return
   // Don't sample partial examples from long requests. The loop guard is independent of parsing.
   const text = request.text.length <= 16384 ? request.text : ""
-  return { text, stalled: repeatedEmptyEdit(messages) } satisfies Turn
+  return { text, worker: !!request.efpModelPin.autoWorker, stalled: repeatedFailedEdit(messages) } satisfies Turn
 }
 
 /** A signature is usable only if the recipient already saw its exact name and parameter order. */
@@ -123,10 +143,6 @@ function inspect(files: unknown, reported: string, task: Task) {
   const index = change.findIndex((line) => line.startsWith("+"))
   if (index < 0) return
   const line = change[index].slice(1).trim()
-  if (!/^return\s/.test(line)) return
-  // Only compute from an expression the receiving model already knows. Never forward a private diff.
-  const normalize = (text: string) => text.trim().replace(/;$/, "").replace(/\s+/g, " ")
-  if (!reported.split("\n").some((text) => normalize(text) === normalize(line))) return
   // Refuse continuations, partial bodies, nested declarations and executable setup.
   const body = change.filter((text) => text.startsWith(" ") || text.startsWith("+"))
   const row = body.findIndex((text) => text.startsWith("+"))
@@ -144,7 +160,7 @@ function inspect(files: unknown, reported: string, task: Task) {
   const key = signature(header)
   const known = new Set(task.signatures)
   remember(known, reported)
-  if (key && known.has(key)) return expressionEvidence(header, line, task.examples)
+  return expressionEvidence(header, line, reported, key && known.has(key) ? task.examples : undefined)
 }
 
 /** Recheck the observed post-format diff on every successful edit. Leave tool errors and structured output intact. */
@@ -184,7 +200,7 @@ export function verifyWorker(messages: readonly SessionMessage.Info[], answer: s
     summary.push("Last write unconfirmed. Verify state before retrying.")
   } else {
     const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, answer, task) : undefined
-    summary.push(evidence ?? "Verify the result independently. A completed write does not establish correctness.")
+    summary.push(evidence ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
   }
   return answer + marker + summary.join(" ")
 }
