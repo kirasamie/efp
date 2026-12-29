@@ -174,7 +174,7 @@ docker compose @efp up -d --build
 Get-Content -Raw -Encoding utf8 -LiteralPath 'C:/Private/workflow.json' | node script/efp/docker/access.mjs workflow my-efp --stdin
 ```
 
-Для просмотра нужны запущенный Workflow, Node.js 24, Git, Bun 1.4.4 и установленные зависимости EFP на хосте. Выполняйте команды из той же чистой ревизии EFP, из которой построен контейнер. В Workflow создайте задачу с Git, задайте список файлов, проверьте diff, результаты команд и независимого ревью. После ручной приёмки скопируйте ID запуска. Для `--compose` укажите имя проекта из `docker compose ls`.
+Для просмотра нужны запущенный Workflow, Node.js 24, Git, Bun 1.4.4 и установленные зависимости EFP на хосте. Выполняйте команды из той же чистой ревизии EFP, из которой построен контейнер. В Workflow создайте задачу с Git, задайте список файлов, проверьте diff, результаты команд и независимого ревью. После ручной приёмки скопируйте ID запуска из [панели решения](workflow-compose-pr.png). Для `--compose` укажите имя проекта из `docker compose ls`.
 
 ```powershell
 node script/efp/dev.mjs workflow-pr <runId> --compose my-efp

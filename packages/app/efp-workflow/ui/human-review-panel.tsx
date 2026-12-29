@@ -38,7 +38,10 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
   const view = createMemo(() => reviewView(state(), props.receipt, props.active))
   // This is a display hint only. The CLI independently checks the running container and both Git trees.
   const compose = () => props.receipt.worktree?.startsWith("/data/worktrees/efp-code-" + props.runId + "-")
-  const preview = () => "node script/efp/dev.mjs workflow-pr " + props.runId + (compose() ? " --compose <имя-проекта>" : "")
+  const preview = () => <>
+    node script/efp/dev.mjs workflow-pr {props.runId}
+    <Show when={compose()}>{" "}<span>--compose</span> &lt;имя-проекта&gt;</Show>
+  </>
   let outcome: HTMLParagraphElement | undefined
   onCleanup(() => {
     setState({ type: "disposed" })
@@ -132,11 +135,11 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
             <p>На хосте укажи путь к клону в <code>EFP_WORKFLOW_PROJECT</code>. Подставь имя проекта Compose из <code>docker compose ls</code>. В контейнере нужен <code>EFP_WORKFLOW_GITHUB_REPO</code>.</p>
           </Show>
           <p>Проверь дерево Git из корня EFP. Команда покажет SHA и целевую ветку без отправки.</p>
-          <pre class="workflow-review-diff" tabindex="0">{preview()}</pre>
+          <pre class="workflow-review-diff workflow-review-command" tabindex="0" aria-label="Команда просмотра дерева">{preview()}</pre>
           <p>Для отправки PR в develop подтверди публикацию в терминале. Проверить PR можно в отчёте по номеру и SHA коммита.</p>
           <Show when={props.receipt.batch}>
             <p>После перевода PR в режим ревью проверь его по номеру. Workflow вычислит ожидаемый коммит и сверит CI.</p>
-            <pre class="workflow-review-diff" tabindex="0">{preview()} --check &lt;номер-PR&gt;</pre>
+            <pre class="workflow-review-diff workflow-review-command" tabindex="0" aria-label="Команда проверки PR">{preview()} <span>--check</span> &lt;номер-PR&gt;</pre>
           </Show>
         </Show>
       </Show>
