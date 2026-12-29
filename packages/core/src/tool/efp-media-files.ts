@@ -3,13 +3,13 @@ import { constants, type Stats } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { homedir } from "node:os"
-import { validateImage } from "@opencode/util/efp-media-format"
+import { imageFrame } from "@opencode/util/efp-media-format"
 
 export const inputLimit = 10_000_000
 export const imageLimit = 20_000_000
 export const videoLimit = 80_000_000
 const forbidden = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
-const unsafeSegment = /^[. ]|[ .]$|[<>:"\\|?*]|^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i
+const unsafeSegment = /^[. ]|[ .]$|[<>:"\\|?*]|^(?:con|nul|prn|aux|conin\$|conout\$|(?:com|lpt)[\d¹²³])(?:\.|$)/i
 const reference = /^(assets\/efp\/[a-f0-9]{32}\.(?:png|jpg|webp|mp4)) ([a-f0-9]{64})$/
 
 /** Desktop can only import relative PNG/JPEG files from a specific local folder. */
@@ -21,13 +21,16 @@ export function projectRoot(directory: string) {
 }
 
 /** Reject absolute, hidden, virtual and ambiguous Windows names before any filesystem access. */
-export function projectPath(value: string) {
+export function safeRelative(value: string) {
   return (
     value.length <= 512 &&
-    /\.(?:png|jpe?g)$/i.test(value) &&
     !forbidden.test(value) &&
     value.split("/").every((part) => part.length > 0 && !unsafeSegment.test(part))
   )
+}
+
+export function projectPath(value: string) {
+  return safeRelative(value) && /\.(?:png|jpe?g)$/i.test(value)
 }
 
 /** A media fingerprint never includes the instruction or API credentials. */
@@ -48,7 +51,9 @@ function sameFile(previous: Stats, current: Stats) {
 }
 
 /** Check every ancestor, including existing junctions. Never create caller-supplied folders. */
-async function directory(root: string, parts: readonly string[], create = false) {
+export async function directory(root: string, parts: readonly string[], create = false) {
+  if (parts.some((part) => part.includes("/") || !safeRelative(part))) throw new Error("invalid directory")
+  if (create && (parts.length !== 2 || parts[0] !== "assets" || parts[1] !== "efp")) throw new Error("invalid output")
   let parent = root
   const added: string[] = []
   if (path.relative(parent, await fs.realpath(parent))) throw new Error("unsafe root")
@@ -69,11 +74,12 @@ async function directory(root: string, parts: readonly string[], create = false)
 }
 
 /** Limit reads by the initial stat and check the same single-linked file both before and after the read. */
-async function read(root: string, relative: string, max: number) {
+export async function read(root: string, relative: string, max: number, min = 12) {
+  if (!safeRelative(relative)) throw new Error("invalid path")
   const file = path.join(root, relative)
   await directory(root, relative.split("/").slice(0, -1))
   const before = await fs.lstat(file)
-  if (!before.isFile() || before.nlink !== 1 || before.size < 12 || before.size > max) throw new Error("invalid file")
+  if (!before.isFile() || before.nlink !== 1 || before.size < min || before.size > max) throw new Error("invalid file")
   const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const ensure = async () => {
@@ -117,8 +123,9 @@ export function format(bytes: Buffer) {
 export async function source(root: string, relative: string) {
   if (!projectPath(relative)) throw new Error("invalid source")
   const bytes = await read(root, relative, inputLimit)
-  if (!validateImage(bytes, /\.png$/i.test(relative) ? "image/png" : "image/jpeg")) throw new Error("invalid format")
-  return { bytes, sha: digest(bytes) }
+  const frame = imageFrame(bytes, /\.png$/i.test(relative) ? "image/png" : "image/jpeg")
+  if (!frame) throw new Error("invalid format")
+  return { bytes, sha: digest(bytes), frame }
 }
 
 /** Verify the destination chain after edit approval and before handing anything to the broker. */

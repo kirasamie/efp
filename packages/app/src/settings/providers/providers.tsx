@@ -20,6 +20,7 @@ import { DialogConnectProvider, useProviderConnectController } from "@/providers
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
 import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
+import { EfpOpenWeb } from "./efp-open-web"
 import { EfpProviderSettings } from "./efp-provider"
 import { AccountNameInput } from "./account-name"
 import { useProviderAccountActions } from "./account-actions"
@@ -493,6 +494,7 @@ export const SettingsProviders: Component<{
       </div>
 
       <div class="settings-tab-body settings-tab-body--sectioned settings-providers">
+        <EfpOpenWeb />
         <Show when={platform.efpProvider} keyed>
           {(api) => (
             <EfpProviderSettings
