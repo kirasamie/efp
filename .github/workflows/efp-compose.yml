@@ -36,11 +36,14 @@ jobs:
           docker compose config --quiet
       - name: Build local images and start Web and Workflow
         run: docker compose up -d --build --wait --wait-timeout 180
-      - name: Save project data and recreate both containers
+      - name: Recreate with read-only Web updates and keep project data
         run: |
           node script/efp/docker-verify.mjs before
           docker compose down --timeout 30
+          export COMPOSE_FILE=compose.yaml:compose.web-updates.yaml
+          docker compose config --quiet
           docker compose up -d --no-build --wait --wait-timeout 180
+          docker compose exec -T web sh -ec 'test "$EFP_WEB_UPDATES" = 1 && test -r /run/efp-web-updates && test ! -w /run/efp-web-updates'
           node script/efp/docker-verify.mjs after
       - name: Back up offline and restore into a second Compose project
         run: |

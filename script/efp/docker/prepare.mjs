@@ -22,13 +22,13 @@ const git = (...args) =>
     { cwd: root, encoding: "utf8" },
   ).trim()
 
-const inputs = ["package.json", "bun.lock", "bunfig.toml", "patches", "packages", "services", "script", "compose.yaml"]
+const inputs = ["package.json", "bun.lock", "bunfig.toml", "patches", "packages", "services", "script", "compose.yaml", "compose.web-updates.yaml"]
 const revision = git("rev-parse", "--verify", "HEAD")
 if (!/^[0-9a-f]{40}$/.test(revision) || git("status", "--porcelain", "--untracked-files=normal", "--", ...inputs))
   throw new Error("Commit changes to EFP build inputs before preparing the Compose snapshot.")
 
 const context = resolve(root, "dist/efp-compose")
-for (const path of [resolve(root, "dist"), context]) {
+for (const path of [resolve(root, "dist"), context, resolve(root, "dist/efp-web-compose")]) {
   mkdirSync(path, { recursive: true })
   if (realpathSync(path) !== path) throw new Error("Expected a local build directory without links.")
 }

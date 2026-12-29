@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { extractWebArtifact } from "./archive"
+import { stageComposeClient } from "./compose-feed"
 import { inspectWebBuild, installWebBuild, webChannel, WebSourceChanged } from "./release"
 
 /** Immutable reference supplied by the release source. Digests cover the ZIP, not the extracted tree. */
@@ -83,10 +84,11 @@ const extract = Effect.fnUntraced(function* (target: string, archive: ReleaseArc
     await mkdir(target, { mode: 0o700 })
     await extractWebArtifact(blob, target)
   })
+  return blob
 })
 
 /** Verify in a private directory on the destination volume. Only an explicit apply may switch an active client. */
-export const syncWeb = Effect.fn("Web.sync")(function* (apply?: string) {
+export const syncWeb = Effect.fn("Web.sync")(function* (apply?: string, compose = false) {
   const source = yield* WebBuildSource
   const candidate = yield* source.latest
   if (apply && apply !== "main" && apply !== candidate.revision) return yield* new DeliveryError({ reason: "changed" })
@@ -100,22 +102,27 @@ export const syncWeb = Effect.fn("Web.sync")(function* (apply?: string) {
     Effect.fnUntraced(function* (scratch) {
       const client = join(scratch, "client")
       const reports = join(scratch, "reports")
-      yield* extract(client, candidate.client)
+      const bytes = yield* extract(client, candidate.client)
       const build = yield* checked("archive", () => inspectWebBuild(client, candidate.revision))
       if (candidate.report) {
         yield* extract(reports, candidate.report)
         yield* checked("security", () => verifyWebReport(reports, candidate.revision))
       }
       const result = {
+        target: compose ? "compose" : "local",
         revision: candidate.revision, run: candidate.run, files: Object.keys(build.files).length,
         security: candidate.report ? "passed" : "missing",
       }
       if (!apply) return { ...result, status: candidate.report ? "verified" : "blocked" }
+      const confirm = () => source.current(candidate)
       const activated = yield* Effect.tryPromise({
-        try: () => installWebBuild(client, candidate.revision, build.manifest, () => source.current(candidate)),
+        try: () => compose ? stageComposeClient({
+          revision: candidate.revision, manifest: build.manifest,
+          bytes: candidate.client.bytes, sha256: candidate.client.sha256,
+        }, bytes, confirm) : installWebBuild(client, candidate.revision, build.manifest, confirm),
         catch: error => new DeliveryError({ reason: error instanceof WebSourceChanged ? "changed" : "switch" }),
       })
-      return { ...result, status: "active", ...activated }
+      return { ...result, status: compose ? "staged" : "active", ...activated }
     }),
     scratch => Effect.promise(() => rm(scratch, { recursive: true, force: true, maxRetries: 3 })
       .catch(() => { retainedScratch = true })),

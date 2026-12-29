@@ -234,48 +234,53 @@ export async function openWebChannel() {
       const id = name.match(/^_assets\/([a-f0-9]{40})\//)?.[1]
       const build = id ? cache.get(id) : await current()
       if (!build) return new Response(null, { status: 404 })
-      const html =
-        (name === "" || name === "index.html" || request.headers.get("accept")?.includes("text/html")) &&
-        !id &&
-        (name === "index.html" || !Object.hasOwn(build.files, name))
-      if (html) {
-        return new Response(build.html, {
-          headers: {
-            "content-type": "text/html; charset=utf-8",
-            "cache-control": "no-store",
-            "content-security-policy": [
-              "default-src 'self'",
-              "base-uri 'none'",
-              "form-action 'self'",
-              "frame-ancestors 'none'",
-              "object-src 'none'",
-              "connect-src 'self' blob: data:",
-              "style-src 'self' 'unsafe-inline'",
-              "worker-src 'self' blob:",
-              "img-src 'self' blob: data:",
-              "media-src 'self' blob: data:",
-              "font-src 'self' data:",
-              "script-src 'self' 'wasm-unsafe-eval' " + build.scripts.join(" "),
-            ].join("; "),
-          },
-        })
-      }
-      if (!Object.hasOwn(build.files, name) || (name.startsWith("_") && !id)) return new Response(null, { status: 404 })
-      const file = join(build.path, name)
-      if (
-        relative(build.path, await realpath(file))
-          .split(sep)
-          .join("/") !== name
-      )
-        return new Response(null, { status: 404 })
-      const bytes = await readFile(file)
-      if (digest(bytes) !== build.files[name]) return new Response(null, { status: 503 })
-      return new Response(bytes, {
-        headers: {
-          "content-type": Bun.file(file).type || "application/octet-stream",
-          "cache-control": id ? "public, max-age=31536000, immutable" : "no-cache",
-        },
-      })
+      return serveWebBuild(build, request, name, id)
     },
   }
+}
+
+/** Apply exactly the same asset integrity and document policy to baked and mounted client versions. */
+export async function serveWebBuild(build: Build, request: Request, name: string, id?: string) {
+  const html =
+    (name === "" || name === "index.html" || request.headers.get("accept")?.includes("text/html")) &&
+    !id &&
+    (name === "index.html" || !Object.hasOwn(build.files, name))
+  if (html) {
+    return new Response(build.html, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "content-security-policy": [
+          "default-src 'self'",
+          "base-uri 'none'",
+          "form-action 'self'",
+          "frame-ancestors 'none'",
+          "object-src 'none'",
+          "connect-src 'self' blob: data:",
+          "style-src 'self' 'unsafe-inline'",
+          "worker-src 'self' blob:",
+          "img-src 'self' blob: data:",
+          "media-src 'self' blob: data:",
+          "font-src 'self' data:",
+          "script-src 'self' 'wasm-unsafe-eval' " + build.scripts.join(" "),
+        ].join("; "),
+      },
+    })
+  }
+  if (!Object.hasOwn(build.files, name) || (name.startsWith("_") && !id)) return new Response(null, { status: 404 })
+  const file = join(build.path, name)
+  if (
+    relative(build.path, await realpath(file))
+      .split(sep)
+      .join("/") !== name
+  )
+    return new Response(null, { status: 404 })
+  const bytes = await readFile(file)
+  if (digest(bytes) !== build.files[name]) return new Response(null, { status: 503 })
+  return new Response(bytes, {
+    headers: {
+      "content-type": Bun.file(file).type || "application/octet-stream",
+      "cache-control": id ? "public, max-age=31536000, immutable" : "no-cache",
+    },
+  })
 }

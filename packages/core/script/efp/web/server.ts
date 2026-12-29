@@ -6,6 +6,7 @@ import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
 import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
 import { createWebAccess } from "./access"
+import { composeWebChannel } from "./compose-channel"
 import { createOAuth } from "./oauth"
 import { oauthClients } from "./oauth-identity"
 import { savedClients } from "./oauth-store"
@@ -106,12 +107,15 @@ async function start() {
   const shutdown = new AbortController()
   const stop = () => shutdown.abort()
   const broker = input.desktop ? await desktopFrame(stop) : undefined
-  const channel = await openWebChannel().catch(() => {
+  const bundled = await openWebChannel().catch(() => {
     throw new Error("Build the EFP Web client first with npm run build:efp:web in the checkout.")
   })
   const { root, home, scope } = await workspace(input.directory, input.container)
   shutdown.signal.throwIfAborted()
   const cli = await startWebSidecar({ root, home, model: input.model, broker })
+  const feed = input.container && process.env.EFP_WEB_UPDATES === "1"
+    ? await composeWebChannel(bundled, "/run/efp-web-updates") : undefined
+  const channel = feed ?? bundled
   const signal = AbortSignal.any([cli.signal, shutdown.signal])
   let gateway: Bun.Server<undefined> | undefined
   let control: Bun.Server<undefined> | undefined
@@ -245,7 +249,7 @@ async function start() {
     try {
       await Promise.all([control?.stop(true), gateway?.stop(true)])
     } finally {
-      await cli.close()
+      await Promise.all([cli.close(), feed?.dispose()])
     }
   }
 }

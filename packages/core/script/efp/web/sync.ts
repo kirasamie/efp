@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import { rollbackComposeClient } from "./compose-feed"
 import { syncWeb } from "./delivery"
 import { githubDelivery } from "./github-delivery"
 import { rollbackRelease } from "./release"
@@ -12,24 +13,27 @@ const messages = {
   storage: "Не удалось создать временную папку в каталоге поставки Web.",
 }
 
-async function main(args: string[]) {
+async function main(input: string[]) {
+  const compose = input.at(-1) === "--compose"
+  const args = compose ? input.slice(0, -1) : input
   if (args.length === 1 && args[0] === "rollback") {
-    const outcome = await rollbackRelease().catch(() => undefined)
+    const outcome = await (compose ? rollbackComposeClient() : rollbackRelease()).catch(() => undefined)
     if (!outcome) {
       console.error("Не удалось подтвердить предыдущую сборку Web или получить блокировку переключения.")
       return 1
     }
-    console.info(JSON.stringify({ status: "rolled-back", ...outcome }))
+    console.info(JSON.stringify({ status: compose ? "rollback-staged" : "rolled-back", ...outcome }))
     if (outcome.retainedLock) console.warn("Откат выполнен. Проверьте оставшуюся блокировку .switch.")
     return 0
   }
   const [mode, flag, repo, apply, revision] = args
   if (mode !== "sync" || flag !== "--repo" || !repo ||
     !(args.length === 3 || (args.length === 5 && apply === "--apply" && /^(?:main|[a-f0-9]{40})$/.test(revision)))) {
-    console.error("npm run sync:efp:web -- --repo OWNER/REPO [--apply <SHA|main>]")
+    console.error("npm run sync:efp:web -- --repo OWNER/REPO [--apply <SHA|main>] [--compose]")
+    console.error("npm run rollback:efp:web -- [--compose]")
     return 1
   }
-  const run = syncWeb(revision).pipe(
+  const run = syncWeb(revision, compose).pipe(
     Effect.provide(githubDelivery(repo)),
     Effect.match({
       onFailure: error => {
@@ -38,7 +42,8 @@ async function main(args: string[]) {
       },
       onSuccess: result => {
         console.info(JSON.stringify(result))
-        if ("retainedLock" in result) console.warn("Версия активна. Проверьте оставшуюся блокировку .switch.")
+        if ("retainedLock" in result) console.warn("Проверьте оставшуюся блокировку .switch.")
+        if ("retainedArchive" in result) console.warn("В канале Compose остался старый архив. Проверьте его вручную.")
         if (result.retainedScratch) console.warn("В каталоге Web остались временные файлы поставки.")
         return result.status === "blocked" ? 2 : 0
       },
