@@ -69,9 +69,14 @@ export async function responder(port) {
 
 /** Use the regular session API and the public trace. A rejected prompt must never reach the responder. */
 export async function conversation({ request, web, headers, id }) {
-  const model = { providerID: "efp-desktop", id: "efp-auto:high" }
   const api = async (path, body) =>
     (await request(web, path, { headers, ...(body && { method: "POST", body }) })).json()
+  const catalog = (await api("/api/model")).data
+  const choice = catalog.find(
+    (entry) => entry.providerID === "efp-desktop" && entry.id === "efp-auto:high" && entry.enabled !== false,
+  )
+  assert.ok(choice, "Auto High missing from the paired Web catalog")
+  const model = { providerID: choice.providerID, id: choice.id }
   const session = id ?? (await api("/api/session", { title: "Budget check", model })).data.id
   assert.match(session, /^ses_[\w-]+$/)
   const result = await api("/api/session/" + session + "/prompt", {

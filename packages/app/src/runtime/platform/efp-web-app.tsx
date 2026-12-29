@@ -129,7 +129,10 @@ export function EfpWebApp(props: { platform: Platform; locale: Locale }) {
           draftStore: createBrowserDraftStore("efp-web-" + workspace.scope),
           efpWeb: {
             ...workspace, track: link.track, logout: link.logout, activity: link.activity,
-            spending: workspace.managed && !workspace.shared ? link.spending : undefined,
+            // Drop the old snapshot on expiry. A successful re-pair reads the new operator's limit.
+            get spending() {
+              return !ui.expired && workspace.managed && !workspace.shared ? link.spending : undefined
+            },
           },
           fetch: link.fetch,
         }

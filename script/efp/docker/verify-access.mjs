@@ -112,7 +112,7 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
     pair,
     web,
     async restart() {
-      clean(compose("logs", "--no-color", "web"))
+      checkCredentials("web")
       up("--force-recreate", "--no-deps", "web")
       await ready("web")
       send("web", { chat }, "accepted")
@@ -153,7 +153,7 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
     )
   }
   console.log("Offline quote for three roles remained pending with zero reserved funds")
-  for (const service of ["web", "workflow"]) {
+  function checkCredentials(service) {
     clean(compose("logs", "--no-color", service))
     const id = compose("ps", "--quiet", service)
     clean(execFileSync("docker", ["inspect", "--format", "{{json .Config.Env}}", id], { encoding: "utf8" }))
@@ -179,5 +179,7 @@ export async function verifyAccess({ compose, request, pair, workflow, web, clie
     )
     assert.equal(files.status, 1, "Expected no operator credentials in data or project volumes")
   }
+  checkCredentials("web")
+  checkCredentials("workflow")
   console.log("Operator input verified for both services, two local OAuth starts, invalid and repeated input rejected")
 }
