@@ -1,6 +1,6 @@
 import path from "node:path"
 import { EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
-import { validateImage } from "@opencode/util/efp-media-format"
+import { brokerFrame } from "@opencode/util/efp-media-format"
 import { type Effect, Option, type Redacted, Schema } from "effect"
 
 /** Private sidecar message. No destination, model ID, credentials or arbitrary provider options. */
@@ -77,9 +77,7 @@ export function decodeMediaRequest(value: string) {
   const bytes = Buffer.from(input.image, "base64")
 
   if (bytes.length > 10_000_000 || bytes.toString("base64") !== input.image) return
-  const mime = /\.png$/i.test(input.path) ? "image/png" : "image/jpeg"
-
-  return validateImage(bytes, mime) ? input : undefined
+  return brokerFrame(bytes) ? input : undefined
 }
 
 /** Consent is local. The adapter sends only the displayed instruction and optional frame. */

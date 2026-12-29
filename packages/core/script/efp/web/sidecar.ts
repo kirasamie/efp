@@ -204,6 +204,7 @@ export async function startWebSidecar(options: SidecarOptions) {
           OPENCODE_DISABLE_MODELS_FETCH: "1",
           OPENCODE_DISABLE_FREE_MODELS: "1",
           OPENCODE_DISABLE_AUTOUPDATE: "1",
+          EFP_REQUIRE_VERIFIED_MEDIA_REVERT: "1",
           OPENCODE_CONFIG_CONTENT: webConfig(relay?.model, !!options.broker),
           ...(options.broker ? { EFP_SHARED_POLICY: "1" } : {}),
         },

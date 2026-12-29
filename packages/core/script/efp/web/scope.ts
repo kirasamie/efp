@@ -121,6 +121,14 @@ export async function inWorkspace(root: string, request: Request, url: URL, body
   if (header !== null && !selected(root, decodeURIComponent(header))) return false
 
   if (!route.endsWith("/interrupt") && (await realpath(root)) !== root) return false
+  // Only the sidecar may resolve the files for a protected media undo. No paths or history-only resets from Web.
+  if (/^\/api\/session\/ses_[\w-]+\/revert\/stage$/.test(route)) {
+    return Object.keys(body).length === 1 && typeof body.messageID === "string" && /^msg_[\w-]{1,128}$/.test(body.messageID)
+  }
+  if (/^\/api\/session\/ses_[\w-]+\/revert(?:\/commit)?$/.test(route) ||
+      /^\/api\/experimental\/session\/ses_[\w-]+\/wait$/.test(route)) {
+    return !Array.isArray(body) && Object.keys(body).length === 0
+  }
   if (route === "/api/fs/list") return localEntry(root, query.get("path") ?? ".", "list")
   if (route === "/api/fs/find") {
     const term = query.get("query") ?? ""

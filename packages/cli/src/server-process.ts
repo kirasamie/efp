@@ -113,6 +113,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
             version: OPENCODE_VERSION,
             channel: OPENCODE_CHANNEL,
+            requireVerifiedMediaRevert: process.env.EFP_REQUIRE_VERIFIED_MEDIA_REVERT === "1",
           },
           hostname,
           port,

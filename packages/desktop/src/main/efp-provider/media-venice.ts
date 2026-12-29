@@ -2,6 +2,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import { validateImage, validateVideo } from "@opencode/util/efp-media-format"
 import { Effect, Option, Redacted, Schema } from "effect"
 import type { MediaAdapter, MediaFailure, MediaFetch, MediaHost, MediaInput, MediaResult } from "./media"
+import { outboundFrame } from "./media-frame"
 import { mediaPlan, mediaTarget, veniceOrigin } from "./media-venice-policy"
 
 const quote = Schema.decodeUnknownOption(Schema.Struct({ quote: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)) }))
@@ -134,12 +135,10 @@ async function image(request: Request, plan: Extract<Plan, { kind: "image" }>, i
 
 /** Queue exactly once. Only retrieval of the same ticket can repeat, never POST /video/queue. */
 async function video(request: Request, plan: Extract<Plan, { kind: "video" }>, input: MediaInput, signal: AbortSignal) {
-  const mime = /\.png$/i.test(input.path) ? "image/png" : "image/jpeg"
-
   const queued = await request("/video/queue", {
     ...plan.options,
     prompt: input.instruction,
-    ...(input.image && { image_url: "data:" + mime + ";base64," + input.image }),
+    ...(input.image && { image_url: "data:image/png;base64," + input.image }),
   })
 
   const job = Option.getOrUndefined(ticket(await json(queued)))
@@ -171,13 +170,15 @@ async function video(request: Request, plan: Extract<Plan, { kind: "video" }>, i
 /** Inspect public capabilities, ask locally, then admit just one operation under the existing sealed key. */
 async function execute(
   host: MediaHost,
-  input: MediaInput,
+  original: MediaInput,
   key: Redacted.Redacted<string>,
   fetch: MediaFetch,
   signal: AbortSignal,
 ): Promise<MediaResult> {
   const secret = Redacted.value(key)
-
+  const frame = original.image ? await outboundFrame(original.image).catch(() => undefined) : ""
+  if (frame === undefined) throw new MediaError("invalid-input")
+  const input = { ...original, image: frame }
   if ([input.instruction, input.path, input.project, input.session].some(value => value.includes(secret)) ||
       (input.image && Buffer.from(input.image, "base64").includes(secret))) throw new MediaError("invalid-input")
   const target = mediaTarget(input)

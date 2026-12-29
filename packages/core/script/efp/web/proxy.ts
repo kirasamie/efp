@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Predicate, Redacted, Schema } from "effect"
+import { mediaRevertMessage } from "@opencode/util/efp-media-revert"
 import path from "node:path"
 import { webCatalog, webRoute, webStartup } from "./policy"
 import { inWorkspace, projectRoot, sessionBody } from "./scope"
@@ -114,7 +115,7 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     })
 
   if (
-    request.method === "POST" &&
+    (request.method === "POST" || (request.method === "DELETE" && route.endsWith("/revert"))) &&
     route.startsWith("/api/session") &&
     (!route.endsWith("/interrupt") || url.searchParams.get("resume") === "true")
   ) {
@@ -135,6 +136,15 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
   if (body !== undefined) headers.set("content-type", "application/json")
   const upstream = yield* send(target, request.method, body)
   if (!upstream.ok && upstream.status !== 304) {
+    // Rebuild only the three known, path-free messages. Never pass arbitrary diagnostics to the browser.
+    if (upstream.status === 500 && upstream.body && /^\/api\/session\/ses_[\w-]+\/revert(?:\/stage)?$/.test(route)) {
+      const error = yield* jsonBody(upstream.body, 502)
+      if (Predicate.isObject(error) && error._tag === "UnknownError" && typeof error.ref === "string") {
+        const message = mediaRevertMessage(error.ref)
+        if (message) return Response.json({ _tag: "UnknownError", ref: error.ref, message }, { status: 500, headers: commonHeaders })
+      }
+      return failure(500)
+    }
     void upstream.body?.cancel().catch(() => undefined)
     return failure(upstream.status)
   }
