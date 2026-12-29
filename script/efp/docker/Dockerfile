@@ -13,7 +13,9 @@ RUN --mount=type=bind,source=source.tar,target=/tmp/source.tar \
     && grep -Eq '^[0-9a-f]{40}$' .revision && tar -xf /tmp/source.tar
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile --ignore-scripts && bun run --cwd packages/core fix-node-pty
+# The local switch writes a private pointer. Only the runtime group needs to read it in this immutable image.
 RUN bun --no-env-file --no-install script/efp/docker/build.ts \
+    && chgrp node dist/efp-web/current.json && chmod 0440 dist/efp-web/current.json \
     && npm run build:workflow \
     && test -s packages/app/efp-workflow/dist/index.html \
     && install -m 0755 script/efp/docker/pair.mjs /usr/local/bin/efp-pair
@@ -24,7 +26,8 @@ RUN touch /data/.efp
 ENTRYPOINT ["/bin/sh","script/efp/docker/start.sh"]
 
 FROM runtime AS web
-RUN echo 'EFP Web local workspace' > /workspace/README.md
+RUN test -r dist/efp-web/current.json && test ! -w dist/efp-web/current.json \
+    && echo 'EFP Web local workspace' > /workspace/README.md
 CMD ["web"]
 
 FROM runtime AS workflow
