@@ -198,6 +198,9 @@ describe("createPresence", () => {
     view.element.append(child)
     view.element.style.transitionProperty = "opacity"
     view.element.style.transitionDuration = "200ms"
+    // happy-dom 21 exposes getAnimations(), but setting CSS alone starts no transition.
+    const transition = Object.assign(new Animation(), { transitionProperty: "opacity" })
+    view.element.getAnimations = () => [transition]
 
     view.setShow(false)
     expect(view.presence.state()).toBe("hiding")
