@@ -227,9 +227,7 @@ export const Plugin = {
                     cursor: { id: accepted.id, direction: "next" },
                   })
                   .pipe(
-                    Effect.mapError(
-                      () => new ToolFailure({ message: `Could not read ${role} result: ${child.id}` }),
-                    ),
+                    Effect.mapError(() => new ToolFailure({ message: `Could not read ${role} result: ${child.id}` })),
                   )
                 const last = messages.at(-1)
                 if (last?.type !== "assistant" || last.error)
@@ -286,19 +284,36 @@ export const Plugin = {
               Permission.evaluate(name, agent.id, selected.permissions).effect !== "deny",
           )
           .toSorted((a, b) => a.id.localeCompare(b.id))
-        if (available.length === 0) return
         const pin = yield* sessions.efpModelPin(event.sessionID)
+        if (pin?.autoEffort) {
+          if (!pin.workerModelId) {
+            // The executor rejects delegation from a worker or when this effort has no worker.
+            delete event.tools[name]
+            return
+          }
+          // This request owns a copy. Do not advertise background continuation or a model override in Auto.
+          tool.input = {
+            type: "object",
+            properties: {
+              agent: { type: "string", description: "Agent ID" },
+              description: { type: "string", description: "Short task label" },
+              prompt: { type: "string", description: "Self-contained brief with paths and acceptance criteria" },
+            },
+            required: ["agent", "description", "prompt"],
+            additionalProperties: false,
+          }
+          tool.description = [
+            "Delegate substantial implementation or verification to a fresh assigned worker. Include the exact requirements, units and edge cases. Waits for the worker. Use returned evidence to avoid redundant reads. Check existing changes after interruption. Handle simple replies yourself.",
+            ...available.map((agent) => `- ${agent.id}: ${agent.description ?? "Only when explicitly requested."}`),
+          ].join("\n")
+          return
+        }
+        if (available.length === 0) return
         tool.description = [
           tool.description,
-          ...(pin?.autoEffort
-            ? pin.workerModelId
-              ? [
-                  "Auto waits for its assigned worker and returns its result before you continue. Delegate substantive implementation or verification in a fresh child session with a focused brief; omit model and sessionID. After an interrupted worker, review any existing changes before retrying. Handle simple replies yourself.",
-                ]
-              : ["This Auto turn has no worker assignment. Do not start a subagent."]
-            : pin
-              ? ["Manual waits for the subagent and uses the selected model for every role. Omit the model argument."]
-              : []),
+          ...(pin
+            ? ["Manual waits for the subagent and uses the selected model for every role. Omit the model argument."]
+            : []),
           "",
           "Available subagents:",
           ...available.map(

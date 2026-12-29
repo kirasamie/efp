@@ -117,6 +117,7 @@ export async function startOperatorBroker(home: string, chat: OperatorChat) {
   try {
     const complete = Effect.fnUntraced(function* (
       expected: string, id: string, body: string, requestSignal: AbortSignal, context?: BudgetContext,
+      onDispatch?: () => void,
     ) {
       if (expected !== revision) return yield* Effect.fail("stale-profile" as const)
       if (!db) return yield* Effect.fail("budget-unavailable" as const)
@@ -129,6 +130,7 @@ export async function startOperatorBroker(home: string, chat: OperatorChat) {
             const outgoing = AbortSignal.any([signal, requestSignal])
             outgoing.throwIfAborted()
             admit()
+            onDispatch?.()
             const response = await globalThis.fetch(chat.endpoint, {
               method: "POST",
               headers: completionHeaders(key),

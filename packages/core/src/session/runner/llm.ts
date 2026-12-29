@@ -303,6 +303,7 @@ const layer = Layer.effect(
           .primary({
             session: loaded.session,
             agent: loaded.agent.id,
+            efpAuto: loaded.efpAuto,
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,

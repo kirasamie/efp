@@ -182,7 +182,7 @@ export const makePool = Effect.fnUntraced(function* (
       }
       return yield* run(target.profile.revision, input, signal, confirm)
     })),
-    complete: (revision, modelId, body, signal, context) => gate.withPermit(Effect.gen(function* () {
+    complete: (revision, modelId, body, signal, context, onDispatch) => gate.withPermit(Effect.gen(function* () {
       const snapshot = yield* view
       if (snapshot.directory.revision !== revision) return yield* stale
       const target = snapshot.targets.get(modelId)
@@ -191,7 +191,10 @@ export const makePool = Effect.fnUntraced(function* (
       const service = yield* lookup(target.revision)
       const request = { ...value, model: target.modelId }
       const send = (payload: string, admit?: () => void) =>
-        service.complete(target.revision, target.modelId, payload, signal, context, admit)
+        service.complete(target.revision, target.modelId, payload, signal, context, () => {
+          admit?.()
+          onDispatch?.()
+        })
       if (snapshot.budget) {
         if (!control) return yield* Effect.fail("budget-unavailable" as const)
         return yield* budgetedChat(control.ledger, snapshot.budget, context, target.id, request, send)

@@ -41,6 +41,7 @@ import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
+import { compactRepeatedReads } from "./efp-read-context.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -83,6 +84,8 @@ export interface Prepared<Event = SessionRequest> {
 }
 
 export interface Input {
+  /** Taken from the trusted selection for this step, before applying extension hooks. */
+  readonly efpAuto?: boolean
   readonly session: SessionSchema.Info
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
@@ -309,7 +312,8 @@ export const layer = Layer.effect(
             async (...args: Parameters<typeof managed>) => {
               sent = true
               const response = await managed(...args)
-              sent = response.ok || response.status >= 500 || response.headers.get("x-efp-charge") === "unknown"
+              const charge = response.headers.get("x-efp-charge")
+              sent = response.ok || charge === "unknown" || (charge !== "not-sent" && response.status >= 500)
               return response
             },
             { preconnect: managed.preconnect },
@@ -359,6 +363,17 @@ export const layer = Layer.effect(
       const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
       const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
       const affinity = SessionAffinity.get(session)
+      // Strip the stored metadata hooks could read, so it never reaches the provider.
+      const messages = boundImages(
+        unsupportedParts(
+          shaped.messages.map((message) => {
+            const { metadata, ...rest } = message
+            return metadata === undefined ? message : Message.make(rest)
+          }),
+          model.capabilities,
+          model.model.provider,
+        ),
+      )
       const base = ai.request({
         model: model.model,
         http: {
@@ -379,17 +394,7 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
-        // Strip the stored metadata hooks could read, so it never reaches the provider.
-        messages: boundImages(
-          unsupportedParts(
-            shaped.messages.map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-          ),
-        ),
+        messages: managed && input.efpAuto && kind === "primary" ? compactRepeatedReads(messages) : messages,
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,

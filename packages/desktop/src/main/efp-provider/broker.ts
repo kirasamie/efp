@@ -109,6 +109,8 @@ export const openProviderBroker = Effect.fnUntraced(function* (
     activeRequests++
     if (media) activeMedia = true
     const controller = new AbortController()
+    // A previous uncertain reservation can reject this request before it reaches the provider.
+    if (!media) response.setHeader("X-EFP-Charge", "not-sent")
     const close = () => controller.abort()
     const timeout = setTimeout(() => {
       if (response.headersSent) response.destroy()
@@ -165,7 +167,9 @@ export const openProviderBroker = Effect.fnUntraced(function* (
       const context = typeof session === "string" && (parent === undefined || typeof parent === "string")
         && (root === undefined || typeof root === "string") ? { session, parent, root } : undefined
       const result = await Effect.runPromiseExit(
-        provider.complete(revision, selected.value.model, JSON.stringify(selected.value), controller.signal, context),
+        provider.complete(revision, selected.value.model, JSON.stringify(selected.value), controller.signal, context, () => {
+          response.setHeader("X-EFP-Charge", "unknown")
+        }),
         {
           signal: controller.signal,
         },
@@ -173,7 +177,6 @@ export const openProviderBroker = Effect.fnUntraced(function* (
       if (response.writableEnded || response.destroyed) return
       if (Exit.isFailure(result)) {
         const code = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error
-        if (code === "budget-unknown") response.setHeader("X-EFP-Charge", "unknown")
         if (code?.startsWith("budget-")) return reply(response, 422, code)
         if (code === "stale-profile" || code === "not-configured") return reply(response, 409, code)
         if (code === "invalid-input") return reply(response, 400, "model-unavailable")
@@ -185,9 +188,11 @@ export const openProviderBroker = Effect.fnUntraced(function* (
         void upstream.body?.cancel().catch(() => undefined)
         const code = upstream.status
         const status = code === 401 || code === 403 || code === 429 ? code : 502
+        if (status !== 502) response.removeHeader("X-EFP-Charge")
         return reply(response, status, status === 429 ? "provider-rate-limited" : "provider-rejected")
       }
 
+      response.removeHeader("X-EFP-Charge")
       response.writeHead(200, {
         "Content-Type": type,
         "Cache-Control": "no-store",
