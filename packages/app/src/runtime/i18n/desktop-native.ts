@@ -348,6 +348,12 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.efpMedia.instruction": "Description to send",
   "desktop.efpMedia.cancel": "Cancel",
   "desktop.efpMedia.send": "Send · ≈ ${{usd}}",
+  "desktop.efpShared.title": "EFP Web",
+  "desktop.efpShared.pair": "New pairing code",
+  "desktop.efpShared.revoke": "Disconnect all clients and issue a new code",
+  "desktop.efpShared.hint":
+    "Open the address in a browser and enter this single-use code within five minutes. Do not share the code.",
+  "desktop.efpShared.failed": "Could not connect to the shared workspace. Check the project, Web build and server settings.",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

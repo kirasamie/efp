@@ -92,6 +92,8 @@ import {
   type SubagentRunState,
 } from "./run-machine"
 import { LinkedText } from "../components/linked-text"
+import { EFP_PROJECT_IMAGE } from "./efp-media"
+import { EfpMediaTool } from "./efp-media-tool"
 import { ToolResultImages, type ToolImage } from "./tool-result-images"
 
 export function ShellSubmessage(props: { text: string; animate?: boolean }) {
@@ -1739,6 +1741,8 @@ export function toolDisplayError(props: ToolProps & { error?: string }) {
 
   return undefined
 }
+
+ToolRegistry.register({ name: EFP_PROJECT_IMAGE, render: EfpMediaTool })
 
 ToolRegistry.register({
   name: "read",

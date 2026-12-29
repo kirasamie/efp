@@ -105,7 +105,12 @@ const getBase = (appId: string): Configuration => {
       "!**/node_modules/js-yaml/dist/{js-yaml.js,js-yaml.min.js,*.map}",
       "!**/node_modules/js-yaml/bin{,/**/*}",
     ],
-    asarUnpack: ["**/node_modules/ffi-rs/**/*", `**/node_modules/@yuuang/ffi-rs-${binding}/**/*`],
+    asarUnpack: [
+      "**/node_modules/ffi-rs/**/*",
+      `**/node_modules/@yuuang/ffi-rs-${binding}/**/*`,
+      "**/node_modules/sharp/**/*",
+      "**/node_modules/@img/**/*",
+    ],
     extraResources: [
       {
         from: "resources/",

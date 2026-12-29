@@ -56,6 +56,8 @@ export function webRoute(method: string, path: string) {
         /^\/api\/experimental\/fs\/(?:create|update|watch)$/.test(path) ||
         /^\/api\/integration\/[\w.-]+\/connect\/key$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:prompt|agent|model|interrupt|view|compact)$/.test(path) ||
+        /^\/api\/experimental\/session\/ses_[\w-]+\/wait$/.test(path) ||
+        /^\/api\/session\/ses_[\w-]+\/revert\/(?:stage|commit)$/.test(path) ||
         /^\/api\/session\/global\/form\/frm_[\w-]+\/reply$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:permission|form)\/[\w-]+\/reply$/.test(path)
       )
@@ -64,6 +66,7 @@ export function webRoute(method: string, path: string) {
     case "DELETE":
       return (
         path === "/api/experimental/fs/watch" ||
+        /^\/api\/session\/ses_[\w-]+\/revert$/.test(path) ||
         /^\/api\/session\/global\/form\/frm_[\w-]+$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:inbox|form)\/[\w-]+$/.test(path)
       )

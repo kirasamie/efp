@@ -93,7 +93,6 @@ export function startWorkflowRoutes(options: {
       runServiceLayer.pipe(Layer.provide(Layer.merge(gitWorkspaceLayer(options.repoRoot, options.gitBaseBranch), store))),
       providerTextLayer(options.providerConfig, options.providerOptions),
       codeRuntimeLayer,
-      routingServiceLayer(options.routingProfilePath),
       providerObservationLayer(options.observationConfig),
       githubPrLayer(githubReviewPolicy, options.githubPr),
       desktopTraceSourceLayer(options.desktopTrace, options.repoRoot),
@@ -101,7 +100,7 @@ export function startWorkflowRoutes(options: {
       options.researchRoles ?? (live ? researchProviderLayer(live, options.providerOptions) : researchFixtureLayer),
     ),
   )
-  const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath))
+  const routingRuntime = ManagedRuntime.make(routingServiceLayer(options.routingProfilePath, options.manualModels?.map(({ id }) => id)))
   const executionScope = Scope.makeUnsafe()
   const activeCode = new Map<string, Fiber.Fiber<void>>()
 
@@ -172,16 +171,20 @@ export function startWorkflowRoutes(options: {
         )
       }
       if (journal[2] === "code-execution") {
+        const routing = await routingRuntime.runPromise(RoutingService, { signal: request.signal })
         return runtime.runPromise(
           codeExecutionHttp(request, journal[1], { ...options, activeCode, executionScope, verificationConfig }).pipe(
+            Effect.provideService(RoutingService, routing),
             Effect.catch((error) => Effect.succeed(failureResponse(error))),
           ),
           { signal: request.signal },
         )
       }
       if (journal[2] === "provider-attempts") {
+        const routing = await routingRuntime.runPromise(RoutingService, { signal: request.signal })
         return runtime.runPromise(
           providerAttemptHttp(request, journal[1], options.webOrigin, options.providerConfig).pipe(
+            Effect.provideService(RoutingService, routing),
             Effect.catch((error) => Effect.succeed(failureResponse(error))),
           ),
           { signal: request.signal },

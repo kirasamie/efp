@@ -1,6 +1,8 @@
 export * as Session from "./session.js"
 
-import { DateTime, Effect, Fiber, Scope } from "effect"
+import { DateTime, Effect, Fiber, Option, Scope } from "effect"
+import { App } from "../app.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import type { EfpModelPin } from "@opencode/schema/session-message"
@@ -57,6 +59,9 @@ export const make = Effect.fn("Session.make")(function* () {
   const fs = yield* FSUtil.Service
   const scope = yield* Scope.Scope
   const managedModels = yield* ManagedModel.policy
+  const app = Option.getOrUndefined(yield* Effect.serviceOption(App.Service))
+  const verifiedRevert = app?.requireVerifiedMediaRevert === true
+  const commitRevert = (session: SessionSchema.Info) => SessionRevert.commit(bus, session, database.db, verifiedRevert)
 
   const get = Effect.fn("Session.get")(function* (sessionID: SessionSchema.ID) {
     const session = yield* store.get(sessionID)
@@ -195,7 +200,9 @@ export const make = Effect.fn("Session.make")(function* () {
                 })
               }
               // Commit a staged revert only after preparation succeeds, before admitting new work.
-              if (session.revert) yield* SessionRevert.commit(bus, session)
+              if (session.revert) yield* commitRevert(session).pipe(
+                Effect.mapError(() => new PromptConflictError({ sessionID, messageID })),
+              )
 
               // Explicit Desktop choices start a new route; older mid-turn steers inherit the active one.
               const requested = managedModels.active ? input.efpModel : undefined
@@ -331,8 +338,10 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { id?: SessionMessage.ID; delivery?: SessionInbox.Delivery },
   ) {
     const session = yield* get(sessionID)
-    if (session.revert) yield* SessionRevert.commit(bus, session)
     const inputID = input.id ?? SessionMessage.ID.create()
+    if (session.revert) yield* commitRevert(session).pipe(
+      Effect.mapError(() => new CompactionConflictError({ sessionID, inputID })),
+    )
     const admitted = yield* admission
       .admitCompaction({
         id: inputID,
@@ -366,7 +375,7 @@ export const make = Effect.fn("Session.make")(function* () {
   ) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
+    return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }, app).pipe(
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Database.Service, database),
       Effect.provideService(Bus.Service, bus),
@@ -375,8 +384,9 @@ export const make = Effect.fn("Session.make")(function* () {
   const clear = Effect.fn("Session.revert.clear")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    yield* SessionRevert.clear(session).pipe(
+    yield* SessionRevert.clear(session, app).pipe(
       Effect.provideService(Instance.Service, instances),
+      Effect.provideService(Database.Service, database),
       Effect.provideService(Bus.Service, bus),
     )
     return yield* execution.wake(sessionID)
@@ -384,9 +394,16 @@ export const make = Effect.fn("Session.make")(function* () {
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    return yield* SessionRevert.commit(bus, session)
+    return yield* commitRevert(session)
   })
-  const revert = { stage, clear, commit }
+  // Serialize the read of session.revert with preparation, admission and the whole file operation.
+  // Otherwise a prompt prepared against an earlier boundary could be admitted behind a new undo.
+  const boundaries = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+  const serialize = <Args extends unknown[], A, E, R>(
+    fn: (sessionID: SessionSchema.ID, ...args: Args) => Effect.Effect<A, E, R>,
+  ) => app?.channel !== "efp" && !verifiedRevert ? fn :
+    (sessionID: SessionSchema.ID, ...args: Args) => boundaries.withLock(sessionID)(fn(sessionID, ...args))
+  const revert = { stage: serialize(stage), clear: serialize(clear), commit: serialize(commit) }
   const operations = {
     get,
     message,
@@ -396,14 +413,14 @@ export const make = Effect.fn("Session.make")(function* () {
     unarchive,
     setMetadata,
     setPermissions,
-    switchAgent,
-    switchModel,
+    switchAgent: serialize(switchAgent),
+    switchModel: serialize(switchModel),
     inbox,
-    prompt,
+    prompt: serialize(prompt),
     synthetic,
     shell,
     skill,
-    compact,
+    compact: serialize(compact),
     wait,
     resume,
     interrupt,

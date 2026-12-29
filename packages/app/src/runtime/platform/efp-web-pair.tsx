@@ -1,6 +1,7 @@
 import { Button } from "@opencode/ui/button"
 import { TextField } from "@opencode/ui/text-field"
-import { Show } from "solid-js"
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js"
+import { loginOptions, signIn } from "./efp-web-login"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { webOrigin } from "./efp-web-origin"
@@ -17,6 +18,31 @@ export function WebPairing(props: {
 }) {
   const language = useLanguage()
   const [form, set] = createStore({ code: "", address: "", invalid: false })
+  const [login, setLogin] = createSignal<Awaited<ReturnType<typeof loginOptions>>>()
+  const [pending, setPending] = createSignal(false)
+  const [failed, setFailed] = createSignal(false)
+  const controller = new AbortController()
+  // The isolated Desktop window forbids navigating to external identity providers.
+  const embedded = /\bElectron\//.test(navigator.userAgent)
+  onMount(
+    () =>
+      void loginOptions(controller.signal)
+        .then(setLogin)
+        .catch(() => setFailed(true)),
+  )
+  onCleanup(() => controller.abort())
+
+  async function visitProvider(id: "github" | "google") {
+    if (pending() || props.busy || (props.reconnect && !window.confirm(language.t("efp.web.redirect")))) return
+    setPending(true)
+    setFailed(false)
+    try {
+      await signIn(id, controller.signal)
+    } catch {
+      setFailed(true)
+      setPending(false)
+    }
+  }
 
   function visit() {
     const target = webOrigin(form.address.trim())
@@ -42,40 +68,67 @@ export function WebPairing(props: {
         </header>
         <h1 id="efp-pair-heading">{language.t(props.reconnect ? "efp.web.expired" : "efp.web.pair")}</h1>
         <bdi class="efp-web-origin">{location.origin}</bdi>
-        <p>{language.t("efp.web.hint")}</p>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
+        <Show when={!embedded && login()?.providers.length}>
+          <p>{language.t("efp.web.owner")}</p>
+          <div class="efp-web-login">
+            <For each={login()?.providers}>
+              {(id) => (
+                <Button
+                  variant="outline"
+                  size="large"
+                  disabled={pending() || props.busy}
+                  onClick={() => void visitProvider(id)}
+                >
+                  {language.t(id === "github" ? "efp.web.github" : "efp.web.google")}
+                </Button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <Show when={failed()}>
+          <p role="alert">{language.t("efp.web.offline")}</p>
+        </Show>
+        <Show when={login()?.pairing !== false}>
+          <p>{language.t("efp.web.hint")}</p>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
 
-            if (!props.busy && form.code.trim()) {
-              props.submit(form.code.trim())
-              set("code", "")
-            }
-          }}
-        >
-          <TextField
-            label={language.t("efp.web.code")}
-            type="password"
-            autocomplete="one-time-code"
-            autocapitalize="off"
-            spellcheck={false}
-            maxlength={64}
-            required
-            value={form.code}
-            onChange={(code) => set("code", code)}
-          />
-          <Show when={props.failure}>
-            {(reason) => (
-              <div class="efp-web-error" role="alert">
-                {language.t(failureLabels[reason()])}
-              </div>
-            )}
-          </Show>
-          <Button size="large" variant="contrast" type="submit" disabled={props.busy || !form.code.trim()}>
-            {language.t(props.busy ? "common.loading" : "efp.web.open")}
-          </Button>
-        </form>
-        <Show when={!props.reconnect}>
+              if (!props.busy && form.code.trim()) {
+                props.submit(form.code.trim())
+                set("code", "")
+              }
+            }}
+          >
+            <TextField
+              label={language.t("efp.web.code")}
+              type="password"
+              autocomplete="one-time-code"
+              autocapitalize="off"
+              spellcheck={false}
+              maxlength={64}
+              required
+              value={form.code}
+              onChange={(code) => set("code", code)}
+            />
+            <Show when={props.failure}>
+              {(reason) => (
+                <div class="efp-web-error" role="alert">
+                  {language.t(failureLabels[reason()])}
+                </div>
+              )}
+            </Show>
+            <Button
+              size="large"
+              variant="contrast"
+              type="submit"
+              disabled={pending() || props.busy || !form.code.trim()}
+            >
+              {language.t(props.busy ? "common.loading" : "efp.web.open")}
+            </Button>
+          </form>
+        </Show>
+        <Show when={!props.reconnect && !embedded}>
           <details>
             <summary>{language.t("efp.web.change")}</summary>
             <form
