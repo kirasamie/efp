@@ -241,7 +241,9 @@ export const Plugin = {
                 return {
                   sessionID: child.id,
                   status: "completed" as const,
-                  output: verify ? EfpVerification.verifyWorker(messages, answer, task) : answer,
+                  ...(verify
+                    ? EfpVerification.verifyWorker(messages, answer, task, child.id, input.prompt)
+                    : { output: answer }),
                 }
               }
 
@@ -258,7 +260,13 @@ export const Plugin = {
               Effect.map((output) => ({
                 output,
                 content: output.output,
-                metadata: { sessionID: output.sessionID, status: output.status },
+                metadata: {
+                  sessionID: output.sessionID,
+                  status: output.status,
+                  ...("efpApplied" in output && typeof output.efpApplied === "string"
+                    ? { efpApplied: output.efpApplied }
+                    : {}),
+                },
               })),
             ),
         }),

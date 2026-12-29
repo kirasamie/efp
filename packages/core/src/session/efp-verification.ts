@@ -4,6 +4,7 @@ import { Context, Option, Predicate, Schema } from "effect"
 import type { Tool } from "../tool.js"
 import type { SessionMessage } from "./message.js"
 import { expressionEvidence } from "./efp-expression.js"
+import * as WorkerEdit from "./efp-worker-edit.js"
 import { isEfpReviewRequest } from "./efp-review.js"
 
 /** Auto checks are evidence for the next ordinary step, never authority to run tools. */
@@ -13,13 +14,16 @@ export const instructions = [
 ].join(" ")
 
 export const leadInstructions = [
-  "In each delegation pass the exact constraints, units and changed assumptions. Include relevant example calls verbatim if permitted. Request the declaration and actual changed line.",
-  "Completed worker edits are already on disk. Check the returned work. If correct, finish immediately without calling a tool. Never redo a delegated change, guess missing source or target an obsolete placeholder.",
+  "Delegate the change itself, not a suggestion. Give the worker exact constraints, units, and any allowed example calls verbatim. Request the declaration and saved line.",
+  "A worker writes directly to the shared project. Review its result. If correct, answer immediately without tools. Never apply the worker's patch a second time.",
   "Compute the requested answers independently for each version, respecting the requested format. Do not copy previous claims.",
 ].join(" ")
 
+export const correctionOnly =
+  "The worker already saved its reported change. Edit only to correct a specific verified defect. Do not target pre-edit text."
+
 export const workerInstructions = [
-  "Apply only the requested minimal change. For a single expression use the values directly without adding declarations.",
+  "Preserve names from the source even if the brief uses different terms. Make the smallest requested change. For one expression use values directly.",
   "A successful write is already applied. Check the change. If correct, finish immediately. Never confirm by editing, or replace text with itself.",
   "Return the exact saved lines, including the function declaration when allowed. Do not paraphrase code.",
 ].join(" ")
@@ -27,14 +31,24 @@ export const workerInstructions = [
 export const stalledInstructions =
   "Two edits of the same text failed without progress. Tools are now disabled. Report the last confirmed result and any unresolved issues. Do not claim the rejected edits changed a file."
 
-type Task = { readonly examples: string; readonly signatures: ReadonlySet<string> }
+type Task = {
+  readonly receipt?: WorkerEdit.Receipt
+  readonly examples: string
+  readonly signatures: ReadonlySet<string>
+}
 
 /** Bound to execution of an advertised tool. Child requests get their own context. */
 export const Current = Context.Reference<Task | undefined>("@opencode/EfpVerification/Current", {
   defaultValue: () => undefined,
 })
 
-export type Turn = { readonly text: string; readonly worker: boolean; readonly stalled: boolean }
+export type Turn = {
+  readonly text: string
+  readonly worker: boolean
+  readonly stalled: boolean
+  readonly duplicate: boolean
+  readonly receipt?: WorkerEdit.Receipt
+}
 
 function emptyEdit(tool: SessionMessage.AssistantTool) {
   if (tool.executed || tool.name !== "edit" || tool.state.status !== "error") return
@@ -94,7 +108,14 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
   if (isEfpReviewRequest(request.text, request.metadata?.displayText) || isEfpReviewRequest(request.text)) return
   // Don't sample partial examples from long requests. The loop guard is independent of parsing.
   const text = request.text.length <= 16384 ? request.text : ""
-  return { text, worker: !!request.efpModelPin.autoWorker, stalled: repeatedFailedEdit(messages) } satisfies Turn
+  const worker = !!request.efpModelPin.autoWorker
+  return {
+    text,
+    worker,
+    stalled: repeatedFailedEdit(messages),
+    duplicate: !worker && WorkerEdit.skipped(messages),
+    receipt: worker ? undefined : WorkerEdit.recent(messages),
+  } satisfies Turn
 }
 
 /** A signature is usable only if the recipient already saw its exact name and parameter order. */
@@ -112,7 +133,7 @@ function remember(known: Set<string>, text: string) {
 }
 
 /** Collect bounded, model-visible evidence. No additional read or cross-session lookup. */
-export function prepare(examples: string, messages: LLMRequest["messages"]): Task {
+export function prepare(examples: string, messages: LLMRequest["messages"], receipt?: WorkerEdit.Receipt): Task {
   const signatures = new Set<string>()
   remember(signatures, examples)
   for (const message of messages.slice(-24)) {
@@ -122,7 +143,7 @@ export function prepare(examples: string, messages: LLMRequest["messages"]): Tas
       if (part.result.type === "text" && typeof part.result.value === "string") remember(signatures, part.result.value)
     }
   }
-  return { examples, signatures }
+  return { examples, signatures, receipt }
 }
 
 const mutations = new Set(["edit", "patch", "write"])
@@ -182,14 +203,20 @@ export function verifyWrite(
 }
 
 /** Summarize only recorded local outcomes. An assistant's assertion alone is not proof of a file change. */
-export function verifyWorker(messages: readonly SessionMessage.Info[], answer: string, task: Task) {
+export function verifyWorker(
+  messages: readonly SessionMessage.Info[],
+  answer: string,
+  task: Task,
+  child: string,
+  brief: string,
+) {
   const calls = messages.flatMap((message) =>
     message.type === "assistant"
       ? message.content.filter((part): part is SessionMessage.AssistantTool => part.type === "tool" && !part.executed)
       : [],
   )
   const writes = calls.filter((part) => mutations.has(part.name))
-  if (!writes.length) return answer
+  if (!writes.length) return { output: answer }
   const completed = writes.filter((part) => part.state.status === "completed")
   // The built-in edit rejects identical strings before touching the filesystem.
   // Keep the rejection visible alongside the last substantive write, including any failure.
@@ -202,5 +229,9 @@ export function verifyWorker(messages: readonly SessionMessage.Info[], answer: s
     const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, answer, task) : undefined
     summary.push(evidence ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
   }
-  return answer + marker + summary.join(" ")
+  const applied =
+    latest && calls.at(-1) === latest && writes.length === 1
+      ? WorkerEdit.receipt(child, brief, answer, latest)
+      : undefined
+  return { output: answer + marker + summary.join(" "), ...(applied ? { efpApplied: applied } : {}) }
 }

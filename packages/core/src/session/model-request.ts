@@ -42,6 +42,7 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { compactRepeatedReads } from "./efp-read-context.js"
+import { duplicateInstructions } from "./efp-worker-edit.js"
 import * as EfpVerification from "./efp-verification.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
@@ -379,12 +380,13 @@ export const layer = Layer.effect(
       )
       const auto = managed && input.efpAuto && kind === "primary"
       const turn = auto ? input.efpTask : undefined
-      const task = turn ? EfpVerification.prepare(turn.text, messages) : undefined
+      const task = turn ? EfpVerification.prepare(turn.text, messages, turn.receipt) : undefined
       const system = turn
         ? [
             ...shaped.system,
             SystemPart.make(EfpVerification.instructions),
             SystemPart.make(turn.worker ? EfpVerification.workerInstructions : EfpVerification.leadInstructions),
+            ...(turn.duplicate ? [SystemPart.make(duplicateInstructions)] : []),
             ...(turn.stalled ? [SystemPart.make(EfpVerification.stalledInstructions)] : []),
           ]
         : shaped.system
@@ -409,8 +411,14 @@ export const layer = Layer.effect(
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
         messages: auto ? compactRepeatedReads(messages) : messages,
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: turn?.stalled ? "none" : input.toolChoice,
+        tools: Array.from(hooked, ([name, t]) => ({
+          ...t,
+          name,
+          ...(turn?.receipt && t.name === "edit"
+            ? { description: EfpVerification.correctionOnly + " " + t.description }
+            : {}),
+        })),
+        toolChoice: turn?.stalled || turn?.duplicate ? "none" : input.toolChoice,
         ...generation,
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
       })

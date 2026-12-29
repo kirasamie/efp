@@ -15,6 +15,8 @@ import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Bom } from "@opencode/util/bom"
 import { makeCodeRecorder } from "../../session/efp-media-undo.js"
+import * as Verification from "../../session/efp-verification.js"
+import * as WorkerEdit from "../../session/efp-worker-edit.js"
 import { Permission } from "../../permission.js"
 import { fileDiff } from "./file-diff.js"
 
@@ -339,6 +341,18 @@ export const Plugin = {
                   save: ["*"],
                   ...Permission.invocation(context),
                 })
+                const check = yield* Verification.Current
+                if (
+                  readable &&
+                  check &&
+                  WorkerEdit.repeats(check.receipt, input) &&
+                  WorkerEdit.hasLine(source, input.newString)
+                ) {
+                  yield* FileMutation.verifyApproval(target, original.revision).pipe(
+                    Effect.mapError((error) => new ToolFailure({ message: error.message })),
+                  )
+                  return yield* new ToolFailure({ message: WorkerEdit.duplicateNotice })
+                }
                 const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
