@@ -154,6 +154,9 @@ try {
   send(0, "--origin", origin)
   assert.equal(compose("up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "180", "web").status, 0)
   const login = await viaTLS("/efp/login")
+  const live = compose("exec", "-T", "web", "efp-web-status")
+  assert.equal(live.status, 0)
+  assert.equal(JSON.parse(live.stdout).revision, env.GITHUB_SHA)
   assert.equal(login.status, 200)
   assert.deepEqual(JSON.parse(login.body), { providers: ["github", "google"], pairing: false })
   assert.equal(

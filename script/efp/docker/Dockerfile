@@ -18,7 +18,8 @@ RUN bun --no-env-file --no-install script/efp/docker/build.ts \
     && chgrp node dist/efp-web/current.json && chmod 0440 dist/efp-web/current.json \
     && npm run build:workflow \
     && test -s packages/app/efp-workflow/dist/index.html \
-    && install -m 0755 script/efp/docker/pair.mjs /usr/local/bin/efp-pair
+    && install -m 0755 script/efp/docker/pair.mjs /usr/local/bin/efp-pair \
+    && install -m 0755 script/efp/docker/web-status.mjs /usr/local/bin/efp-web-status
 ENV NODE_ENV=production HOME=/data XDG_DATA_HOME=/data/share XDG_STATE_HOME=/data/state XDG_CONFIG_HOME=/data/config \
     XDG_CACHE_HOME=/data/cache TMPDIR=/tmp GIT_TERMINAL_PROMPT=0 OPENCODE_DISABLE_AUTOUPDATE=1
 USER node

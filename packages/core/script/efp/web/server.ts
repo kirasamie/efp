@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { link, lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve } from "node:path"
@@ -7,7 +7,7 @@ import { parseArgs } from "node:util"
 import type { EfpWebHistory } from "@opencode/schema/efp-web"
 import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
 import { createWebAccess } from "./access"
-import { composeWebChannel } from "./compose-channel"
+import { clientIdentity, composeWebChannel } from "./compose-channel"
 import { createOAuth } from "./oauth"
 import { oauthClients } from "./oauth-identity"
 import { savedClients } from "./oauth-store"
@@ -220,14 +220,20 @@ async function start() {
     const oauth = createOAuth(origin, access.grant, undefined, operator ?? oauthClients(origin, saved))
     const pairing = !input.remote || !oauth.providers.length
     if (input.container) {
+      const boot = randomUUID()
       // Compose publishes the gateway only on loopback. Never print a pairing secret to container logs.
       control = Bun.serve({
         unix: "/tmp/efp-control.sock",
         development: false,
         maxRequestBodySize: 1024,
-        fetch(request) {
+        async fetch(request) {
           if (request.method !== "POST" || request.body) return new Response(null, { status: 403 })
           const path = new URL(request.url).pathname
+          if (path === "/client") {
+            const status = feed ? await feed.status() :
+              { ...clientIdentity(await bundled.current()), channel: "disabled", selected: null }
+            return Response.json({ ...status, boot, server: process.env.EFP_REVISION })
+          }
           if (path === "/pair") return pairing ? new Response(access.issue()) : new Response(null, { status: 403 })
           if (path !== "/revoke") return new Response(null, { status: 404 })
           access.revokeAll()

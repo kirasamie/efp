@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -103,6 +104,25 @@ jobs:
           export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
           export EFP_WEB_OPERATOR_INPUT=1 EFP_WORKFLOW_OPERATOR_INPUT=1
           node script/efp/docker-verify.mjs access
+      - name: Check the live Web build and rollback on the restored server
+        if: github.event_name == 'pull_request'
+        env:
+          WEB_CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          export PATH="$RUNNER_TEMP/efp-tools/node_modules/.bin:$PATH"
+          export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
+          export COMPOSE_FILE=compose.yaml:compose.web-updates.yaml
+          test "$(git rev-parse HEAD^2)" = "$WEB_CANDIDATE"
+          git worktree add --quiet --detach "$RUNNER_TEMP/web-candidate" "$WEB_CANDIDATE"
+          (
+            cd "$RUNNER_TEMP/web-candidate"
+            bun install --frozen-lockfile --ignore-scripts --filter @opencode/app --filter @opencode/core
+            npm run build:efp:web -- --stage
+            cd "dist/efp-web/releases/$WEB_CANDIDATE"
+            zip -q -X -D -r "$RUNNER_TEMP/client.zip" .
+          )
+          docker compose up -d --no-build --no-deps --wait --wait-timeout 180 web
+          bun --no-env-file --no-install .github/scripts/efp-compose-rollout.mjs
       - name: Verify the owner-only HTTPS origin on loopback
         run: |
           export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"

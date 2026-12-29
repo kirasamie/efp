@@ -75,6 +75,17 @@ async function verified(root: string, item: Archive) {
   return bytes
 }
 
+/** Operator diagnostics must not report a live but no longer restartable cached client as delivered. */
+export async function inspectComposePointer(root: string) {
+  const choice = await readComposePointer(root)
+  if (!choice) return
+  if (choice.current) await verified(root, choice.current)
+  if (choice.previous) await verified(root, choice.previous)
+  if (JSON.stringify(await readComposePointer(root)) !== JSON.stringify(choice))
+    throw new Error("Web feed changed")
+  return choice
+}
+
 /** The gateway serves a private verified snapshot and never resolves asset paths against the host mount. */
 export async function loadComposeBuild(root: string, item: Archive) {
   const bytes = await verified(root, item)
@@ -139,7 +150,12 @@ async function switchTo(current: Archive | null, previous?: Archive | null, conf
     await unlink(temp)
     throw error
   }
-  return { revision: current?.revision ?? "bundled", previous: previous === null ? "bundled" : previous?.revision }
+  const expected = current ? current.revision + " " + current.manifest : "bundled"
+  return {
+    revision: current?.revision ?? "bundled",
+    previous: previous === null ? "bundled" : previous?.revision,
+    checkCommand: "docker compose exec -T web efp-web-status " + expected,
+  }
 }
 
 /** Called only after checking both GitHub artifacts. No tokens or reports enter the read-only mount. */

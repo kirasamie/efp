@@ -1,9 +1,14 @@
-import { loadComposeBuild, readComposePointer } from "./compose-feed"
+import { inspectComposePointer, loadComposeBuild, readComposePointer } from "./compose-feed"
 import { type openWebChannel, serveWebBuild } from "./release"
 
 type Channel = Awaited<ReturnType<typeof openWebChannel>>
 type Item = NonNullable<Awaited<ReturnType<typeof readComposePointer>>>["current"]
 type Snapshot = Awaited<ReturnType<typeof loadComposeBuild>> & { readers: number; retired: boolean }
+
+/** A host-side pointer alone cannot prove which snapshot the gateway serves. Expose identifiers only. */
+export function clientIdentity(build: Awaited<ReturnType<Channel["current"]>>, generation = 0) {
+  return { revision: build.revision, manifest: build.manifest, index: build.files["index.html"], generation }
+}
 
 async function discard(snapshot: Snapshot) {
   snapshot.retired = true
@@ -17,6 +22,7 @@ export async function composeWebChannel(bundled: Channel, root: string) {
   let active: Snapshot | undefined
   let cache = new Map<string, Snapshot>()
   let installed = ""
+  let generation = 0
   let failure: { key: string; until: number } | undefined
   let loading: Promise<void> | undefined
 
@@ -61,6 +67,7 @@ export async function composeWebChannel(bundled: Channel, root: string) {
       if (previous) next.set(previous.build.revision, previous)
       if (JSON.stringify(await readComposePointer(root)) !== key) throw new Error("Web feed changed")
       const prior = cache
+      if (active !== current || (!incomplete && installed !== key)) generation++
       active = current
       cache = next
       installed = incomplete ? "" : key
@@ -81,6 +88,20 @@ export async function composeWebChannel(bundled: Channel, root: string) {
   await current()
   return {
     current,
+    async status() {
+      const build = await current()
+      const identity = clientIdentity(build, generation)
+      const pointer = await inspectComposePointer(root).catch(() => null)
+      if (!pointer) {
+        const empty = pointer === undefined && !installed && !active && !failure && generation === identity.generation
+        return { ...identity, channel: empty ? "empty" : "unavailable", selected: null }
+      }
+      const desired = pointer.current ?? fallback
+      const matches = generation === identity.generation &&
+        build === (active?.build ?? fallback) && build.revision === desired.revision &&
+        build.manifest === desired.manifest && installed === JSON.stringify(pointer)
+      return { ...identity, channel: matches ? "ready" : "unconfirmed", selected: pointer.current?.revision ?? "bundled" }
+    },
     async serve(request: Request, pathname: string) {
       const name = decodeURIComponent(pathname.slice(1))
       const id = name.match(/^_assets\/([a-f0-9]{40})\//)?.[1]
