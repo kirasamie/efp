@@ -29,7 +29,7 @@ const invalid = Effect.fail<ProviderFailure>("invalid-input")
 export const makePool = Effect.fnUntraced(function* (
   slots: readonly DesktopProvider.Service["Service"][],
   store: RoutingStore,
-  control?: { readonly ledger: BudgetLedger; readonly confirm: MediaHost["confirm"] },
+  control?: { readonly ledger: BudgetLedger; readonly confirm: MediaHost["confirm"]; readonly video?: MediaHost["video"] },
 ) {
   // Four broker calls may run in parallel. Mutations wait for admissions already in progress.
   const gate = yield* Semaphore.make(4)
@@ -123,6 +123,14 @@ export const makePool = Effect.fnUntraced(function* (
     probe: (revision, modelId) => lookup(revision).pipe(Effect.flatMap(s => s.probe(revision, modelId))),
     refreshCatalogIfDue: Effect.forEach(slots, service =>
       service.refreshCatalogIfDue.pipe(Effect.catch(() => Effect.void)), { discard: true }),
+    receiveVideo: (revision, receipt) => gate.withPermit(Effect.gen(function* () {
+      const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
+      if (current.directory.revision !== revision) return false
+      return yield* Effect.try({
+        try: () => control?.video?.received(receipt) === true,
+        catch: (): MediaFailure => "unconfirmed",
+      })
+    })),
     // Pin the whole directory through consent and dispatch. A different chat provider may own the turn.
     media: (revision, input, signal, confirm) => gate.withPermit(Effect.gen(function* () {
       const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
@@ -132,7 +140,8 @@ export const makePool = Effect.fnUntraced(function* (
       const target = targets.length === 1 ? targets[0] : undefined
       const run = target && slots[target.slot]?.media
       if (!target || !run) return yield* Effect.fail<MediaFailure>("not-configured")
-      if (current.budget) {
+      // A retrieval can only consume a previously sealed ticket, even with no remaining chat budget.
+      if (current.budget && !input.resume) {
         if (!control) return yield* Effect.fail<MediaFailure>("budget-blocked")
         return yield* budgetedMedia(control.ledger, current.budget, run, target.profile.revision, input, signal,
           confirm ?? control.confirm)

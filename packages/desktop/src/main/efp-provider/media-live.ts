@@ -60,24 +60,27 @@ async function ask(parent: BrowserWindow, { input, usd, model, settings }: Media
 
   if (source?.isEmpty()) return false
   const title = nativeT("desktop.efpMedia.title")
-  const message = nativeT(captions[input.operation], { usd })
+  const message = input.resume ? nativeT("desktop.efpMedia.resume") : nativeT(captions[input.operation], { usd })
   const file = input.path ? nativeT("desktop.efpMedia.source", { path: input.path }) : nativeT("desktop.efpMedia.noSource")
 
   const detail = [
     veniceOrigin,
     model + " · " + input.effort + " · " + settings,
     nativeT("desktop.efpMedia.context", { project: input.project, session: input.session }),
-    file,
-    nativeT("desktop.efpMedia.notice"),
-    "",
-    nativeT("desktop.efpMedia.instruction"),
-    JSON.stringify(input.instruction),
+    ...(input.resume ? [nativeT("desktop.efpMedia.resumeNotice", { usd })] : [
+      file,
+      nativeT("desktop.efpMedia.notice"),
+      "",
+      nativeT("desktop.efpMedia.instruction"),
+      JSON.stringify(input.instruction),
+    ]),
   ].join("\n")
 
   const result = await dialog.showMessageBox(parent, {
     type: "question", title, message, detail,
     ...(source && { icon: source.resize(source.getSize().width >= source.getSize().height ? { width: 96 } : { height: 96 }) }),
-    buttons: [nativeT("desktop.efpMedia.cancel"), nativeT("desktop.efpMedia.send", { usd })],
+    buttons: [nativeT("desktop.efpMedia.cancel"),
+      input.resume ? nativeT("desktop.efpMedia.retrieve") : nativeT("desktop.efpMedia.send", { usd })],
     noLink: true, cancelId: 0, defaultId: 0, signal,
   })
 

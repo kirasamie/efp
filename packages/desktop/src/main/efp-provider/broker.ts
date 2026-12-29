@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises"
 
 import { Effect, Exit, Redacted, Schema } from "effect"
 import { DesktopProvider } from "./service"
-import { decodeMediaRequest, type MediaFailure, type MediaHost } from "./media"
+import { decodeMediaRequest, decodeVideoReceipt, type MediaFailure, type MediaHost } from "./media"
 
 const maxRequestBytes = 1024 * 1024
 const maxResponseBytes = 8 * 1024 * 1024
@@ -113,6 +113,15 @@ export const openModelBroker = Effect.fnUntraced(function* (confirm?: MediaHost[
       const content = await requestBody(request, controller.signal, limit)
       if (content === undefined) return reply(response, 413, "request-too-large")
       if (media) {
+        const receipt = decodeVideoReceipt(content)
+        if (receipt) {
+          if (!provider.receiveVideo) return mediaError(response, "not-configured")
+          const saved = await Effect.runPromiseExit(provider.receiveVideo(revision, receipt), { signal: controller.signal })
+          if (!Exit.isSuccess(saved) || !saved.value) return mediaError(response, "unconfirmed")
+          response.writeHead(204, { "Cache-Control": "no-store" })
+          response.end()
+          return
+        }
         const input = decodeMediaRequest(content)
         if (!input) return mediaError(response, "invalid-input")
         if (!provider.media) return mediaError(response, "not-configured")
@@ -226,6 +235,7 @@ function mediaError(response: ServerResponse, code: MediaFailure) {
     "invalid-input": 400, "cancelled": 403, "not-configured": 409, "stale-profile": 409,
     "already-requested": 409, "rejected": 422, "busy": 429, "rate-limited": 429,
     "unavailable": 503, "unconfirmed": 502, "budget-blocked": 422,
+    "video-pending": 409, "video-missing": 404,
   }
   if (response.writableEnded || response.destroyed) return
   response.setHeader("X-EFP-Media-Error", code)

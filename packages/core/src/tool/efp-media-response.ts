@@ -15,6 +15,8 @@ const errors = new Set([
   "busy",
   "rate-limited",
   "rejected",
+  "video-pending",
+  "video-missing",
 ])
 
 /** Scope bound by Core for the local consent dialog. Desktop must omit both fields upstream. */
@@ -27,6 +29,18 @@ interface Request {
   readonly path: string
   readonly image: string
   readonly job: string
+  readonly resume?: true
+}
+
+/** Acknowledge one verified local video without replaying any part of the generation request. */
+export async function acknowledgeVideo(
+  media: EfpDesktopMedia,
+  { project, session, job }: Pick<Request, "project" | "session" | "job">,
+  received: string,
+) {
+  const response = await media(JSON.stringify({ project, session, job, received }), AbortSignal.timeout(5_000))
+  await response.body?.cancel().catch(() => undefined)
+  return response.status === 204
 }
 
 /** Limit streamed data independently of content-length, including decoded transfer encodings. */
@@ -50,6 +64,9 @@ async function collect(body: ReadableStream<Uint8Array>, limit: number) {
 
 /** Accept only known broker failures or verified media. Never return response text to the coding model. */
 export async function exchange(media: EfpDesktopMedia, request: Request, signal: AbortSignal) {
+  if (request.resume && (request.operation !== "video" || request.effort !== "standard" ||
+      request.path || request.image || request.instruction)) return { error: "invalid-input" }
+  if (!request.resume && !request.instruction.trim()) return { error: "invalid-input" }
   const response = await media(JSON.stringify(request), signal)
   const headers = response.headers
   if (response.status !== 200 || !response.body) {

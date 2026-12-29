@@ -6,6 +6,7 @@ import { Effect, Option, Schema } from "effect"
 import { BudgetBlock, budgetFailure, type BudgetContext, type BudgetLedger, type Charge } from "./budget-ledger"
 import { completionFrames } from "./broker-response"
 import type { MediaFailure, MediaHost, MediaOperation } from "./media"
+import type { VideoSettlement } from "./video-recovery"
 
 export type CompletionFailure = ProviderFailure | WorkflowBudgetFailure
 type Entry = ReturnType<BudgetLedger["reserve"]>
@@ -182,9 +183,10 @@ export const budgetedMedia = Effect.fnUntraced(function* (
   let entry: Entry | undefined
   let micros = 0
   let denied = false
-  const consent: MediaHost["confirm"] = async (proposal, pending) => {
+  const consent: MediaHost["confirm"] = async (proposal, pending, beforeReserve) => {
     if (entry || denied || signal.aborted || pending.aborted) return false
     if (!await confirm(proposal, pending) || signal.aborted || pending.aborted) return false
+    beforeReserve?.()
     try {
       micros = scaled(proposal.usd, 1_000_000, conversion)
       entry = ledger.reserve({ session: input.session }, policy, micros)
@@ -194,12 +196,16 @@ export const budgetedMedia = Effect.fnUntraced(function* (
       return false
     }
   }
-  return yield* run(revision, input, signal, consent).pipe(
+  const settle: VideoSettlement = (usd, record) => {
+    if (!entry || scaled(usd, 1_000_000, conversion) !== micros) throw new BudgetBlock("budget-unknown")
+    entry.finish({ micros, input: 0, output: 0 }, record)
+  }
+  // An accepted video job has already consumed its quote. Retrieving the MP4 must not reserve it again.
+  return yield* run(revision, input, signal, consent, input.operation === "video" ? settle : undefined).pipe(
     Effect.mapError(error => denied ? "budget-blocked" as const : error),
     Effect.flatMap(result => Effect.try({
       try: () => {
-        if (!entry || scaled(result.usd, 1_000_000, conversion) !== micros) throw new BudgetBlock("budget-unknown")
-        entry.finish({ micros, input: 0, output: 0 })
+        settle(result.usd)
         return result
       },
       catch: (): MediaFailure => "budget-blocked",

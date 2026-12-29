@@ -133,25 +133,29 @@ export function budgetLedger(database: BudgetDatabase) {
     }))
 
     /** Finalization is idempotent on scope exit and never refunds an unconfirmed dispatch. */
-    let done = false
-    const finish = (charge?: Charge) => {
-      if (done) return
+    let done: "settled" | "uncertain" | undefined
+    const finish = (charge?: Charge, record?: (db: DatabaseSync) => void) => {
+      // Vault encryption can finish after the caller was interrupted. Only a verified video ticket
+      // may resolve this exact owner's uncertain reservation, in the same commit as the ticket itself.
+      if (done && !(done === "uncertain" && record)) return
       const valid = charge && [charge.micros, charge.input, charge.output].every(value => Number.isSafeInteger(value) && value >= 0)
       const settled = charge && valid && charge.micros <= ceiling ? charge : undefined
       // If the write fails, this owner must not issue another reservation against stale state.
       try {
-        use(db => {
+        use(db => transaction(db, () => {
+          if (record && !settled) throw new BudgetBlock("budget-unknown")
           const updated = db.prepare(`UPDATE efp_budget_requests SET state=?, cost=?, input=?, output=?
-            WHERE id=? AND owner=? AND state='pending'`).run(settled ? "settled" : "uncertain",
-            settled?.micros ?? 0, settled?.input ?? 0, settled?.output ?? 0, id, owner)
+            WHERE id=? AND owner=? AND state=?`).run(settled ? "settled" : "uncertain",
+            settled?.micros ?? 0, settled?.input ?? 0, settled?.output ?? 0, id, owner, done ?? "pending")
           if (updated.changes !== 1) throw new BudgetBlock("budget-unavailable")
+          record?.(db)
           return true
-        })
+        }))
       } catch {
         writeFailed = true
         throw new BudgetBlock("budget-unavailable")
       }
-      done = true
+      done = settled ? "settled" : "uncertain"
     }
     return { finish }
   }

@@ -1,9 +1,11 @@
 import { setTimeout as wait } from "node:timers/promises"
+import { efpVeniceMedia } from "@opencode/schema/efp-desktop-runtime"
 import { validateImage, validateVideo } from "@opencode/util/efp-media-format"
 import { Effect, Option, Redacted, Schema } from "effect"
 import type { MediaAdapter, MediaFailure, MediaFetch, MediaHost, MediaInput, MediaResult } from "./media"
 import { outboundFrame } from "./media-frame"
 import { mediaPlan, mediaTarget, veniceOrigin } from "./media-venice-policy"
+import type { VideoRecovery, VideoSettlement } from "./video-recovery"
 
 const quote = Schema.decodeUnknownOption(Schema.Struct({ quote: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0)) }))
 
@@ -134,7 +136,7 @@ async function image(request: Request, plan: Extract<Plan, { kind: "image" }>, i
 }
 
 /** Queue exactly once. Only retrieval of the same ticket can repeat, never POST /video/queue. */
-async function video(request: Request, plan: Extract<Plan, { kind: "video" }>, input: MediaInput, signal: AbortSignal) {
+async function queueVideo(request: Request, plan: Extract<Plan, { kind: "video" }>, input: MediaInput) {
   const queued = await request("/video/queue", {
     ...plan.options,
     prompt: input.instruction,
@@ -145,18 +147,23 @@ async function video(request: Request, plan: Extract<Plan, { kind: "video" }>, i
   // This preset uses direct MP4 delivery. Never follow or forward an upstream download URL.
 
   if (!job || job.model !== plan.options.model || job.download_url != null) throw new MediaError("unconfirmed")
+  return job
+}
 
+async function retrieve(request: Request, model: string, queue: string, signal: AbortSignal, expires = Infinity) {
   for (let attempt = 0; attempt < 84; attempt++) {
-    if (attempt > 0) await wait(10_000, undefined, { signal })
+    if (attempt > 0) await wait(Math.min(10_000, Math.max(0, expires - Date.now())), undefined, { signal })
+    if (Date.now() >= expires) throw new MediaError("video-missing")
 
     const response = await request("/video/retrieve", {
-      model: job.model, queue_id: job.queue_id, delete_media_on_completion: false,
+      model, queue_id: queue, delete_media_on_completion: false,
     })
 
     if (typeOf(response) === "video/mp4") {
       const bytes = await read(response, 80_000_000)
 
-      if (!validateVideo(bytes)) throw new MediaError("unconfirmed")
+      if (Date.now() >= expires) throw new MediaError("video-missing")
+      if (!validateVideo(bytes) || bytes.includes(queue)) throw new MediaError("unconfirmed")
 
       return { type: "video/mp4" as const, bytes }
     }
@@ -167,6 +174,36 @@ async function video(request: Request, plan: Extract<Plan, { kind: "video" }>, i
   throw new MediaError("unconfirmed")
 }
 
+/** This path may only retrieve a sealed job. No catalog, new quote, prompt, source frame or second payment. */
+async function resume(
+  host: MediaHost,
+  input: MediaInput,
+  revision: string | undefined,
+  key: Redacted.Redacted<string>,
+  request: Request,
+  signal: AbortSignal,
+): Promise<MediaResult> {
+  const store = host.video
+  if (!store || !revision || input.operation !== "video" || input.path || input.image || input.instruction)
+    throw new MediaError("video-missing")
+  const saved = await store.load(input, revision).catch(() => undefined)
+  if (!saved) throw new MediaError("video-missing")
+  const { model, queue, usd, effort, expires } = saved.data
+  const settings = efpVeniceMedia[effort].video + " · 5s"
+  if (signal.aborted || !await host.confirm({ input: { ...input, effort }, model, usd, settings }, signal) || signal.aborted)
+    throw new MediaError("cancelled")
+  if (Date.now() >= expires) throw new MediaError("video-missing")
+  try {
+    const result = await retrieve(request, model, queue, signal, expires)
+    signal.throwIfAborted()
+    if (result.bytes.includes(Redacted.value(key))) throw new MediaError("unconfirmed")
+    store.delivered(saved.claim, input.job, result.bytes)
+    return { ...result, model, usd }
+  } catch {
+    throw new MediaError(Date.now() >= expires ? "video-missing" : "video-pending")
+  }
+}
+
 /** Inspect public capabilities, ask locally, then admit just one operation under the existing sealed key. */
 async function execute(
   host: MediaHost,
@@ -174,15 +211,20 @@ async function execute(
   key: Redacted.Redacted<string>,
   fetch: MediaFetch,
   signal: AbortSignal,
+  revision?: string,
+  queued?: VideoSettlement,
 ): Promise<MediaResult> {
   const secret = Redacted.value(key)
+  const request = transport(fetch, key, signal)
+  if (original.resume) return resume(host, original, revision, key, request, signal)
+  if (original.operation === "video" && host.video && !revision) throw new MediaError("stale-profile")
+  if (original.operation === "video" && host.video?.pending(original)) throw new MediaError("video-pending")
   const frame = original.image ? await outboundFrame(original.image).catch(() => undefined) : ""
   if (frame === undefined) throw new MediaError("invalid-input")
   const input = { ...original, image: frame }
   if ([input.instruction, input.path, input.project, input.session].some(value => value.includes(secret)) ||
       (input.image && Buffer.from(input.image, "base64").includes(secret))) throw new MediaError("invalid-input")
   const target = mediaTarget(input)
-  const request = transport(fetch, key, signal)
   const catalog = await request(`/models?type=${target.type}`)
   const plan = mediaPlan(target, await json(catalog, 4_194_304), input.instruction.length)
 
@@ -196,21 +238,44 @@ async function execute(
 
   if (!host.reserve(input.job, target.id, usd)) throw new MediaError("already-requested")
   let started = false
+  let recorded = false
+  const recovery = plan.kind === "video" ? host.video : undefined
+  let claim: ReturnType<VideoRecovery["claim"]>
+  const claimVideo = () => {
+    if (!recovery || claim) return
+    claim = recovery.claim(input)
+    if (!claim) throw new MediaError("video-pending")
+  }
 
   try {
-    if (!await host.confirm({ input, usd, model: target.id, settings: plan.settings }, signal) || signal.aborted)
+    if (!await host.confirm({ input, usd, model: target.id, settings: plan.settings }, signal, claimVideo) || signal.aborted)
       throw new MediaError("cancelled")
+    // With no budget the native dialog is the last boundary before committing the claim.
+    claimVideo()
+    if (claim && Date.now() >= claim.expires) throw new MediaError("cancelled")
     host.mark(input.job, "running")
     started = true
-    const result = plan.kind === "image" ? await image(request, plan, input) : await video(request, plan, input, signal)
+    const video = async (videoPlan: Extract<Plan, { kind: "video" }>) => {
+      const job = await queueVideo(request, videoPlan, input)
+      if (job.queue_id.includes(secret)) throw new MediaError("unconfirmed")
+      if (recovery && claim && revision) {
+        await recovery.record(claim, revision, job.model, input.effort, usd, job.queue_id, queued)
+        recorded = true
+      } else queued?.(usd)
+      return retrieve(request, job.model, job.queue_id, signal, claim?.expires)
+    }
+    const result = plan.kind === "image" ? await image(request, plan, input) : await video(plan)
     signal.throwIfAborted()
 
     if (result.bytes.includes(Redacted.value(key))) throw new MediaError("unconfirmed")
+    if (claim) recovery?.delivered(claim, input.job, result.bytes)
     host.mark(input.job, "succeeded")
 
     return { ...result, model: target.id, usd }
   } catch (error) {
-    const failure = error instanceof MediaError ? error.code : started ? "unconfirmed" : "cancelled"
+    const failure = recorded ? (claim && Date.now() >= claim.expires ? "video-missing" : "video-pending") :
+      error instanceof MediaError ? error.code : started ? "unconfirmed" : "cancelled"
+    if (claim && (!started || failure === "rejected" || failure === "rate-limited")) recovery?.abandon(claim)
     host.mark(input.job, failure)
     throw new MediaError(failure)
   }
@@ -220,8 +285,18 @@ async function execute(
 export function veniceMediaAdapter(host: MediaHost): MediaAdapter {
   return {
     origin: veniceOrigin,
-    run: (input, key, fetch, signal, confirm) => Effect.tryPromise({
-      try: scope => execute(confirm ? { ...host, confirm } : host, input, key, fetch, AbortSignal.any([scope, signal])),
+    run: (input, key, fetch, signal, confirm, revision, queued) => Effect.tryPromise({
+      try: async scope => {
+        const recovery = input.operation === "video" ? host.video : undefined
+        const leave = recovery?.enter(input)
+        if (recovery && !leave) throw new MediaError("busy")
+        try {
+          return await execute(confirm ? { ...host, confirm } : host, input, key, fetch,
+            AbortSignal.any([scope, signal]), revision, queued)
+        } finally {
+          leave?.()
+        }
+      },
       catch: (error): MediaFailure => error instanceof MediaError ? error.code : "unavailable",
     }),
   }

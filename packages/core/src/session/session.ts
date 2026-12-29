@@ -5,6 +5,7 @@ import { App } from "../app.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import type { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
+import { isEfpVideoResume } from "@opencode/schema/efp-desktop-runtime"
 import type { EfpModelPin } from "@opencode/schema/session-message"
 import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
@@ -177,6 +178,11 @@ export const make = Effect.fn("Session.make")(function* () {
         Effect.gen(function* () {
           const session = yield* get(sessionID)
           const messageID = input.id ?? SessionMessage.ID.create()
+          // A queue edit also uses prompt. Reject command text before admitting or replacing any item.
+          if ((app?.channel === "efp" || managedModels.active) &&
+            (isEfpVideoResume(input.text) ||
+              (typeof input.metadata?.displayText === "string" && isEfpVideoResume(input.metadata.displayText))))
+            return yield* new PromptConflictError({ sessionID, messageID })
           const admitted = yield* Effect.gen(function* () {
             const existing = yield* admission.reconcile({
               id: messageID,

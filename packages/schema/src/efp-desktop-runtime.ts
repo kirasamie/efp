@@ -9,6 +9,29 @@ export const efpVeniceMedia = {
 
 /** Compatibility alias for the original manual image-edit command, independent of chat model choice. */
 export const efpDesktopImageCommand = efpVeniceMedia.standard.edit
+/** Reserved for retrieving a previously accepted video in the current Build session. */
+export const efpDesktopVideoResumeCommand = "efp-video-resume"
+
+export function isEfpVideoResume(text: string) {
+  return text.trimStart().split(/\s/, 1)[0] === "/" + efpDesktopVideoResumeCommand
+}
+
+/** Closed set of path-free errors that the shared gateway may expose for this command. */
+export const efpVideoResumeErrors = {
+  pending: "Video still pending. Use /efp-video-resume manually later in this chat.",
+  missing: "No video is available to retrieve in this project and chat.",
+  scope: "Use the original top-level Desktop Build session after the current task finishes.",
+  arguments: "Use /efp-video-resume without arguments or attachments.",
+  cancelled: "Video retrieval was cancelled in Desktop.",
+  permission: "Video retrieval was denied. Check the session permissions.",
+  delivery: "MP4 saved in assets/efp. Desktop did not confirm delivery. Do not download it again.",
+} as const
+
+export function efpVideoResumeIssue(message: string) {
+  for (const key of ["pending", "missing", "scope", "arguments", "cancelled", "permission", "delivery"] as const) {
+    if (message === efpVideoResumeErrors[key]) return key
+  }
+}
 
 /** A bounded model identifier proposed by the approved Desktop profile. */
 export const EfpDesktopModelId = Schema.String.check(Schema.isPattern(/^[!-~]{1,256}$/))

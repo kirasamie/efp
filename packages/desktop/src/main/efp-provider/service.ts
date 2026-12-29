@@ -25,7 +25,7 @@ import { selectVerifiedEfforts, type VerifiedEffortCandidate } from "./effort-se
 import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
 import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
-import type { MediaAdapter, MediaFailure, MediaOperation } from "./media"
+import type { MediaAdapter, MediaFailure, MediaOperation, VideoReceipt } from "./media"
 import { BudgetBlock, type BudgetContext } from "./budget-ledger"
 import type { CompletionFailure } from "./budget"
 
@@ -97,6 +97,8 @@ export class Service extends Context.Service<
     readonly mediaOrigin?: string
     /** Perform one media operation without handing the key to the sidecar or renderer. */
     readonly media?: MediaOperation
+    /** Forget only a locally verified delivery. This operation never contacts the provider. */
+    readonly receiveVideo?: (revision: string, receipt: VideoReceipt) => Effect.Effect<boolean, MediaFailure>
     /** Replaces a profile and checks that a retained key stays at its saved destination. */
     readonly save: (input: ProviderSave) => Effect.Effect<ProviderProfile, ProviderFailure>
     /** Loads selectable model IDs from the saved API. */
@@ -500,7 +502,7 @@ export const make = Effect.gen(function* () {
 
     return Service.of({
       ...(deps.media && { mediaOrigin: deps.media.origin }),
-      media: (revision, input, signal, confirm) => Effect.gen(function* () {
+      media: (revision, input, signal, confirm, queued) => Effect.gen(function* () {
         const adapter = deps.media
 
         if (!adapter) return yield* Effect.fail<MediaFailure>("not-configured")
@@ -511,7 +513,7 @@ export const make = Effect.gen(function* () {
 
         if (!auth.key || auth.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
 
-        return yield* adapter.run(input, auth.key, deps.fetch, signal, confirm)
+        return yield* adapter.run(input, auth.key, deps.fetch, signal, confirm, revision, queued)
       }),
       verify: (revision) => configured(revision).pipe(Effect.flatMap(credential), Effect.asVoid),
       read: () => writes.withPermit(readProfile),

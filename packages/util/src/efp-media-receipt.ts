@@ -11,6 +11,7 @@ export type EfpImageInfo = typeof EfpImageInfo.Type
 
 const Warning = Schema.Literals([
   "size-changed", "aspect-changed", "transparency-lost", "transparency-unverified", "animated-source", "undo-unavailable",
+  "video-ack-unconfirmed",
 ])
 const Operation = Schema.Literals(["edit", "copy", "generate", "video"])
 
@@ -45,6 +46,7 @@ export const EfpMediaReceipt = Schema.Struct({
   if (!video && value.bytes > 20_000_000) return false
   const warnings = imageWarnings(value.operation, value.sourceImage, value.image)
   if (value.warnings.includes("undo-unavailable")) warnings.push("undo-unavailable")
+  if (video && value.warnings.includes("video-ack-unconfirmed")) warnings.push("video-ack-unconfirmed")
   if (value.operation === "copy" && value.warnings.includes("animated-source")) warnings.push("animated-source")
   if (value.warnings.length !== warnings.length || warnings.some((item) => !value.warnings.includes(item))) return false
   if (value.operation === "copy") {

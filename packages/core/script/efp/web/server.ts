@@ -12,6 +12,7 @@ import { savedClients } from "./oauth-store"
 import { desktopFrame } from "./desktop"
 import { webProfile } from "./migration/profile"
 import { createWorkspaceProxy } from "./proxy"
+import { videoCommandRoute } from "./policy"
 import { openWebChannel, webChannel } from "./release"
 import { startWebSidecar } from "./sidecar"
 
@@ -117,7 +118,7 @@ async function start() {
   let terminal: ReturnType<typeof createInterface> | undefined
   try {
     signal.throwIfAborted()
-    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization, signal })
+    const proxy = createWorkspaceProxy({ root, endpoint: cli.endpoint, authorization: cli.authorization, signal, desktop: !!broker })
     gateway = Bun.serve({
       hostname: input.container ? "0.0.0.0" : "127.0.0.1",
       port: input.port,
@@ -144,12 +145,13 @@ async function start() {
             if (broker && path.startsWith("/api/integration") && request.method !== "GET")
               return responseHeaders(new Response(null, { status: 403 }))
             const stream = path === "/api/event" && request.method === "GET"
-            if (stream) server.timeout(request, 0)
+            const recovery = !!broker && videoCommandRoute(request.method, path)
+            if (stream || recovery) server.timeout(request, 0)
             const remaining = Math.max(1, user.expires - Date.now())
             const signal = AbortSignal.any([
               request.signal,
               user.lease.signal,
-              AbortSignal.timeout(stream ? remaining : Math.min(60_000, remaining)),
+              AbortSignal.timeout(stream ? remaining : Math.min(recovery ? 920_000 : 60_000, remaining)),
             ])
             return responseHeaders(await proxy(new Request(request, { signal })))
           }
