@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { createHash, randomUUID } from "node:crypto"
-import { lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises"
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises"
 import { join, relative, resolve, sep } from "node:path"
 
 const Revision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))
@@ -30,6 +30,7 @@ const digest = (data: Uint8Array | string) => createHash("sha256").update(data).
 /** Trusted local deployment directory. No browser request chooses the root or the active build. */
 export const webChannel = resolve(import.meta.dir, "../../../../../dist/efp-web")
 const pointer = join(webChannel, "current.json")
+const lock = join(webChannel, ".switch")
 
 /** Validate the full build ID before constructing any path from operator or client input. */
 export const releasePath = (revision: string) => join(webChannel, "releases", parseRevision(revision))
@@ -76,7 +77,15 @@ async function readRelease(revision: string, expected?: string) {
     relative(await realpath(webChannel), await realpath(path)) !== join("releases", revision)
   )
     throw new Error("Web release outside channel")
-  const data = await readFile(join(path, "release.json"), "utf8")
+  return inspectWebBuild(path, revision, expected)
+}
+
+/** Match the manifest, entry point and every asset before accepting an extracted archive. */
+export async function inspectWebBuild(path: string, revision: string, expected?: string) {
+  const file = join(path, "release.json")
+  const stat = await lstat(file)
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4_194_304) throw new Error("Invalid Web manifest")
+  const data = await readFile(file, "utf8")
   const manifest = digest(data)
   if (expected && manifest !== expected) throw new Error("Unexpected Web manifest")
   const release = decodeManifest(data)
@@ -96,16 +105,92 @@ async function readRelease(revision: string, expected?: string) {
   return { path, html, scripts, files: actual, revision, protocol: release.protocol, manifest }
 }
 
-/** Atomically activate a complete local release. Rollback uses the same validation. */
-export async function activateRelease(revision: string) {
-  const { protocol, manifest } = await readRelease(revision)
-  // Only a previously activated build may supply old chunks after a gateway restart.
-  const prior = await readFile(pointer, "utf8").then(decodePointer).catch(() => undefined)
+/** A missing pointer is a first install. A malformed pointer must not erase the last rollback target. */
+async function priorRelease() {
+  const stat = await lstat(pointer).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  if (!stat) return
+  if (!stat.isFile() || stat.size > 4096) throw new Error("Invalid Web pointer")
+  return decodePointer(await readFile(pointer, "utf8"))
+}
+
+type Pointer = Awaited<ReturnType<typeof priorRelease>>
+
+/** Serialize manual and remote switches so a racing publisher cannot overwrite the rollback pointer. */
+async function switching<T extends object>(fn: (prior: Pointer) => Promise<T>) {
+  // mkdir acquires the lock in one step. No partially written lock file can survive a full disk.
+  await mkdir(lock, { mode: 0o700 })
+  let retainedLock = false
+  let result: T
+  try {
+    result = await fn(await priorRelease())
+  } finally {
+    await rmdir(lock).catch(() => { retainedLock = true })
+  }
+  return { ...result, ...(retainedLock ? { retainedLock: true as const } : {}) }
+}
+
+/** Health checks can take seconds. Reconfirm the source under the lock after all expensive local work. */
+async function replacePointer(prior: Pointer, revision: string, expected?: string, current?: () => Promise<boolean>) {
+  const { protocol, manifest } = await readRelease(revision, expected)
+  if (prior?.revision === revision && prior.manifest !== manifest)
+    throw new Error("Web revision is immutable")
   const previous = prior?.revision === revision ? prior.previous :
     prior && { revision: prior.revision, manifest: prior.manifest }
   const temp = join(webChannel, ".activate-" + randomUUID())
-  await writeFile(temp, JSON.stringify({ revision, protocol, manifest, previous }), { flag: "wx" })
-  await rename(temp, pointer)
+  const file = await open(temp, "wx", 0o600)
+  try {
+    try {
+      await file.writeFile(JSON.stringify({ revision, protocol, manifest, previous }))
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    if (current && !await current()) throw new WebSourceChanged()
+    await rename(temp, pointer)
+  } catch (error) {
+    await unlink(temp)
+    throw error
+  }
+  return { revision, previous: previous?.revision }
+}
+
+/** Atomically activate a complete build from the operator's local release set. */
+export async function activateRelease(revision: string) {
+  return switching(async prior => {
+    if (prior && prior.revision !== revision) await readRelease(prior.revision, prior.manifest)
+    return replacePointer(prior, revision)
+  })
+}
+
+/** Switch only to the last activated build, with its previously recorded digest. Works offline. */
+export async function rollbackRelease() {
+  return switching(async prior => {
+    if (!prior?.previous || prior.previous.revision === prior.revision) throw new Error("No earlier Web build")
+    const healthy = await readRelease(prior.revision, prior.manifest).then(() => prior, () => undefined)
+    return replacePointer(healthy, prior.previous.revision, prior.previous.manifest)
+  })
+}
+
+/** A release changed or disappeared between preview and the atomic switch. */
+export class WebSourceChanged extends Error {}
+
+/** Keep a validated previous release and never overwrite a local build with different contents. */
+export async function installWebBuild(stage: string, revision: string, manifest: string, current: () => Promise<boolean>) {
+  return switching(async prior => {
+    if (prior) await readRelease(prior.revision, prior.manifest)
+    const root = join(webChannel, "releases")
+    await mkdir(root, { recursive: true })
+    if (relative(await realpath(webChannel), await realpath(root)) !== "releases")
+      throw new Error("Invalid release root")
+    const target = releasePath(revision)
+    const existing = await lstat(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error
+    })
+    if (!existing) await rename(stage, target)
+    return replacePointer(prior, revision, manifest, current)
+  })
 }
 
 type Build = Awaited<ReturnType<typeof readRelease>>

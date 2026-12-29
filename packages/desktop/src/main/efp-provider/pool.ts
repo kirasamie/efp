@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto"
 import {
-  ProviderRouting, type ProviderFailure, type ProviderRoutingSave,
+  ProviderBudget, ProviderRouting, type ProviderFailure, type ProviderRoutingSave,
 } from "@opencode/schema/efp-desktop-provider"
 import { Effect, Option, Redacted, Schema, Semaphore } from "effect"
 import { DesktopProvider } from "./service"
 import { planRoutes, type Connection } from "./routes"
 import { normalizeBaseUrl } from "./model-policy"
-import type { MediaFailure } from "./media"
+import type { MediaFailure, MediaHost } from "./media"
+import type { BudgetLedger } from "./budget-ledger"
+import { budgetedChat, budgetedMedia, validBudget } from "./budget"
 
 /** Storage for authenticated user choices, independent of each provider's credential. */
 export interface RoutingStore {
@@ -17,6 +19,7 @@ export interface RoutingStore {
 const decodeRoutes = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
   generation: Schema.String,
   routing: ProviderRouting,
+  budget: Schema.optionalKey(ProviderBudget),
 })), { onExcessProperty: "error" })
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))
 const stale = Effect.fail<ProviderFailure>("stale-profile")
@@ -26,6 +29,7 @@ const invalid = Effect.fail<ProviderFailure>("invalid-input")
 export const makePool = Effect.fnUntraced(function* (
   slots: readonly DesktopProvider.Service["Service"][],
   store: RoutingStore,
+  control?: { readonly ledger: BudgetLedger; readonly confirm: MediaHost["confirm"]; readonly video?: MediaHost["video"] },
 ) {
   // Four broker calls may run in parallel. Mutations wait for admissions already in progress.
   const gate = yield* Semaphore.make(4)
@@ -46,9 +50,10 @@ export const makePool = Effect.fnUntraced(function* (
     const connections = yield* list
     const saved = yield* store.read()
     const state = saved ? Option.getOrUndefined(decodeRoutes(Redacted.value(saved))) : {
-      routing: { decision: {}, worker: {}, review: {} }, generation: "",
+      routing: { decision: {}, worker: {}, review: {} }, generation: "", budget: undefined,
     }
-    if (!state) return yield* Effect.fail<ProviderFailure>("storage-unavailable")
+    if (!state || (state.budget && (!control || !validBudget(state.budget))))
+      return yield* Effect.fail<ProviderFailure>("storage-unavailable")
     if (connections.length > 1 || saved) {
       for (const connection of connections) {
         const verify = slots[connection.slot]?.verify
@@ -57,7 +62,7 @@ export const makePool = Effect.fnUntraced(function* (
       }
     }
     return yield* Effect.try({
-      try: () => planRoutes(connections, state.routing, state.generation),
+      try: () => ({ ...planRoutes(connections, state.routing, state.generation), budget: state.budget }),
       catch: (): ProviderFailure => "invalid-input",
     })
   })
@@ -70,19 +75,36 @@ export const makePool = Effect.fnUntraced(function* (
     return service
   })
 
+  /** Receipts are only read for settings, not for each model request. They never enter provider metadata. */
+  const describe = (directory: ReturnType<typeof planRoutes>["directory"], budget?: ProviderBudget) =>
+    Effect.try({
+      try: () => budget && control ? { ...directory, budget, spending: control.ledger.recent(budget) } : directory,
+      catch: (): ProviderFailure => "storage-unavailable",
+    })
+
   const saveRouting = Effect.fnUntraced(function* (input: ProviderRoutingSave) {
     const current = yield* view
     if (input.expectedRevision !== current.directory.revision) return yield* stale
     const generation = randomUUID()
     const next = planRoutes(yield* list, input.routing, generation)
     if (!next.valid || !next.runtime) return yield* invalid
-    yield* store.write(Redacted.make(JSON.stringify({ generation, routing: input.routing })))
-    return next.directory
+    const budget = input.budget === undefined ? current.budget : input.budget ?? undefined
+    if (budget) {
+      if (!control || !validBudget(budget) ||
+          budget.rates.some(rate => !next.directory.models.some(model => model.id === rate.id)))
+        return yield* invalid
+      yield* Effect.try({ try: control.ledger.prepare, catch: (): ProviderFailure => "storage-unavailable" })
+    }
+    const encoded = JSON.stringify({ generation, routing: input.routing, budget })
+    if (Buffer.byteLength(encoded) > 8192) return yield* invalid
+    const result = yield* describe(next.directory, budget)
+    yield* store.write(Redacted.make(encoded))
+    return result
   })
 
   return DesktopProvider.Service.of({
     read: () => gate.withPermit(view.pipe(Effect.map(value => value.runtime))),
-    directory: () => gate.withPermit(view.pipe(Effect.map(value => value.directory))),
+    directory: () => gate.withPermit(view.pipe(Effect.flatMap(value => describe(value.directory, value.budget)))),
     saveRouting: input => exclusive(saveRouting(input)),
     save: input => exclusive(Effect.gen(function* () {
       const connections = yield* list
@@ -101,8 +123,16 @@ export const makePool = Effect.fnUntraced(function* (
     probe: (revision, modelId) => lookup(revision).pipe(Effect.flatMap(s => s.probe(revision, modelId))),
     refreshCatalogIfDue: Effect.forEach(slots, service =>
       service.refreshCatalogIfDue.pipe(Effect.catch(() => Effect.void)), { discard: true }),
+    receiveVideo: (revision, receipt) => gate.withPermit(Effect.gen(function* () {
+      const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
+      if (current.directory.revision !== revision) return false
+      return yield* Effect.try({
+        try: () => control?.video?.received(receipt) === true,
+        catch: (): MediaFailure => "unconfirmed",
+      })
+    })),
     // Pin the whole directory through consent and dispatch. A different chat provider may own the turn.
-    media: (revision, input, signal) => gate.withPermit(Effect.gen(function* () {
+    media: (revision, input, signal, confirm) => gate.withPermit(Effect.gen(function* () {
       const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
       if (current.directory.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
       const connections = yield* list.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
@@ -110,16 +140,29 @@ export const makePool = Effect.fnUntraced(function* (
       const target = targets.length === 1 ? targets[0] : undefined
       const run = target && slots[target.slot]?.media
       if (!target || !run) return yield* Effect.fail<MediaFailure>("not-configured")
-      return yield* run(target.profile.revision, input, signal)
+      // A retrieval can only consume a previously sealed ticket, even with no remaining chat budget.
+      if (current.budget && !input.resume) {
+        if (!control) return yield* Effect.fail<MediaFailure>("budget-blocked")
+        return yield* budgetedMedia(control.ledger, current.budget, run, target.profile.revision, input, signal,
+          confirm ?? control.confirm)
+      }
+      return yield* run(target.profile.revision, input, signal, confirm)
     })),
-    complete: (revision, modelId, body, signal) => gate.withPermit(Effect.gen(function* () {
+    complete: (revision, modelId, body, signal, context) => gate.withPermit(Effect.gen(function* () {
       const snapshot = yield* view
       if (snapshot.directory.revision !== revision) return yield* stale
       const target = snapshot.targets.get(modelId)
       const value = Option.getOrUndefined(decodeBody(body))
       if (!target || !value || value.model !== modelId) return yield* invalid
       const service = yield* lookup(target.revision)
-      return yield* service.complete(target.revision, target.modelId, JSON.stringify({ ...value, model: target.modelId }), signal)
+      const request = { ...value, model: target.modelId }
+      const send = (payload: string, admit?: () => void) =>
+        service.complete(target.revision, target.modelId, payload, signal, context, admit)
+      if (snapshot.budget) {
+        if (!control) return yield* Effect.fail("budget-unavailable" as const)
+        return yield* budgetedChat(control.ledger, snapshot.budget, context, target.id, request, send)
+      }
+      return yield* send(JSON.stringify(request))
     })),
   })
 })

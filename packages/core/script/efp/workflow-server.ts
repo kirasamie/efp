@@ -20,7 +20,7 @@ import type { ManualModels } from "./workflow/code-receipt"
 
 const decodeRegression = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String, report: Schema.Unknown }))
 
-/** Starts the loopback workflow service and owns the Effect runtime behind its routes. */
+/** Owns the Workflow runtime. Only the container entry point supplies a site and its request guard. */
 export function startWorkflowServer(
   port = 4318,
   deployedRevision = process.env.EFP_REVISION,
@@ -59,6 +59,11 @@ export function startWorkflowServer(
     researchProvider: process.env.EFP_RESEARCH_LIVE === "1" ? readProviderTextConnection(process.env) : undefined,
     githubPr: { repository: process.env.EFP_WORKFLOW_GITHUB_REPO ?? "" },
   },
+  site?: {
+    readonly hostname: "127.0.0.1" | "0.0.0.0"
+    /** Return a response for UI or denied requests. Only permitted API requests fall through. */
+    readonly handle: (request: Request, path: string) => Response | undefined
+  },
 ) {
   if (deployedRevision !== undefined && !/^[a-f0-9]{40}$/.test(deployedRevision))
     throw new Error("Invalid EFP_REVISION")
@@ -67,11 +72,13 @@ export function startWorkflowServer(
     dbPath: options.dbPath ?? join(Global.Path.data, "efp-workflow", "runs.sqlite"),
   })
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: site?.hostname ?? "127.0.0.1",
     port,
     maxRequestBodySize: 128 * 1024,
     async fetch(req, server) {
       const path = new URL(req.url).pathname
+      const local = site?.handle(req, path)
+      if (local) return local
       if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/code-execution$/.test(path)) server.timeout(req, 120)
       if (req.method === "POST" && /^\/api\/efp\/runs\/[^/]+\/provider-attempts$/.test(path)) {
         // Give the 30-second provider deadline time to return a typed receipt.
