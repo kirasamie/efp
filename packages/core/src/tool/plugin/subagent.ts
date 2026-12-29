@@ -11,6 +11,8 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
+import { isEfpReviewRequest } from "../../session/efp-review.js"
+import * as EfpVerification from "../../session/efp-verification.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -196,6 +198,8 @@ export const Plugin = {
               // owns the start, so the period cannot run before its boundary is registered.
               yield* context.progress({ sessionID: child.id, status: "running" })
 
+              const task = workerPin ? yield* EfpVerification.Current : undefined
+              const verify = task && !isEfpReviewRequest(input.prompt)
               const accepted = yield* sessions
                 .prompt({
                   sessionID: child.id,
@@ -204,6 +208,7 @@ export const Plugin = {
                       ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
                       : input.prompt,
                   efpDelegation: delegation,
+                  ...(workerPin ? { metadata: { efpAutoReview: !verify } } : {}),
                   ...(running && !delegation ? {} : { resume: false }),
                 })
                 .pipe(
@@ -232,10 +237,11 @@ export const Plugin = {
                 const last = messages.at(-1)
                 if (last?.type !== "assistant" || last.error)
                   return yield* new ToolFailure({ message: `${role} failed: ${child.id}` })
+                const answer = SubagentCompletion.truncate(SubagentCompletion.text(last), 8000)
                 return {
                   sessionID: child.id,
                   status: "completed" as const,
-                  output: SubagentCompletion.truncate(SubagentCompletion.text(last), 8000),
+                  output: verify ? EfpVerification.verifyWorker(messages, answer, task) : answer,
                 }
               }
 

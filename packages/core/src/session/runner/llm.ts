@@ -20,6 +20,7 @@ import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
 import { readEfpModelPin, sameEfpModelPin } from "../efp-model-pin.js"
 import { readEfpWorktree } from "../efp-worktree.js"
+import { taskFor } from "../efp-verification.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -304,6 +305,7 @@ const layer = Layer.effect(
             session: loaded.session,
             agent: loaded.agent.id,
             efpAuto: loaded.efpAuto,
+            efpTask: loaded.efpAuto ? taskFor(loaded.messages) : undefined,
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,

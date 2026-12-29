@@ -42,6 +42,7 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { compactRepeatedReads } from "./efp-read-context.js"
+import * as EfpVerification from "./efp-verification.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -86,6 +87,8 @@ export interface Prepared<Event = SessionRequest> {
 export interface Input {
   /** Taken from the trusted selection for this step, before applying extension hooks. */
   readonly efpAuto?: boolean
+  /** Original text for static examples. Excludes extension messages and explicit reviews. */
+  readonly efpTask?: string
   readonly session: SessionSchema.Info
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
@@ -320,7 +323,7 @@ export const layer = Layer.effect(
           )
         : model.fetch
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
-      const tools = input.tools ?? {
+      const tools: Tool.Snapshot = input.tools ?? {
         definitions: [],
         execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
       }
@@ -374,6 +377,8 @@ export const layer = Layer.effect(
           model.model.provider,
         ),
       )
+      const auto = managed && input.efpAuto && kind === "primary"
+      const task = auto && input.efpTask ? EfpVerification.prepare(input.efpTask, messages) : undefined
       const base = ai.request({
         model: model.model,
         http: {
@@ -393,8 +398,8 @@ export const layer = Layer.effect(
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
-        system: shaped.system,
-        messages: managed && input.efpAuto && kind === "primary" ? compactRepeatedReads(messages) : messages,
+        system: task ? [...shaped.system, SystemPart.make(EfpVerification.instructions)] : shaped.system,
+        messages: auto ? compactRepeatedReads(messages) : messages,
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,
@@ -489,6 +494,12 @@ export const layer = Layer.effect(
         // plugin tools do.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           tools.execute({ ...call, definitions: hooked }).pipe(
+            Effect.provideService(EfpVerification.Current, task),
+            Effect.map((outcome) => {
+              if (!task) return outcome
+              const name = hooked.get(call.call.name)?.name ?? call.call.name
+              return EfpVerification.verifyWrite(name, call.call.input, outcome, task)
+            }),
             Effect.catchCauseFilter(
               (cause) => {
                 const decline = cause.reasons
