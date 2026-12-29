@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 
 // CI runs this against fresh demo volumes, then recreates both containers without removing the volumes.
 const phase = process.argv[2]
-assert.ok(["before", "after", "restored", "access"].includes(phase), "Unknown Compose verification stage")
+assert.ok(["before", "after", "restored", "access", "binding"].includes(phase), "Unknown Compose verification stage")
 const stateFile = join(process.env.RUNNER_TEMP, "efp-compose-state.json")
 const web = "http://127.0.0.1:4319"
 const workflow = "http://127.0.0.1:4176"
@@ -180,7 +180,10 @@ async function verify() {
   console.log(`Compose ${phase}: both clients, pairing, session, file, Workflow run and Git branch verified`)
 }
 
-if (phase === "access") {
+if (phase === "binding") {
+  const { verifyBinding } = await import("./docker/verify-binding.mjs")
+  await verifyBinding({ compose, request, pair, web, location })
+} else if (phase === "access") {
   const { verifyAccess } = await import("./docker/verify-access.mjs")
   await verifyAccess({ compose, request, pair, workflow, web, client })
 } else await verify()

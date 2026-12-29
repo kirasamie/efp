@@ -22,7 +22,7 @@ const git = (...args) =>
     { cwd: root, encoding: "utf8" },
   ).trim()
 
-const inputs = ["package.json", "bun.lock", "bunfig.toml", "patches", "packages", "services", "script", "compose.yaml", "compose.web-updates.yaml", "compose.web-https.yaml"]
+const inputs = ["package.json", "bun.lock", "bunfig.toml", "patches", "packages", "services", "script", "compose.yaml", "compose.projects.yaml", "compose.web-updates.yaml", "compose.web-https.yaml"]
 const revision = git("rev-parse", "--verify", "HEAD")
 if (!/^[0-9a-f]{40}$/.test(revision) || git("status", "--porcelain", "--untracked-files=normal", "--", ...inputs))
   throw new Error("Commit changes to EFP build inputs before preparing the Compose snapshot.")

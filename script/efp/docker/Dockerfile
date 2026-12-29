@@ -27,11 +27,13 @@ RUN touch /data/.efp
 ENTRYPOINT ["/bin/sh","script/efp/docker/start.sh"]
 
 FROM runtime AS web
+ENV EFP_CONTAINER_SERVICE=web
 RUN test -r dist/efp-web/current.json && test ! -w dist/efp-web/current.json \
     && echo 'EFP Web local workspace' > /workspace/README.md
 CMD ["web"]
 
 FROM runtime AS workflow
+ENV EFP_CONTAINER_SERVICE=workflow
 # Only a new named volume receives this starter repository. A bind mount always hides it.
 RUN git init -q -b develop /workspace \
     && echo 'EFP Workflow local sandbox' > /workspace/README.md \

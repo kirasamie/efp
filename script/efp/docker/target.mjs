@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { localEnvironment, projectName } from "./engine.mjs"
+import { sameSource } from "./workspace.mjs"
 
 export const root = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)))
 
@@ -41,6 +42,8 @@ export function checkout() {
       "--porcelain",
       "--",
       "compose.yaml",
+      "compose.projects.yaml",
+      "compose.web-updates.yaml",
       "compose.web-https.yaml",
       "packages/app/src/runtime/platform/efp-web-origin.ts",
       "script/efp/dev.mjs",
@@ -53,9 +56,16 @@ export function checkout() {
 }
 
 /** docker exec inherits the container environment. Reject loader options and custom command overrides. */
-function verifyEnvironment(service, original, actual, preview, origin) {
+function verifyEnvironment(service, original, actual, preview, origin, projectMount) {
   const ordinary = preview && service === "workflow" && actual.includes("EFP_OPERATOR_INPUT=0")
   const expected = new Set([...original, ordinary ? "EFP_OPERATOR_INPUT=0" : "EFP_OPERATOR_INPUT=1"])
+  if (!expected.has("EFP_CONTAINER_SERVICE=" + service)) throw new Error()
+  if (projectMount?.Type === "bind") {
+    const prefix = "EFP_WORKSPACE_BIND="
+    const source = actual.find((item) => item.startsWith(prefix))
+    if (!source || !sameSource(source.slice(prefix.length), projectMount.Source)) throw new Error()
+    expected.add(source)
+  }
   if (service === "workflow") {
     const repo = actual.find((item) => item.startsWith("EFP_WORKFLOW_GITHUB_REPO="))
     if (!repo || !/^EFP_WORKFLOW_GITHUB_REPO=(?:[a-z0-9][a-z0-9-]{0,38}\/(?!\.{1,2}$)[a-z0-9_.-]{1,100})?$/i.test(repo))
@@ -151,7 +161,14 @@ export function target(docker, service, project, { preview = false, origin } = {
   )
     throw new Error()
   const original = JSON.parse(docker("image", "inspect", "--format", "{{json .Config.Env}}", image))
-  verifyEnvironment(service, original, variables, preview, origin)
+  verifyEnvironment(
+    service,
+    original,
+    variables,
+    preview,
+    origin,
+    mounts.find((mount) => mount.Destination === "/workspace"),
+  )
   for (const mount of mounts) {
     if (mount.Type === "tmpfs" && mount.Destination === "/tmp") continue
     if (service === "web" && mount.Destination === "/run/efp-web-updates" && mount.Type === "bind" && !mount.RW)

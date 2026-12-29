@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 umask 077
+node script/efp/docker/workspace-init.mjs "$@"
+unset EFP_WORKSPACE_BIND
+if [ "$1" = adopt-workspace ]; then exit 0; fi
 EFP_REVISION=$(cat /opt/efp/.revision)
 export EFP_REVISION
 case "$1" in

@@ -63,10 +63,13 @@ jobs:
           docker compose up -d --no-build --wait --wait-timeout 180
           docker compose exec -T web sh -ec 'test "$EFP_WEB_UPDATES" = 1 && test -r /run/efp-web-updates && test ! -w /run/efp-web-updates'
           node script/efp/docker-verify.mjs after
+      - name: Keep Web history and Workflow data with their original workspaces
+        run: |
+          docker compose stop --timeout 30
+          node script/efp/docker-verify.mjs binding
       - name: Back up offline and restore into a second Compose project
         run: |
           restored="${COMPOSE_PROJECT_NAME}-restored"
-          docker compose stop --timeout 30
           for service in web workflow; do
             docker image tag "${COMPOSE_PROJECT_NAME}-$service" "$restored-$service"
           done
@@ -137,5 +140,6 @@ jobs:
       - name: Remove only this runner's disposable project
         if: always()
         run: |
+          docker compose -p "${COMPOSE_PROJECT_NAME}-bound" down --volumes --timeout 30
           docker compose -p "${COMPOSE_PROJECT_NAME}-restored" down --volumes --timeout 30
           docker compose down --volumes --timeout 30
