@@ -41,11 +41,27 @@ jobs:
           docker compose down --timeout 30
           docker compose up -d --no-build --wait --wait-timeout 180
           node script/efp/docker-verify.mjs after
+      - name: Back up offline and restore into a second Compose project
+        run: |
+          restored="${COMPOSE_PROJECT_NAME}-restored"
+          docker compose stop --timeout 30
+          for service in web workflow; do
+            docker image tag "${COMPOSE_PROJECT_NAME}-$service" "$restored-$service"
+          done
+          node script/efp/docker/snapshot.mjs backup "$COMPOSE_PROJECT_NAME" "$RUNNER_TEMP/archive" "$RUNNER_TEMP/backup.key"
+          node script/efp/docker/snapshot.mjs restore "$restored" "$RUNNER_TEMP/archive" "$RUNNER_TEMP/backup.key"
+          export COMPOSE_PROJECT_NAME="$restored"
+          docker compose up -d --no-build --wait --wait-timeout 180
+          node script/efp/docker-verify.mjs restored
       - name: Service diagnostics
         if: failure()
         run: |
-          docker compose ps --all
-          docker compose logs --tail 35 --no-color
+          for project in "$COMPOSE_PROJECT_NAME" "${COMPOSE_PROJECT_NAME}-restored"; do
+            docker compose -p "$project" ps --all
+            docker compose -p "$project" logs --tail 35 --no-color
+          done
       - name: Remove only this runner's disposable project
         if: always()
-        run: docker compose down --volumes --timeout 30
+        run: |
+          docker compose -p "${COMPOSE_PROJECT_NAME}-restored" down --volumes --timeout 30
+          docker compose down --volumes --timeout 30

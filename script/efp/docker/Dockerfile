@@ -4,7 +4,7 @@ FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates ripgrep \
     && rm -rf /var/lib/apt/lists/* && ln -s bun /usr/local/bin/bunx \
-    && install -d -o node -g node -m 0700 /data /workspace
+    && install -d -o node -g node -m 0700 /data /workspace /snapshot
 WORKDIR /opt/efp
 ENV BUN_NO_ENV_FILE=1 HUSKY=0 ELECTRON_SKIP_BINARY_DOWNLOAD=1
 # git archive records the checkout SHA in its global tar header. No host .git or local env is copied.

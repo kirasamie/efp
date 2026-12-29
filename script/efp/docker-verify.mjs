@@ -6,7 +6,7 @@ import { join } from "node:path"
 
 // CI runs this against fresh demo volumes, then recreates both containers without removing the volumes.
 const phase = process.argv[2]
-assert.ok(phase === "before" || phase === "after", "Expected before or after")
+assert.ok(["before", "after", "restored"].includes(phase), "Expected before, after or restored")
 const stateFile = join(process.env.RUNNER_TEMP, "efp-compose-state.json")
 const web = "http://127.0.0.1:4319"
 const workflow = "http://127.0.0.1:4176"
@@ -111,8 +111,9 @@ async function verify() {
   assert.equal(health.revision, process.env.GITHUB_SHA)
   const { headers, scope } = await pair()
   const state = phase === "before" ? await create(headers, repository) : JSON.parse(await readFile(stateFile, "utf8"))
-  if (phase === "after") {
-    assert.equal(scope, state.scope)
+  if (phase !== "before") {
+    if (phase === "restored") assert.notEqual(scope, state.scope, "Restored browser drafts must be isolated")
+    else assert.equal(scope, state.scope)
     for (const id of containers) assert.ok(!state.containers.includes(id), "Container was not recreated")
   }
   assert.equal(repository.baseRevision, state.base)

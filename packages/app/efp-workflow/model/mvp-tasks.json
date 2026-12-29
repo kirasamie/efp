@@ -261,8 +261,9 @@
   {
     "id": "shared-workspace",
     "title": "W18 · Общий проект и сессии",
-    "detail": "На c6e29dea Desktop и Chrome увидели сессии друг друга через общий CLI. Осталось проверить продолжение диалога после перезапуска и изоляцию второго проекта.",
-    "status": "in-progress",
+    "detail": "Desktop и Chrome увидели общие сессии через один CLI на c6e29dea. На 4680b695 после перезапуска восстановлена история, проверены продолжение диалога и изоляция другого проекта с локальными ответами.",
+    "status": "done",
+    "evidence": "https://github.com/kirasamie/efp/pull/39",
     "scope": "later"
   },
   {
@@ -324,8 +325,9 @@
   {
     "id": "server-backup",
     "title": "W21 · Резервное копирование",
-    "detail": "Проверить восстановление SQLite на отдельной установке перед переносом сервера на VPS.",
-    "status": "planned",
+    "detail": "Локальная зашифрованная копия четырёх именованных томов. Проверка восстановления обеих SQLite, файла Web и Git-ветки в отдельном проекте Compose на той же ревизии.",
+    "status": "in-progress",
+    "evidence": "https://github.com/kirasamie/efp/pull/40",
     "scope": "later"
   },
   {
@@ -352,9 +354,10 @@
   },
   {
     "id": "docker",
-    "title": "W21 · Docker для серверной поставки",
-    "detail": "Ручной локальный Compose для EFP Web и Workflow. Отдельные тома проектов и профилей, проверка сохранённых файлов, сессий, задач и Git-веток после пересоздания в GitHub Actions. Публикация образов и удалённая установка отложены.",
-    "status": "in-progress",
+    "title": "W21 · Ручной Docker Compose",
+    "detail": "Оба клиента запущены на Linux в GitHub Actions. Файл, сессия Web, задача Workflow и её Git-ветка сохранились после удаления и пересоздания контейнеров. Публикация образов и удалённая установка отложены.",
+    "status": "done",
+    "evidence": "https://github.com/kirasamie/efp/actions/runs/52436289954",
     "scope": "later"
   },
   {
