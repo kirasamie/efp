@@ -19,8 +19,10 @@ const toArrayBuffer = (value: Uint8Array) =>
 
 export const api: ElectronAPI = {
   efpProvider: {
+    openLocalWeb: () => invoke("EfpOpenLocalWeb"),
     directory: () => invoke("EfpProviderDirectory"),
     saveRouting: (input) => invoke("EfpProviderSaveRouting", input),
+    agentProfiles: (input) => invoke("EfpProviderAgentProfiles", input),
     read: () => invoke("EfpProviderRead"),
     save: (input) => invoke("EfpProviderSave", input),
     activate: (revision) => invoke("EfpProviderActivate", { revision }),

@@ -48,7 +48,7 @@ export function gitWorkspaceLayer(root: string | undefined, baseBranch?: string)
       const fs = yield* FileSystem.FileSystem
 
       // Give Git its usual platform environment without provider credentials or parent Git overrides.
-      const excludedEnv = /^(?:GIT_|AI_API_KEY$|EFP_WORKFLOW_OPENCODE_PASSWORD$|EFP_LANGFUSE_(?:PUBLIC|SECRET)_KEY$)/i
+      const excludedEnv = /^(?:GIT_|(?:EFP_(?:DEVELOPER|REVIEWER)_)?AI_API_KEY$|EFP_WORKFLOW_OPENCODE_PASSWORD$|EFP_LANGFUSE_(?:PUBLIC|SECRET)_KEY$)/i
       const env = {
         ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !excludedEnv.test(key))),
         GIT_NO_LAZY_FETCH: "1",

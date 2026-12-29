@@ -1,5 +1,6 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
 import { untrack } from "solid-js"
+import { EFP_PROJECT_IMAGE } from "../tools/efp-media"
 import { timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "./detail"
 import { placeFactOf, scriptChangePaths, scriptFilePartID, type Fact, type PlaceFact } from "./facts"
 
@@ -155,6 +156,10 @@ function placeFact(fact: Placeable, detail: TimelineDetail, timeline: TimelineKi
 
   const setting = detail[category].placement
   const settled = fact.status !== "streaming" && fact.status !== "running"
+
+  // Keep the saved asset and its warnings actionable alongside the grouped work leading up to it.
+  if (fact.tool === EFP_PROJECT_IMAGE && fact.status === "completed" && setting !== "hidden")
+    return { category, placement: "separate", group: "part" }
 
   if (timeline === "current") {
     // The current timeline reads a call's own name, so v1 commands and patches keep their old rows.

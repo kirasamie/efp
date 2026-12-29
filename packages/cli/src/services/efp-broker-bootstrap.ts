@@ -23,6 +23,7 @@ const BootstrapLine = Schema.fromJsonString(
     autoModels: Schema.optionalKey(EfpDesktopAutoModels),
     autoWorkerModels: Schema.optionalKey(EfpDesktopAutoModels),
     autoReviewModels: Schema.optionalKey(EfpDesktopAutoModels),
+    chatOnly: Schema.optionalKey(Schema.Literal(true)),
   }),
 )
 const decodeLine = Schema.decodeUnknownOption(BootstrapLine, { onExcessProperty: "error" })
@@ -37,6 +38,7 @@ export interface EfpBrokerBootstrap {
   readonly autoModels?: EfpDesktopAutoModels
   readonly autoWorkerModels?: EfpDesktopAutoModels
   readonly autoReviewModels?: EfpDesktopAutoModels
+  readonly chatOnly?: true
 }
 
 /** Reports only the failure category, so input and credentials cannot leak through diagnostics. */

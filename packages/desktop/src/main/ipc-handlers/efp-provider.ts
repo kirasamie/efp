@@ -6,6 +6,7 @@ import { DesktopProvider } from "../efp-provider/service"
 import { activateProvider } from "../efp-provider/activate"
 import { IpcPortHandoff } from "../ipc-transport"
 import { BackgroundService } from "../service/background-service"
+import { localWebClient } from "../service/efp-web-window"
 import { getMainWindows } from "../windows"
 import { receivesPluginPort } from "../windows/security"
 import type { RpcContext } from "./context"
@@ -16,6 +17,7 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
     const handoff = yield* IpcPortHandoff
     const provider = yield* DesktopProvider.Service
     const background = yield* BackgroundService.Service
+    const openLocalWeb = localWebClient()
 
     const authorize = (context: RpcContext) =>
       Effect.suspend(() => {
@@ -32,11 +34,17 @@ export const efpProviderHandlers = EfpProviderRpcs.toLayer(
       })
 
     return EfpProviderRpcs.of({
+      EfpOpenLocalWeb: (_, context) => authorize(context).pipe(
+        Effect.andThen(Effect.tryPromise({ try: openLocalWeb, catch: () => "unavailable" as const })),
+      ),
       EfpProviderDirectory: (_, context) => authorize(context).pipe(
         Effect.flatMap(() => provider.directory?.() ?? Effect.fail("unavailable" as const)),
       ),
       EfpProviderSaveRouting: (input, context) => authorize(context).pipe(
         Effect.flatMap(() => provider.saveRouting?.(input) ?? Effect.fail("unavailable" as const)),
+      ),
+      EfpProviderAgentProfiles: (input, context) => authorize(context).pipe(
+        Effect.flatMap(() => provider.agentProfiles?.(input) ?? Effect.fail("unavailable" as const)),
       ),
       EfpProviderRead: (_, context) => authorize(context).pipe(
         Effect.flatMap(() => provider.read()),

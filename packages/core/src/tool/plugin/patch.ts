@@ -11,6 +11,7 @@ import { Environment } from "../../environment/index.js"
 import { Formatter } from "../../formatter.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileAccess } from "../../file-access.js"
+import { makeCodeRecorder } from "../../session/efp-media-undo.js"
 import { Patch } from "@opencode/util/patch"
 import { Permission } from "../../permission.js"
 import DESCRIPTION from "../patch.txt"
@@ -51,6 +52,7 @@ export const Plugin = {
   id: "opencode.tool.patch",
   effect: Effect.fn("PatchTool.Plugin")(function* (ctx: Context) {
     const access = yield* FileAccess.Service
+    const capture = yield* makeCodeRecorder(ctx, name)
     const fileMutation = yield* FileMutation.Service
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
@@ -250,6 +252,7 @@ export const Plugin = {
                 )
               }
 
+              const finish = capture && (yield* capture(context, [...revisions.values()]))
               yield* Effect.forEach(
                 prepared,
                 (change) =>
@@ -317,6 +320,8 @@ export const Plugin = {
                   }),
                 { discard: true },
               )
+              // A reread after an external formatter cannot prove which process wrote those bytes.
+              if (finish) yield* finish((target) => updates.get(FileAccess.key(target))?.content ?? undefined)
               const files = prepared.map((change) => {
                 if (change.type === "delete") return patchFile(change)
                 const target = change.type === "update" && change.moveTarget ? change.moveTarget : change.target

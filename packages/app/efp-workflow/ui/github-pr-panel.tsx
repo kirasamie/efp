@@ -1,6 +1,12 @@
-import type { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
+import {
+  WorkflowDeliveryRunId,
+  WorkflowGithubRepository,
+  confirmedPrCheck,
+  type WorkflowGithubPrRequest,
+  type WorkflowGithubPrSnapshot,
+} from "@opencode/schema/efp-github"
 import { uuid } from "@opencode/util/uuid"
-import { Effect, ManagedRuntime } from "effect"
+import { Effect, ManagedRuntime, Schema } from "effect"
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js"
 import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution } from "../model/code-execution-client"
 import { githubPrHttpLayer, inspectGithubPr } from "../model/github-pr-client"
@@ -26,6 +32,13 @@ const findings = {
 } satisfies Record<WorkflowGithubPrSnapshot["findings"][number]["state"], { text: string; badge: string }>
 
 const clock = new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" })
+
+/** The report reads a live snapshot and cannot attest to a previous CI result. */
+function reportStatus(snapshot: WorkflowGithubPrSnapshot) {
+  if (snapshot.merged && snapshot.state === "blocked" && snapshot.findings.every(item => item.state === "info"))
+    return { badge: "pending", text: "PR слит. Проверка открытого PR завершена." }
+  return states[snapshot.state]
+}
 
 /** Allows direct links to public GitHub pages and rejects other destinations. */
 function githubLink(value: string | null) {
@@ -54,7 +67,7 @@ export function GithubPrPanel(props: { runId: string }) {
   const liveStatus = createMemo(() => {
     const { pending, value } = view()
     if (pending) return "Проверяем PR…"
-    if (value) return states[value.state].text
+    if (value) return reportStatus(value).text
   })
   let controller: AbortController | undefined
 
@@ -152,7 +165,7 @@ export function GithubPrPanel(props: { runId: string }) {
               <div>
                 <dt>Результат</dt>
                 <dd>
-                  <span class={`badge ${states[value().state].badge}`}>{states[value().state].text}</span>
+                  <span class={`badge ${reportStatus(value()).badge}`}>{reportStatus(value()).text}</span>
                 </dd>
               </div>
               <Show when={value().headSha}>
@@ -211,9 +224,33 @@ function formatCheckedAt(value: number) {
   return Number.isFinite(date.getTime()) ? clock.format(date) : "Время неизвестно"
 }
 
+const isRepository = Schema.is(WorkflowGithubRepository)
+const isDeliveryRun = Schema.is(WorkflowDeliveryRunId)
+
+/** Build a read-only host command from the saved PR identity, never from transient form input. */
+function deliveryPreview(runId: string, receipt: CodeExecution | undefined, evidence: ReturnType<typeof publicationView>) {
+  if (!isDeliveryRun(runId) || receipt?.attemptId !== runId || receipt.humanReview?.decision !== "accept") return
+  const saved = receipt.publication
+  if (!saved || saved.snapshot.headSha !== saved.headSha) return
+  const { href } = evidence
+  const prefix = "https://github.com/"
+  const suffix = "/pull/" + saved.pullNumber
+  if (!href || href !== saved.snapshot.pullUrl || !href.startsWith(prefix) || !href.endsWith(suffix)) return
+  const repository = href.slice(prefix.length, -suffix.length)
+  if (!isRepository(repository)) return
+
+  const checkedAt = confirmedPrCheck(saved)
+  if (evidence.stage !== "passed" || !checkedAt) return
+  return {
+    command: `npm run sync:efp:web -- --repo ${repository} --workflow ${runId}`,
+    previous: saved.snapshot.merged ? checkedAt : undefined,
+  }
+}
+
 /** Refresh only on explicit request. The persisted receipt, not the transient inspection, drives the stage. */
 export function PublicationPanel(props: {
   runId: string
+  accepted: boolean
   receipt?: CodeExecution
   onReceipt: (receipt: CodeExecution) => void
 }) {
@@ -222,6 +259,11 @@ export function PublicationPanel(props: {
   const view = createMemo(() => routingRequestView(state()))
   const evidence = createMemo(() => publicationView(props.receipt))
   const publication = () => props.receipt?.humanReview?.decision === "accept" ? props.receipt.publication : undefined
+  const delivery = createMemo(() => {
+    if (props.accepted && !view().pending && !view().error) return deliveryPreview(props.runId, props.receipt, evidence())
+  })
+
+  const status = () => view().pending ? "Проверяем PR…" : evidence().text
 
   onCleanup(() => {
     setState((current) => transitionRoutingRequest(current, { type: "dispose" }))
@@ -266,7 +308,7 @@ export function PublicationPanel(props: {
   return (
     <section class="clarification-panel" aria-label="Последняя проверка PR">
       <h3>Последняя проверка PR</h3>
-      <p role="status">{view().pending ? "Проверяем PR…" : evidence().text}</p>
+      <p role="status">{status()}</p>
       <Show when={publication()}>{(saved) => (
         <>
           <dl>
@@ -293,6 +335,28 @@ export function PublicationPanel(props: {
           </button>
           <Show when={view().error}>
             <p role="alert" class="error-notice">Не удалось подтвердить обновление. Показана последняя сохранённая проверка.</p>
+          </Show>
+          <Show when={delivery()} keyed>
+            {(preview) => (
+              <details class="github-pr-delivery">
+                <summary>Поставка EFP Web</summary>
+                <Show when={preview.previous}>
+                  {(time) => <p>До слияния эта ревизия прошла проверку {formatCheckedAt(time())}.</p>}
+                </Show>
+                <p>
+                  После слияния в develop и проверок main выполни одну команду на хосте Workflow.
+                  Она покажет, вошла ли правка в сборку. Активная версия не изменится.
+                </p>
+                <p>Без Compose</p>
+                <code>{preview.command}</code>
+                <p>Для Compose на том же хосте</p>
+                <code>{preview.command + " --compose"}</code>
+                <p>
+                  Для установки добавь <code>--apply</code> и полный SHA проверенной версии main
+                  перед <code>--compose</code> или в конце команды без Compose. Данные проекта останутся на сервере.
+                </p>
+              </details>
+            )}
           </Show>
         </>
       )}</Show>

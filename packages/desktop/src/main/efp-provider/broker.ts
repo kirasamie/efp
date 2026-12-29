@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises"
 
 import { Effect, Exit, Redacted, Schema } from "effect"
 import { DesktopProvider } from "./service"
-import { decodeMediaRequest, type MediaFailure } from "./media"
+import { decodeMediaRequest, decodeVideoReceipt, type MediaFailure, type MediaHost } from "./media"
 
 const maxRequestBytes = 1024 * 1024
 const maxResponseBytes = 8 * 1024 * 1024
@@ -36,9 +36,17 @@ const TargetModel = Schema.Struct({
 })
 const decodeTarget = Schema.decodeUnknownOption(TargetModel)
 
-/** Opens a scoped loopback broker for one Desktop-owned sidecar. */
-export const startDesktopModelBroker = Effect.gen(function* () {
+/** Only the main process can bind a native confirmation host to this particular broker. */
+export const openModelBroker = Effect.fnUntraced(function* (confirm?: MediaHost["confirm"]) {
   const provider = yield* DesktopProvider.Service
+  return yield* openProviderBroker(provider, confirm)
+})
+
+/** Reuse the same authenticated transport in supervised Web without opening a native credential store. */
+export const openProviderBroker = Effect.fnUntraced(function* (
+  provider: Pick<DesktopProvider.Service["Service"], "complete" | "media" | "receiveVideo">,
+  confirm?: MediaHost["confirm"],
+) {
   const token = Redacted.make(randomBytes(32).toString("base64url"))
   const expected = Buffer.from("Bearer " + Redacted.value(token))
   let activeRequests = 0
@@ -113,10 +121,19 @@ export const startDesktopModelBroker = Effect.gen(function* () {
       const content = await requestBody(request, controller.signal, limit)
       if (content === undefined) return reply(response, 413, "request-too-large")
       if (media) {
+        const receipt = decodeVideoReceipt(content)
+        if (receipt) {
+          if (!provider.receiveVideo) return mediaError(response, "not-configured")
+          const saved = await Effect.runPromiseExit(provider.receiveVideo(revision, receipt), { signal: controller.signal })
+          if (!Exit.isSuccess(saved) || !saved.value) return mediaError(response, "unconfirmed")
+          response.writeHead(204, { "Cache-Control": "no-store" })
+          response.end()
+          return
+        }
         const input = decodeMediaRequest(content)
         if (!input) return mediaError(response, "invalid-input")
         if (!provider.media) return mediaError(response, "not-configured")
-        const result = await Effect.runPromiseExit(provider.media(revision, input, controller.signal), {
+        const result = await Effect.runPromiseExit(provider.media(revision, input, controller.signal, confirm), {
           signal: controller.signal,
         })
         if (response.writableEnded || response.destroyed) return
@@ -138,8 +155,17 @@ export const startDesktopModelBroker = Effect.gen(function* () {
       const selected = decodeTarget(JSON.parse(content))
       if (selected._tag === "None") return reply(response, 400, "invalid-request")
 
+      const session = request.headers["x-efp-session"]
+      const parent = request.headers["x-efp-parent"]
+      const root = request.headers["x-efp-root"]
+      const bound = request.headers["x-efp-model"]
+      // A project hook may replace the JSON after routing. Never send that body to another approved endpoint.
+      if ((bound !== undefined || session !== undefined || parent !== undefined || root !== undefined) && bound !== selected.value.model)
+        return reply(response, 400, "model-unavailable")
+      const context = typeof session === "string" && (parent === undefined || typeof parent === "string")
+        && (root === undefined || typeof root === "string") ? { session, parent, root } : undefined
       const result = await Effect.runPromiseExit(
-        provider.complete(revision, selected.value.model, JSON.stringify(selected.value), controller.signal),
+        provider.complete(revision, selected.value.model, JSON.stringify(selected.value), controller.signal, context),
         {
           signal: controller.signal,
         },
@@ -147,6 +173,7 @@ export const startDesktopModelBroker = Effect.gen(function* () {
       if (response.writableEnded || response.destroyed) return
       if (Exit.isFailure(result)) {
         const code = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error
+        if (code?.startsWith("budget-")) return reply(response, 422, code)
         if (code === "stale-profile" || code === "not-configured") return reply(response, 409, code)
         if (code === "invalid-input") return reply(response, 400, "model-unavailable")
         return reply(response, 502, "provider-unavailable")
@@ -190,6 +217,9 @@ export const startDesktopModelBroker = Effect.gen(function* () {
   }
 })
 
+/** The regular Desktop sidecar retains the original main-window consent policy. */
+export const startDesktopModelBroker = openModelBroker()
+
 /** Reads only a bounded JSON request, leaving the connection available for a 413 response. */
 async function requestBody(request: IncomingMessage, signal: AbortSignal, limit: number) {
   const pieces: Buffer[] = []
@@ -212,16 +242,27 @@ function mediaError(response: ServerResponse, code: MediaFailure) {
   const statuses = {
     "invalid-input": 400, "cancelled": 403, "not-configured": 409, "stale-profile": 409,
     "already-requested": 409, "rejected": 422, "busy": 429, "rate-limited": 429,
-    "unavailable": 503, "unconfirmed": 502,
+    "unavailable": 503, "unconfirmed": 502, "budget-blocked": 422,
+    "video-pending": 409, "video-missing": 404,
   }
   if (response.writableEnded || response.destroyed) return
   response.setHeader("X-EFP-Media-Error", code)
   reply(response, statuses[code], code)
 }
 
+// A local policy refusal must not open the upstream billing dialog or trigger a provider retry.
+const budgetMessages = new Map([
+  ["budget-pricing", "EFP requires a saved text rate for this model. Check AI API settings and remove non-text attachments."],
+  ["budget-history", "EFP could not match this chat to the saved budget. Check the original chat and currency."],
+  ["budget-context", "The request and output limit exceed the configured context window. Shorten the request or check the model limits."],
+  ["budget-exhausted", "The remaining chat budget cannot cover the next request. Review the spending limit for this conversation."],
+  ["budget-unknown", "A previous request has no confirmed usage. EFP has kept its reservation. Check the provider before continuing."],
+  ["budget-unavailable", "EFP could not confirm the saved budget. Check local storage before continuing."],
+])
+
 /** Reports only normalized error codes and never includes upstream error text. */
 function reply(response: ServerResponse, status: number, code: string) {
   if (response.writableEnded || response.destroyed) return
   response.writeHead(status, { "Content-Type": "application/json", Connection: "close", "Cache-Control": "no-store" })
-  response.end(JSON.stringify({ error: { code, message: code } }))
+  response.end(JSON.stringify({ error: { code, message: budgetMessages.get(code) ?? code } }))
 }

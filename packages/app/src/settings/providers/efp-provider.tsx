@@ -5,7 +5,7 @@ import {
   type ProviderDirectory,
   type ProviderModel,
   type ProviderProfile,
-  type ProviderRouting,
+  type ProviderRoutingSave,
 } from "@opencode/schema/efp-desktop-provider"
 import {
   EfpDesktopModelId,
@@ -30,6 +30,8 @@ import { acceptProviderCatalogSnapshot, selectProviderCatalogModels, type LivePr
 import { initializeAutoSettings } from "./efp-auto-setup"
 import { venice } from "./efp-provider-presets"
 import { EfpProviderMedia } from "./efp-provider-media"
+import { createAgentProfileEditor } from "./efp-agent-profiles"
+import { createProviderBudgetDraft } from "./efp-provider-budget"
 import { EfpProviderRouting } from "./efp-provider-routing"
 
 const errorKeys = {
@@ -102,10 +104,33 @@ export function EfpProviderSettings(props: {
   const [snapshot, setSnapshot] = createSignal<ProviderCatalogSnapshot>()
   const [snapshotCheckedAt, setSnapshotCheckedAt] = createSignal(0)
   const [invalidRevision, setInvalidRevision] = createSignal<string>()
+  const [staleDirectory, setStaleDirectory] = createSignal<string>()
   const [actionState, setActionState] = createSignal<ProviderSettingsState>({ type: "idle" })
 
   const dispatch = (event: Parameters<typeof transitionProviderSettings>[1]) =>
     setActionState((current) => transitionProviderSettings(current, event))
+
+  const budget = createProviderBudgetDraft(directory, () => dispatch({ type: "reset" }))
+  const agents = createAgentProfileEditor((input, receive) => {
+    // Share the settings action lock with connection edits, calibration and routing saves.
+    void perform(async (attempt) => {
+      const current = directory()
+      const request = props.api.agentProfiles
+      if (!current || current.revision !== input.expectedRevision || !request || invalidated()) return
+
+      const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)])
+      const expired = new Promise<undefined>((resolve) => deadline.addEventListener("abort", () => resolve(undefined), { once: true }))
+      const result = await Promise.race([request(input).catch(providerFailure), expired])
+      const state = actionState()
+      if (state.type !== "pending" || state.attempt !== attempt || directory() !== current || invalidated()) return
+      if (result === "stale-profile") {
+        setStaleDirectory(current.revision)
+        return
+      }
+      if (typeof result === "string") throw result
+      receive(result)
+    })
+  })
 
   const busy = () => actionState().type === "pending"
 
@@ -309,6 +334,25 @@ export function EfpProviderSettings(props: {
     return result.profile
   }
 
+  /** A connection refresh may replace the routing panel, but only a routing save commits budget edits. */
+  function installDirectory(next: ProviderDirectory | undefined, connectionEdit = false) {
+    const preserve = connectionEdit && budget.review().edited
+    batch(() => {
+      setDirectory(next)
+      budget.sync(preserve)
+    })
+  }
+
+  /** Serialize a read-only spending refresh with connection edits and keep the original write revision. */
+  function refreshSpending() {
+    void perform(async () => {
+      const current = directory()
+      if (!current || !props.api.directory) return
+      const fresh = await props.api.directory()
+      if (!lifetime.signal.aborted && directory() === current) budget.spending(fresh)
+    })
+  }
+
   /** The edited connection revision is not the revision of the combined service snapshot. */
   async function activateConnection(current: ProviderProfile | null, retry: boolean, updated?: ProviderDirectory) {
     try {
@@ -319,7 +363,7 @@ export function EfpProviderSettings(props: {
       if (props.api.directory && !lifetime.signal.aborted) {
         const fresh = updated ?? await props.api.directory()
 
-        if (!lifetime.signal.aborted) setDirectory(fresh)
+        if (!lifetime.signal.aborted) installDirectory(fresh, updated === undefined)
       }
 
       if (shouldActivateProviderConnection(runtime, after, retry)) {
@@ -335,12 +379,12 @@ export function EfpProviderSettings(props: {
     }
   }
 
-  /** Only the explicit routing action persists overrides, independently of connection drafts. */
-  function applyRouting(expectedRevision: string, routing: ProviderRouting) {
+  /** Apply only explicit routing and budget edits, independently of connection drafts. */
+  function applyRouting(expectedRevision: string, changes: Omit<ProviderRoutingSave, "expectedRevision">) {
     void perform(async (attempt) => {
       if (!props.api.saveRouting) return
       const retry = props.connectionState?.() === "failed"
-      const updated = await props.api.saveRouting({ expectedRevision, routing })
+      const updated = await props.api.saveRouting({ ...changes, expectedRevision })
       props.onConnectionChange?.({ type: "activating" })
       await activateConnection(null, retry, updated)
       dispatch({ type: "report", attempt, status: "saved" })
@@ -354,7 +398,7 @@ export function EfpProviderSettings(props: {
 
         if (lifetime.signal.aborted) return
         runtime = current
-        setDirectory(saved)
+        installDirectory(saved)
         selectProfile(saved ? saved.profiles[0] ?? null : current)
       }),
   )
@@ -713,38 +757,48 @@ export function EfpProviderSettings(props: {
             {language.t(manual() ? "settings.efpProvider.probeNotice" : "settings.efpProvider.calibrateNotice")}
           </p>
         </fieldset>
-        <Show when={props.api.saveRouting && directory()} keyed>
-          {(saved) => (
-            <EfpProviderRouting
-              directory={saved}
-              selected={savedEndpoint() && !invalidated() ? profile() : null}
-              disabled={busy() || invalidated()}
-              onEdit={() => dispatch({ type: "reset" })}
-              onApply={(routing) => applyRouting(saved.revision, routing)}
-            />
-          )}
-        </Show>
-        <Show when={busy()}>
-          <div class="mt-2 flex items-center gap-2 text-11-regular text-v2-text-text-muted" role="status">
-            <Loader class="size-4 shrink-0" />
-            {language.t("settings.efpProvider.pending")}
-          </div>
-        </Show>
-        <Show when={status()}>
-          {(result) => (
-            <p class="mt-2 text-11-regular text-v2-text-text-muted" role="status">
-              {language.t(`settings.efpProvider.status.${result()}`)}
-            </p>
-          )}
-        </Show>
-        <Show when={failure()}>
-          {(message) => (
-            <p class="mt-2 text-11-regular text-v2-state-fg-danger" role="alert">
-              {language.t(message())}
-            </p>
-          )}
-        </Show>
       </form>
+      {/* Enter in a rate field must never submit the connection form. */}
+      <Show when={props.api.saveRouting && directory()} keyed>
+        {(saved) => (
+          <EfpProviderRouting
+            directory={saved}
+            agents={props.api.agentProfiles && agents}
+            budget={budget}
+            selected={savedEndpoint() && !invalidated() ? profile() : null}
+            catalog={models()}
+            disabled={busy() || invalidated() || staleDirectory() === saved.revision}
+            onRefresh={refreshSpending}
+            onEdit={() => dispatch({ type: "reset" })}
+            onApply={(changes) => applyRouting(saved.revision, changes)}
+          />
+        )}
+      </Show>
+      <Show when={staleDirectory() && staleDirectory() === directory()?.revision}>
+        <p role="alert" class="mt-2 text-12-regular text-v2-state-fg-danger">
+          {language.t("settings.efpProvider.error.stale")}
+        </p>
+      </Show>
+      <Show when={busy()}>
+        <div class="mt-2 flex items-center gap-2 text-11-regular text-v2-text-text-muted" role="status">
+          <Loader class="size-4 shrink-0" />
+          {language.t("settings.efpProvider.pending")}
+        </div>
+      </Show>
+      <Show when={status()}>
+        {(result) => (
+          <p class="mt-2 text-11-regular text-v2-text-text-muted" role="status">
+            {language.t(`settings.efpProvider.status.${result()}`)}
+          </p>
+        )}
+      </Show>
+      <Show when={failure()}>
+        {(message) => (
+          <p class="mt-2 text-11-regular text-v2-state-fg-danger" role="alert">
+            {language.t(message())}
+          </p>
+        )}
+      </Show>
     </section>
   )
 }

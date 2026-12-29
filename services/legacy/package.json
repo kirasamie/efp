@@ -20,7 +20,7 @@
     "@cloudflare/workers-types": "catalog:",
     "@tsconfig/node22": "catalog:",
     "@typescript/native": "catalog:",
-    "cf": "1.0.0-beta.12",
-    "wrangler": "4.156.2"
+    "cf": "1.4.0",
+    "wrangler": "4.177.0"
   }
 }

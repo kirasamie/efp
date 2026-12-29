@@ -1,0 +1,20 @@
+# Optional. Choose a different Compose project name (-p) for each pair of project directories.
+services:
+  web:
+    environment:
+      EFP_WORKSPACE_BIND: ${EFP_WEB_PROJECT:?Choose a dedicated Web project directory}
+    volumes:
+      - type: bind
+        source: ${EFP_WEB_PROJECT:?Choose a dedicated Web project directory}
+        target: /workspace
+        bind:
+          create_host_path: false
+  workflow:
+    environment:
+      EFP_WORKSPACE_BIND: ${EFP_WORKFLOW_PROJECT:?Choose a separate Git clone with local develop}
+    volumes:
+      - type: bind
+        source: ${EFP_WORKFLOW_PROJECT:?Choose a separate Git clone with local develop}
+        target: /workspace
+        bind:
+          create_host_path: false

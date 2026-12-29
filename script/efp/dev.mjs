@@ -48,6 +48,7 @@ if (process.argv[2] === "server" && workspace !== repo) {
 const args = process.argv.slice(3)
 const caller = process.env.INIT_CWD || process.cwd()
 const modes = {
+  "dependency-audit": ["--no-env-file", "--no-install", "script/efp/dependencies.mjs", ...args],
   client: [
     ...(existsSync(envFile) ? [`--env-file=${envFile}`] : []),
     "script/efp/launch.ts",
@@ -120,7 +121,29 @@ function runWeb(mode) {
   ))
   const flags = ["--no-env-file", "--no-install"]
   const directory = "packages/core/script/efp/web/"
+  if (mode === "web-sync" || mode === "web-rollback") {
+    if (mode === "web-sync") {
+      for (const [key, value] of Object.entries(env))
+        if (/^(?:appdata|xdg_config_home|gh_config_dir|efp_workflow_port|gh_token)$/i.test(key)) child[key] = value
+    }
+    return runBun([...flags, directory + "sync.ts", mode === "web-sync" ? "sync" : "rollback", ...args], child)
+  }
+  if (mode === "web-migrate") {
+    // Windows environment names become case-sensitive after copying process.env.
+    const appData = Object.keys(env).find((key) => key.toUpperCase() === "APPDATA")
+    if (appData && env[appData]) child.APPDATA = env[appData]
+    return runBun([...flags, directory + "migrate.ts", ...args], child)
+  }
+  const credentials = Object.entries(env).flatMap(([name, value]) => {
+    const key = process.platform === "win32" ? name.toUpperCase() : name
+    return /^EFP_(GITHUB|GOOGLE)_(CLIENT_ID|CLIENT_SECRET|OWNER_ID)$/.test(key) ? [[key, value]] : []
+  })
+  if (mode === "web-oauth") {
+    for (const [key] of credentials) child["EFP_" + key.split("_")[1] + "_OVERRIDE"] = "1"
+    return runBun([...flags, "packages/cli/script/efp-oauth.mjs", ...args], child)
+  }
   if (mode === "web") {
+    for (const [name, value] of credentials) child[name] = value
     const [root, ...options] = args
     if (!root || root.startsWith("--")) {
       console.error("Expected a project directory, optionally followed by --port or --origin.")
@@ -133,10 +156,13 @@ function runWeb(mode) {
 
 /** Both CLIs address the same local Workflow. Only publication needs gh's config directories. */
 function runWorkflowCli(mode) {
+  const compose = mode === "workflow-pr" && args[1] === "--compose"
   const child = Object.fromEntries(Object.entries(env).filter(([key]) =>
     /^(?:path|pathext|systemroot|windir|comspec|systemdrive|tmp|temp|tmpdir|homedrive|homepath|userprofile|home)$/i.test(key) ||
-      (mode === "workflow-pr" && /^(?:appdata|localappdata|xdg_config_home|gh_config_dir)$/i.test(key)),
+      (mode === "workflow-pr" && /^(?:appdata|localappdata|xdg_config_home|gh_config_dir)$/i.test(key)) ||
+      (compose && /^(?:efp_workflow_project|docker_(?:config|host|context)|xdg_runtime_dir)$/i.test(key)),
   ))
+  if (compose) return runBun(modes[mode], child)
   const local = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}
   for (const key of ["EFP_WORKFLOW_REPO", "EFP_WORKFLOW_PORT", "EFP_WORKFLOW_WEB_ORIGIN"]) {
     const value = env[key] ?? local[key]
@@ -252,7 +278,8 @@ if (mode === "desktop" || mode === "desktop-demo" || mode === "desktop-build") c
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
-else if (mode === "web" || mode === "web-build" || mode === "web-activate") process.exitCode = runWeb(mode)
+else if (["web", "web-build", "web-activate", "web-oauth", "web-migrate", "web-sync", "web-rollback"].includes(mode))
+  process.exitCode = runWeb(mode)
 else if (mode === "workflow-task" || mode === "workflow-pr") process.exitCode = runWorkflowCli(mode)
 else {
   const cmd = modes[mode]

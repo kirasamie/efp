@@ -2,6 +2,7 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution, type HumanReviewInput } from "../model/code-execution-client"
 import { reviewView, transitionReview, type ReviewAction, type ReviewState } from "./human-review-machine"
+import { budgetFailure, CodeBudget } from "./code-budget"
 import "./run-clarification.css"
 
 const auditLabels = {
@@ -13,6 +14,8 @@ const auditLabels = {
 
 /** Keeps the model's free-form comment separate from safe, locally worded service failures. */
 function auditFailure(code?: string) {
+  const reason = budgetFailure(code)
+  if (reason) return reason
   switch (code) {
     case "worktree-mismatch": return "Сохранённый diff отличается от рабочей копии."
     case "source-unavailable": return "Отправка данных ревьюеру заблокирована проверкой содержимого."
@@ -33,6 +36,12 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
   const [comment, setComment] = createSignal("")
   const [state, setState] = createSignal<ReviewState>({ type: "ready" })
   const view = createMemo(() => reviewView(state(), props.receipt, props.active))
+  // This is a display hint only. The CLI independently checks the running container and both Git trees.
+  const compose = () => props.receipt.worktree?.startsWith("/data/worktrees/efp-code-" + props.runId + "-")
+  const preview = () => <>
+    node script/efp/dev.mjs workflow-pr {props.runId}
+    <Show when={compose()}>{" "}<span>--compose</span> &lt;имя-проекта&gt;</Show>
+  </>
   let outcome: HTMLParagraphElement | undefined
   onCleanup(() => {
     setState({ type: "disposed" })
@@ -84,6 +93,8 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
         {(diff) => <pre class="workflow-review-diff" tabindex="0" aria-label="Сохранённый Git diff">{diff()}</pre>}
       </Show>
       <Show when={view().showAudit}>
+        <Show when={props.receipt.budget}>{(budget) => <CodeBudget budget={budget()} />}</Show>
+        <Show when={budgetFailure(props.receipt.failure)}>{(reason) => <p role="alert" class="error-notice">{reason()}</p>}</Show>
         <p>Проверки пройдены. Ревьюер получит проверенный diff и итоги команд. Запуск расходует один запрос к модели.</p>
         <button type="button" class="button" disabled={!view().canAudit} onClick={() => void submit("audit")}>
           Запустить итоговое ревью
@@ -94,6 +105,9 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
           <>
             <p role="status">{auditLabels[audit().status]}</p>
             <Show when={audit().status === "failed"}><p class="error-notice">{auditFailure(audit().failure)}</p></Show>
+            <Show when={props.receipt.retryAllowed === false}>
+              <p role="alert">Запрос аудита мог быть оплачен. Сверь списание у провайдера. Новые попытки заблокированы.</p>
+            </Show>
             <Show when={audit().comment}>{(value) => <p>{value()}</p>}</Show>
             <Show when={audit().sessionId}>{(id) => <p>Сессия ревьюера <code>{id()}</code></p>}</Show>
             <Show when={audit().messageId}>{(id) => <p>Сообщение <code>{id()}</code></p>}</Show>
@@ -115,12 +129,18 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
       </p>
       <Show when={props.receipt.humanReview?.comment}>{(value) => <p>{value()}</p>}</Show>
       <Show when={props.receipt.profile === "opencode-v2" && props.receipt.humanReview?.decision === "accept"}>
-        <p>Проверь дерево Git из корня репозитория. Команда покажет SHA и целевую ветку без отправки.</p>
-        <pre class="workflow-review-diff" tabindex="0">node script/efp/dev.mjs workflow-pr {props.runId}</pre>
-        <p>Для отправки PR в develop подтверди публикацию в терминале. Проверить PR можно в отчёте по номеру и SHA коммита.</p>
-        <Show when={props.receipt.batch}>
-          <p>После перевода PR в режим ревью проверь его по номеру. Workflow вычислит ожидаемый коммит и сверит CI.</p>
-          <pre class="workflow-review-diff" tabindex="0">node script/efp/dev.mjs workflow-pr {props.runId} --check &lt;номер-PR&gt;</pre>
+        <Show when={!compose() || (props.receipt.batch && props.receipt.tree)}
+          fallback={<p>Для PR из Compose нужна задача со списком файлов и сохранённым деревом Git.</p>}>
+          <Show when={compose()}>
+            <p>На хосте укажи путь к клону в <code>EFP_WORKFLOW_PROJECT</code>. Подставь имя проекта Compose из <code>docker compose ls</code>. В контейнере нужен <code>EFP_WORKFLOW_GITHUB_REPO</code>.</p>
+          </Show>
+          <p>Проверь дерево Git из корня EFP. Команда покажет SHA и целевую ветку без отправки.</p>
+          <pre class="workflow-review-diff workflow-review-command" tabindex="0" aria-label="Команда просмотра дерева">{preview()}</pre>
+          <p>Для отправки PR в develop подтверди публикацию в терминале. Проверить PR можно в отчёте по номеру и SHA коммита.</p>
+          <Show when={props.receipt.batch}>
+            <p>После перевода PR в режим ревью проверь его по номеру. Workflow вычислит ожидаемый коммит и сверит CI.</p>
+            <pre class="workflow-review-diff workflow-review-command" tabindex="0" aria-label="Команда проверки PR">{preview()} <span>--check</span> &lt;номер-PR&gt;</pre>
+          </Show>
         </Show>
       </Show>
       <Show when={props.receipt.diff && !props.receipt.humanReview}>

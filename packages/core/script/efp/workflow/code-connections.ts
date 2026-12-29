@@ -41,7 +41,11 @@ export function validateCodeConnections(source: ProviderTextConnection | undefin
     const config = connections[role]
     if (role in connections && !isModel(config?.model)) throw invalid()
   }
-  const configs = [source, ...Object.values(connections)]
+  validateProviderFields([source, ...Object.values(connections)])
+}
+
+/** Apply the same public field and credential checks to an isolated primary connection. */
+export function validateProviderFields(configs: readonly ProviderTextConnection[]) {
   const keys = configs.map((config) => Redacted.value(config.key))
   if (keys.some((key) => !key.trim() || /[\r\n]/.test(key))) throw invalid()
   for (const config of configs) {
