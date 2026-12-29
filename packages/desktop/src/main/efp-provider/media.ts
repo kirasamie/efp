@@ -19,7 +19,7 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Input), { onExce
 
 export type MediaInput = typeof Input.Type
 
-export type MediaFailure = "cancelled" | "not-configured" | "stale-profile" | "already-requested" |
+export type MediaFailure = "cancelled" | "not-configured" | "stale-profile" | "already-requested" | "budget-blocked" |
   "invalid-input" | "unavailable" | "unconfirmed" | "busy" | "rate-limited" | "rejected"
 
 export type MediaResult = {

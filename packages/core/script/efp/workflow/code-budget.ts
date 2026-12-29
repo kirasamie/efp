@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import type { WorkflowRoutingCatalog } from "@opencode/schema/efp-routing"
 import { WorkflowBudgetFailure, WorkflowModelPricing, type WorkflowCodeBudget } from "@opencode/schema/efp-workflow-budget"
+import { priced, scaled } from "@opencode/util/efp-budget"
 import { Schema } from "effect"
 import type { CodeReceipt, CodeSession } from "./code-receipt"
 import type { ProviderTextResult } from "./provider-text"
@@ -53,21 +54,6 @@ export interface CodeAdmission {
   readonly currencies: Partial<Record<CodeSession["role"], string>>
   readonly overrides: readonly string[]
   readonly task: string
-}
-
-/** Convert decimal units to integer millionths without rounding a reservation or debit down. */
-function scaled(value: number, multiplier: number) {
-  const [mantissa, exponent = "0"] = value.toString().split("e")
-  const [whole, fraction = ""] = mantissa.split(".")
-  const power = Number(exponent) - fraction.length
-  const numerator = BigInt(whole + fraction) * BigInt(multiplier)
-  const denominator = 10n ** BigInt(Math.max(0, -power))
-  return Number((numerator * 10n ** BigInt(Math.max(0, power)) + denominator - 1n) / denominator)
-}
-
-/** Each published per-million rate is already in micro-units per token. Input includes cache once. */
-function priced(rate: WorkflowModelPricing, input: number, output: number) {
-  return scaled(rate.inputPerMillion, input) + scaled(rate.outputPerMillion, output)
 }
 
 /** Reserve the maximum possible execution before a single model can receive the task. */

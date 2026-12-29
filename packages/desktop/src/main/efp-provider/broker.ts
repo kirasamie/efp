@@ -138,8 +138,17 @@ export const openModelBroker = Effect.fnUntraced(function* (confirm?: MediaHost[
       const selected = decodeTarget(JSON.parse(content))
       if (selected._tag === "None") return reply(response, 400, "invalid-request")
 
+      const session = request.headers["x-efp-session"]
+      const parent = request.headers["x-efp-parent"]
+      const root = request.headers["x-efp-root"]
+      const bound = request.headers["x-efp-model"]
+      // A project hook may replace the JSON after routing. Never send that body to another approved endpoint.
+      if ((bound !== undefined || session !== undefined || parent !== undefined || root !== undefined) && bound !== selected.value.model)
+        return reply(response, 400, "model-unavailable")
+      const context = typeof session === "string" && (parent === undefined || typeof parent === "string")
+        && (root === undefined || typeof root === "string") ? { session, parent, root } : undefined
       const result = await Effect.runPromiseExit(
-        provider.complete(revision, selected.value.model, JSON.stringify(selected.value), controller.signal),
+        provider.complete(revision, selected.value.model, JSON.stringify(selected.value), controller.signal, context),
         {
           signal: controller.signal,
         },
@@ -147,6 +156,7 @@ export const openModelBroker = Effect.fnUntraced(function* (confirm?: MediaHost[
       if (response.writableEnded || response.destroyed) return
       if (Exit.isFailure(result)) {
         const code = result.cause.reasons.find((reason) => reason._tag === "Fail")?.error
+        if (code?.startsWith("budget-")) return reply(response, 422, code)
         if (code === "stale-profile" || code === "not-configured") return reply(response, 409, code)
         if (code === "invalid-input") return reply(response, 400, "model-unavailable")
         return reply(response, 502, "provider-unavailable")
@@ -215,16 +225,26 @@ function mediaError(response: ServerResponse, code: MediaFailure) {
   const statuses = {
     "invalid-input": 400, "cancelled": 403, "not-configured": 409, "stale-profile": 409,
     "already-requested": 409, "rejected": 422, "busy": 429, "rate-limited": 429,
-    "unavailable": 503, "unconfirmed": 502,
+    "unavailable": 503, "unconfirmed": 502, "budget-blocked": 422,
   }
   if (response.writableEnded || response.destroyed) return
   response.setHeader("X-EFP-Media-Error", code)
   reply(response, statuses[code], code)
 }
 
+// A local policy refusal must not open the upstream billing dialog or trigger a provider retry.
+const budgetMessages = new Map([
+  ["budget-pricing", "EFP requires a saved text rate for this model. Check AI API settings and remove non-text attachments."],
+  ["budget-history", "EFP could not match this chat to the saved budget. Check the original chat and currency."],
+  ["budget-context", "The request and output limit exceed the configured context window. Shorten the request or check the model limits."],
+  ["budget-exhausted", "The remaining chat budget cannot cover the next request. Review spending in Desktop AI API settings."],
+  ["budget-unknown", "A previous request has no confirmed usage. EFP has kept its reservation. Check the provider before continuing."],
+  ["budget-unavailable", "EFP could not confirm the saved budget. Check local storage before continuing."],
+])
+
 /** Reports only normalized error codes and never includes upstream error text. */
 function reply(response: ServerResponse, status: number, code: string) {
   if (response.writableEnded || response.destroyed) return
   response.writeHead(status, { "Content-Type": "application/json", Connection: "close", "Cache-Control": "no-store" })
-  response.end(JSON.stringify({ error: { code, message: code } }))
+  response.end(JSON.stringify({ error: { code, message: budgetMessages.get(code) ?? code } }))
 }

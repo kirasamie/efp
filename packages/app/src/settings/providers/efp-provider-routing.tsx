@@ -1,8 +1,15 @@
-import type { ProviderDirectory, ProviderProfile, ProviderRouting } from "@opencode/schema/efp-desktop-provider"
+import type {
+  ProviderDirectory,
+  ProviderModel,
+  ProviderProfile,
+  ProviderRouting,
+  ProviderRoutingSave,
+} from "@opencode/schema/efp-desktop-provider"
 import { efpDesktopEfforts, type EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
 import { Button } from "@opencode/ui/button"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
+import { type createProviderBudgetDraft, EfpProviderBudget } from "./efp-provider-budget"
 import { hasVeniceTemplate } from "./efp-provider-presets"
 
 const roles = ["decision", "worker", "review"] as const
@@ -37,14 +44,18 @@ function inherited(directory: ProviderDirectory, draft: ProviderRouting, role: R
 /** A directory revision owns a routing draft. Editing a connection never applies this draft. */
 export function EfpProviderRouting(props: {
   directory: ProviderDirectory
+  budget: ReturnType<typeof createProviderBudgetDraft>
   selected: ProviderProfile | null
+  catalog: readonly ProviderModel[]
   disabled: boolean
+  onRefresh: () => void
   onEdit: () => void
-  onApply: (routing: ProviderRouting) => void
+  onApply: (changes: Omit<ProviderRoutingSave, "expectedRevision">) => void
 }) {
   const language = useLanguage()
   const directory = props.directory
   const [draft, setDraft] = createSignal(directory.routing)
+  const budget = props.budget
   const saved = createMemo(() => assignments(directory, props.selected))
   const template = createMemo<ProviderRouting | undefined>(() => {
     if (!hasVeniceTemplate(props.selected)) return
@@ -66,6 +77,21 @@ export function EfpProviderRouting(props: {
     !draft().decision[effort] && !directory.defaults.decision[effort] && (draft().worker[effort] || draft().review[effort])
   )
 
+  /** Count the persisted UTF-8 envelope, including the UUID and any policy retained by a routing-only save. */
+  function oversized(routing: ProviderRouting, policy: ProviderDirectory["budget"] | null = directory.budget) {
+    const record = JSON.stringify({ generation: "0".repeat(36), routing, budget: policy ?? undefined })
+    return new TextEncoder().encode(record).byteLength > 8192
+  }
+
+  const tooLarge = createMemo(() => !budget.review().issue && oversized(draft(), budget.review().value))
+  const blocked = () => props.disabled || stale() || orphan() || budget.stale() || !!budget.review().issue || tooLarge()
+
+  function apply() {
+    if (blocked()) return
+    const value = budget.review().value
+    props.onApply({ routing: draft(), ...(value !== undefined && { budget: value }) })
+  }
+
   function edit(value: ProviderRouting) {
     props.onEdit()
     setDraft(value)
@@ -86,7 +112,7 @@ export function EfpProviderRouting(props: {
   }
 
   return (
-    <Show when={directory.models.length || configured}>
+    <Show when={directory.models.length || configured || directory.budget || directory.spending?.length || budget.review().edited}>
       <fieldset
         class="mt-4 flex min-w-0 flex-col gap-3 border-t border-v2-border-border-base pt-4"
         disabled={props.disabled}
@@ -102,10 +128,14 @@ export function EfpProviderRouting(props: {
                 <Button
                   type="button"
                   data-action="efp-routing-venice"
-                  onClick={() => props.onApply(value())}
+                  disabled={budget.stale() || !!budget.review().issue || budget.review().edited || oversized(value())}
+                  onClick={() => props.onApply({ routing: value() })}
                 >
                   {language.t("settings.efpProvider.veniceOverride")}
                 </Button>
+                <Show when={budget.review().edited || (!budget.review().issue && oversized(value()))}>
+                  <p>{language.t(budget.review().edited ? "settings.efpProvider.budgetTemplate" : "settings.efpProvider.budgetSize")}</p>
+                </Show>
               </Show>
             </div>
           )}
@@ -168,14 +198,25 @@ export function EfpProviderRouting(props: {
           </p>
         </Show>
         <p class="text-11-regular text-v2-text-text-weak">{language.t("settings.efpProvider.routingNotice")}</p>
+        <EfpProviderBudget
+          editor={budget}
+          directory={directory}
+          labels={models}
+          selected={props.selected}
+          catalog={props.catalog}
+          onRefresh={props.onRefresh}
+        />
+        <Show when={tooLarge()}>
+          <p role="alert" class="text-11-regular text-v2-state-fg-danger">{language.t("settings.efpProvider.budgetSize")}</p>
+        </Show>
         <div>
           <Button
             type="button"
             data-action="efp-routing-apply"
-            disabled={stale() || orphan()}
-            onClick={() => props.onApply(draft())}
+            disabled={blocked()}
+            onClick={apply}
           >
-            {language.t("settings.efpProvider.routeApply")}
+            {language.t(budget.review().edited ? "settings.efpProvider.budgetApply" : "settings.efpProvider.routeApply")}
           </Button>
         </div>
       </fieldset>

@@ -8,6 +8,7 @@ const errors = new Set([
   "not-configured",
   "stale-profile",
   "already-requested",
+  "budget-blocked",
   "invalid-input",
   "unavailable",
   "unconfirmed",

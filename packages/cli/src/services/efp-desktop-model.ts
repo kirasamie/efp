@@ -30,6 +30,33 @@ export function createEfpDesktopModel(
   const expected = efpDesktopModelUrl + "/chat/completions"
   const destination = broker.origin + "/v1/chat/completions"
 
+  /** Only Core's session closure may add local billing IDs. Never copy headers from the model request. */
+  const chat = (modelID?: string, session?: string, parent?: string, root?: string) => Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
+      if (request.method !== "POST" || request.url !== expected || !request.body)
+        throw new Error("EFP model requests must use the approved chat route")
+      return fetch(destination, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + Redacted.value(bootstrap.token),
+          "Content-Type": "application/json",
+          "X-EFP-Profile-Revision": bootstrap.revision,
+          ...(modelID !== undefined && { "X-EFP-Model": modelID }),
+          ...(session !== undefined && { "X-EFP-Session": session }),
+          ...(parent !== undefined && { "X-EFP-Parent": parent }),
+          ...(root !== undefined && { "X-EFP-Root": root }),
+        },
+        redirect: "error",
+        signal: request.signal,
+        body: request.body,
+        // Node and Bun accept this Fetch option for a streaming request body.
+        ...{ duplex: "half" as const, proxy: false },
+      })
+    },
+    { preconnect: () => {} },
+  )
+
   return {
     revision: bootstrap.revision,
     modelId: bootstrap.modelId,
@@ -52,28 +79,8 @@ export function createEfpDesktopModel(
         // The loopback broker token and local attachment must never travel through an ambient HTTP proxy.
         ...{ timeout: false, proxy: false },
       }),
-    fetch: Object.assign(
-      async (input: string | URL | Request, init?: RequestInit) => {
-        const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
-        if (request.method !== "POST" || request.url !== expected || !request.body)
-          throw new Error("EFP model requests must use the approved chat route")
-
-        return fetch(destination, {
-          method: "POST",
-          headers: {
-            Authorization: "Bearer " + Redacted.value(bootstrap.token),
-            "Content-Type": "application/json",
-            "X-EFP-Profile-Revision": bootstrap.revision,
-          },
-          redirect: "error",
-          signal: request.signal,
-          body: request.body,
-          // Node and Bun accept this Fetch option for a streaming request body.
-          ...{ duplex: "half" as const, proxy: false },
-        })
-      },
-      { preconnect: () => {} },
-    ),
+    fetch: chat(),
+    fetchForSession: chat,
   }
 }
 
