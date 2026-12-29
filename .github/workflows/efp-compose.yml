@@ -1,0 +1,68 @@
+name: EFP Compose
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - compose*.yaml
+      - script/efp/docker/**
+      - script/efp/docker-verify.mjs
+      - .github/workflows/efp-compose.yml
+      - packages/core/script/efp/workflow-container.ts
+      - packages/core/script/efp/web/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  persistence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: efp-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_BAKE: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare the committed sources and validate Compose
+        run: |
+          node script/efp/docker/prepare.mjs
+          docker compose config --quiet
+      - name: Build local images and start Web and Workflow
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Save project data and recreate both containers
+        run: |
+          node script/efp/docker-verify.mjs before
+          docker compose down --timeout 30
+          docker compose up -d --no-build --wait --wait-timeout 180
+          node script/efp/docker-verify.mjs after
+      - name: Back up offline and restore into a second Compose project
+        run: |
+          restored="${COMPOSE_PROJECT_NAME}-restored"
+          docker compose stop --timeout 30
+          for service in web workflow; do
+            docker image tag "${COMPOSE_PROJECT_NAME}-$service" "$restored-$service"
+          done
+          node script/efp/docker/snapshot.mjs backup "$COMPOSE_PROJECT_NAME" "$RUNNER_TEMP/archive" "$RUNNER_TEMP/backup.key"
+          node script/efp/docker/snapshot.mjs restore "$restored" "$RUNNER_TEMP/archive" "$RUNNER_TEMP/backup.key"
+          export COMPOSE_PROJECT_NAME="$restored"
+          docker compose up -d --no-build --wait --wait-timeout 180
+          node script/efp/docker-verify.mjs restored
+      - name: Service diagnostics
+        if: failure()
+        run: |
+          for project in "$COMPOSE_PROJECT_NAME" "${COMPOSE_PROJECT_NAME}-restored"; do
+            docker compose -p "$project" ps --all
+            docker compose -p "$project" logs --tail 35 --no-color
+          done
+      - name: Remove only this runner's disposable project
+        if: always()
+        run: |
+          docker compose -p "${COMPOSE_PROJECT_NAME}-restored" down --volumes --timeout 30
+          docker compose down --volumes --timeout 30

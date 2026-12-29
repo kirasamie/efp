@@ -8,6 +8,7 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { efpDesktopImageCommand, efpDesktopProviderId, type EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
 import { FileSystem } from "@opencode/schema/filesystem"
 import type { Session as SessionSchema } from "@opencode/schema/session"
+import { imageWarnings, type EfpMediaReceipt } from "@opencode/util/efp-media-receipt"
 import { Effect, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
@@ -18,7 +19,9 @@ import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { sameEfpModelPin } from "../../session/efp-model-pin.js"
 import { isEfpReviewRequest } from "../../session/efp-review.js"
+import * as MediaUndo from "../../session/efp-media-undo.js"
 import type { Tool } from "../../tool.js"
+import { inspectImage } from "../efp-image-info.js"
 import * as Files from "../efp-media-files.js"
 import { exchange } from "../efp-media-response.js"
 
@@ -30,7 +33,10 @@ const protocol = [
   "For a mixed code and media task inspect existing references first, reuse unmodified assets and preserve originals.",
   "Use efp_project_image only for an explicitly requested edit, new image, video or exact copy. Keep media work in the parent.",
   "Never pass credentials, private context, paths, code or file contents in the visual instruction.",
-  "Before changing code, verify the saved path, dimensions, aspect ratio and alpha requirements with local metadata tools.",
+  "Compare image and sourceImage with the project's expected dimensions, aspect ratio and transparency before integration.",
+  "If warnings list lost transparency, changed aspect, animation or unverified pixels, resolve the risk with local checks or ask the user before replacing a reference.",
+  "Use normal edit, write or patch tools for the integration so that the local file undo can track the change.",
+  "If warnings include undo-unavailable, tell the user and do not claim automatic undo is possible.",
   "Only after status saved use normal file tools to integrate the returned relative asset path in code or manifests.",
   "Read back the changed references and verify integration. Report the diff, checks and whether rendering is unverified.",
   "On refusal, error or uncertainty stop media work. Never retry, switch services or claim that an asset was created.",
@@ -89,6 +95,7 @@ export const Plugin = {
     const media = broker?.media
     const root = Files.projectRoot(ctx.location.directory)
     if (!managed.active || !broker || !media || !root) return
+    const saveTurnAsset = yield* MediaUndo.makeAssetSaver
     const bus = yield* Bus.Service
     const added = (file: string) =>
       bus.publish(FileSystem.Event.Changed, { file, event: "add" }, { location: ctx.location })
@@ -145,6 +152,13 @@ export const Plugin = {
         ? yield* Effect.tryPromise(() => Files.source(root, path)).pipe(Effect.orElseSucceed(() => undefined))
         : undefined
       if (path && !source) return stop("invalid-input")
+      const inspected = source
+        ? yield* Effect.tryPromise(() => inspectImage(source.frame, source.bytes, operation !== "copy"))
+            .pipe(Effect.orElseSucceed(() => undefined))
+        : undefined
+      const sourceImage = inspected?.image
+      if (source && (!sourceImage || (operation !== "copy" && !inspected?.upload))) return stop("invalid-input")
+      const animated = source?.frame.png?.animated
       const key = [root, sessionID, turn.id]
       const fingerprint = source?.sha ?? operation
       const job = Files.digest(JSON.stringify([...key, operation, fingerprint]))
@@ -169,18 +183,30 @@ export const Plugin = {
       if (!(yield* prepare())) return stop("invalid-input")
 
       const save = Effect.fnUntraced(function* (bytes: Buffer, sha: string, asset: string) {
-        const receipt = yield* Effect.tryPromise(() => Files.save(root, asset, bytes, sha))
-          .pipe(Effect.orElseSucceed(() => undefined))
-        if (!receipt) return false
-        yield* ctx.storage.set(last(sessionID), receipt)
+        const saved = call
+          ? yield* saveTurnAsset({ root, userID: turn.id, call, asset, bytes, sha })
+          : yield* Effect.tryPromise(() => Files.save(root, asset, bytes, sha)).pipe(
+              Effect.map((receipt) => ({ receipt, undoAvailable: false })), Effect.orElseSucceed(() => undefined),
+            )
+        if (!saved) return
+        yield* ctx.storage.set(last(sessionID), saved.receipt)
         // Desktop only watches open files. Announce new assets after read-back verification.
         yield* added(join(root, asset))
-        return true
+        return saved
       }, Effect.uninterruptible)
 
       if (operation === "copy") {
-        if (!source || !(yield* save(source.bytes, source.sha, targets[0]))) return stop("unconfirmed")
-        return { status: "saved", operation, asset: targets[0], effort, model: null, estimatedUsd: 0 } as const
+        if (!source || !sourceImage) return stop("invalid-input")
+        const saved = yield* save(source.bytes, source.sha, targets[0])
+        if (!saved) return stop("unconfirmed")
+        const warnings = imageWarnings(operation, sourceImage, sourceImage)
+        if (animated) warnings.push("animated-source")
+        if (call && !saved.undoAvailable) warnings.push("undo-unavailable")
+        return {
+          status: "saved", operation, asset: targets[0], effort, model: null, estimatedUsd: 0,
+          bytes: source.bytes.length, sha256: source.sha, image: sourceImage, sourceImage,
+          warnings,
+        } as const satisfies EfpMediaReceipt
       }
       // Only this loopback envelope carries the trusted approval scope. No context or credentials come from the tool.
       const body = {
@@ -190,7 +216,7 @@ export const Plugin = {
         effort,
         instruction: instruction.trim(),
         path,
-        image: source?.bytes.toString("base64") ?? "",
+        image: inspected?.upload?.toString("base64") ?? "",
         job,
       }
       const output = yield* Effect.tryPromise((signal) => exchange(media, body, signal))
@@ -198,8 +224,17 @@ export const Plugin = {
       if (!output) return stop("unconfirmed")
       if (output.error !== undefined) return stop(output.error)
       const asset = targets.find((file) => file.endsWith("." + output.ext))
-      if (!asset || !(yield* save(output.bytes, output.sha, asset))) return stop("unconfirmed")
-      return { status: "saved", operation, asset, effort, model: output.model, estimatedUsd: output.estimatedUsd } as const
+      if (!asset) return stop("unconfirmed")
+      const saved = yield* save(output.bytes, output.sha, asset)
+      if (!saved) return stop("unconfirmed")
+      const warnings = imageWarnings(operation, sourceImage, output.image)
+      if (call && !saved.undoAvailable) warnings.push("undo-unavailable")
+      return {
+        status: "saved", operation, asset, effort, model: output.model, estimatedUsd: output.estimatedUsd,
+        bytes: output.bytes.length, sha256: output.sha,
+        ...(sourceImage && { sourceImage }), ...(output.image && { image: output.image }),
+        warnings,
+      } as const satisfies EfpMediaReceipt
     })
 
     /** Hold the per-location gate through all prompts and the final durable receipt, including interruption. */
@@ -265,3 +300,6 @@ export const Plugin = {
     }))
   }),
 }
+
+/** Only the local Bun runtime can register the managed media tool and its native decoder. */
+export const Plugins = [Plugin] as const

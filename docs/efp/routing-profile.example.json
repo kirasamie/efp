@@ -1,9 +1,12 @@
 {
-  "version": "example-v1",
+  "version": "example-v2",
   "models": [
     {
       "providerId": "fixture",
       "modelId": "text-light",
+      "contextTokens": 131072,
+      "maxOutputTokens": 8192,
+      "pricing": { "currency": "USD", "inputPerMillion": 0.25, "outputPerMillion": 1 },
       "roleClasses": { "developer": "light", "researcher": "light" },
       "available": true,
       "reasoningEfforts": []
@@ -11,6 +14,9 @@
     {
       "providerId": "fixture",
       "modelId": "text-balanced",
+      "contextTokens": 262144,
+      "maxOutputTokens": 8192,
+      "pricing": { "currency": "USD", "inputPerMillion": 1, "outputPerMillion": 4 },
       "roleClasses": { "decision": "balanced", "developer": "balanced", "researcher": "light", "reviewer": "balanced" },
       "available": true,
       "reasoningEfforts": ["low", "medium"]
@@ -18,6 +24,9 @@
     {
       "providerId": "fixture",
       "modelId": "text-strong",
+      "contextTokens": 131072,
+      "maxOutputTokens": 8192,
+      "pricing": { "currency": "USD", "inputPerMillion": 2, "outputPerMillion": 8 },
       "roleClasses": { "decision": "strong" },
       "available": true,
       "reasoningEfforts": ["low", "medium", "high"]

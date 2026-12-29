@@ -78,20 +78,20 @@ export function transitionRepair(state: RepairState, event: RepairEvent): Repair
   return { type: event.type === "failed" ? "failed" : "ready" }
 }
 
-export type CodeOperation = "read" | "start" | "stop" | "pause" | "resume" | "suggest"
+export type CodeOperation = "read" | "start" | "estimate" | "stop" | "pause" | "resume" | "suggest"
 
-type Request = { readonly method: CodeOperation }
+type Request = { readonly method: CodeOperation; readonly selection?: string }
 
 /** Keeps one request in flight for the keyed run panel and coalesces external refreshes. */
 export type CodeState =
   | { type: "idle" }
   | { type: "loading"; request: Request; receipt?: CodeExecution; refresh: "idle" | "queued" }
-  | { type: "ready"; receipt: CodeExecution }
+  | { type: "ready"; receipt: CodeExecution; selection?: string }
   | { type: "failed"; receipt?: CodeExecution; method: CodeOperation; code?: GitStartError["code"] }
   | { type: "disposed" }
 
 type Event =
-  | { type: "request"; method: CodeOperation }
+  | { type: "request"; method: CodeOperation; selection?: string }
   | { type: "response"; request: Request; receipt: CodeExecution }
   | { type: "failure"; request: Request; code?: GitStartError["code"] }
   | { type: "dispose" }
@@ -108,6 +108,7 @@ export function codeView(state: CodeState) {
     pending,
     failed,
     receipt,
+    selection: state.type === "ready" ? state.selection : undefined,
     operation: pending ? state.request.method : undefined,
     showStart: !failed && (receipt?.status === "pending" || receipt?.failure === "no-model"),
     showStop: !failed && (receipt?.status === "running" || receipt?.status === "paused"),
@@ -131,7 +132,10 @@ export function transitionCode(state: CodeState, event: Event): CodeState {
 
     const view = codeView(state)
 
-    if (event.method === "start" && !view.showStart) return state
+    if ((event.method === "start" || event.method === "estimate") && !view.showStart) return state
+    if (event.method === "estimate" && !view.receipt?.budgetRequired) return state
+    if (event.method === "start" && view.receipt?.budgetRequired &&
+        (!view.receipt.budget?.quoteId || !event.selection || event.selection !== view.selection)) return state
 
     if (event.method === "suggest" && (!view.showStart || view.receipt?.repair || !view.receipt?.recovery)) return state
 
@@ -141,7 +145,7 @@ export function transitionCode(state: CodeState, event: Event): CodeState {
 
     if (event.method === "resume" && !view.showResume) return state
 
-    return { type: "loading", request: { method: event.method }, receipt: view.receipt, refresh: "idle" }
+    return { type: "loading", request: { method: event.method, ...(event.selection && { selection: event.selection }) }, receipt: view.receipt, refresh: "idle" }
   }
 
   if (state.type !== "loading" || state.request !== event.request) return state
@@ -150,5 +154,6 @@ export function transitionCode(state: CodeState, event: Event): CodeState {
     return { type: "failed", code: event.code, method: event.request.method, receipt: state.receipt }
   }
 
-  return { type: "ready", receipt: event.receipt }
+  return { type: "ready", receipt: event.receipt,
+    ...(event.receipt.status === "pending" && event.receipt.budgetRequired && { selection: event.request.selection }) }
 }

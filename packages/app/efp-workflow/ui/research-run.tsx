@@ -263,7 +263,9 @@ export function ResearchRun(props: {
         <Show when={error()}>
           {(code) => (
             <div role="alert">
-              {code() === "request-conflict"
+              {code() === "budget-unavailable"
+                ? "Сервер не может зарезервировать расходы исследования в пределах лимита задачи. Запрос не отправлен."
+                : code() === "request-conflict"
                 ? "Режим или подключение изменились. Обнови состояние исследования."
                 : code() === "invalid-transition"
                   ? "Для исследования нужен принятый запуск с доступным маршрутом."

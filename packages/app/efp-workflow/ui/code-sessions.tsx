@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Index, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { CodeExecution, CodeSelection, CodeSession, CodeUsage } from "../model/code-execution-client"
 import { batchDraft, usageParts } from "./code-execution-machine"
+import { budgetFailure, CodeBudget } from "./code-budget"
 import "./code-sessions.css"
 
 const roles = {
@@ -19,6 +20,11 @@ export function CodeStart(props: {
   suggest?: () => void
   effortAvailable?: boolean
   disabled: boolean
+  budgetRequired?: boolean
+  budget?: CodeExecution["budget"]
+  selection?: string
+  failure?: string
+  estimate?: (models: CodeSelection) => void
   start: (models: CodeSelection) => void
 }) {
   const [choices, setChoice] = createStore({ decision: "", developer: "", reviewer: "" })
@@ -29,8 +35,7 @@ export function CodeStart(props: {
   const stale = () => roleIds.some(missing)
   const automatic = () => !draft.enabled && effort() === "standard" && roleIds.every((role) => !choices[role])
 
-  function submit() {
-    if (props.disabled || stale() || paths().error) return
+  const selection = createMemo(() => {
     const models: CodeSelection = {}
 
     if (paths().batch) models.batch = paths().batch
@@ -38,7 +43,15 @@ export function CodeStart(props: {
     if (props.effortAvailable && effort() !== "standard") models.effort = effort()
 
     for (const role of roleIds) if (choices[role]) models[role] = choices[role]
-    props.start(models)
+    return models
+  })
+  const current = () => props.selection === JSON.stringify(selection())
+  const needsEstimate = () => props.budgetRequired && (!current() || !props.budget?.quoteId)
+
+  function submit() {
+    if (props.disabled || stale() || paths().error) return
+    if (needsEstimate()) return props.estimate?.(selection())
+    props.start(selection())
   }
 
   return (
@@ -115,7 +128,15 @@ export function CodeStart(props: {
           <Show when={paths().error}>{(error) => <p role="alert" class="error-notice">{error()}</p>}</Show>
         </Show>
       </fieldset>
-      <button type="button" class="button" disabled={props.disabled || stale() || !!paths().error} onClick={submit}>Запустить исправление</button>
+      <Show when={props.budgetRequired}>
+        <Show when={current() && props.budget} fallback={<p>Сначала рассчитай расход с выбранными моделями и файлами. Расчёт не вызывает модели.</p>}>
+          {(budget) => <CodeBudget budget={budget()} preview />}
+        </Show>
+        <Show when={current() && budgetFailure(props.failure)}>{(reason) => <p role="alert" class="error-notice">{reason()}</p>}</Show>
+      </Show>
+      <button type="button" class="button" disabled={props.disabled || stale() || !!paths().error} onClick={submit}>
+        {needsEstimate() ? "Рассчитать стоимость" : "Запустить исправление"}
+      </button>
     </>
   )
 }

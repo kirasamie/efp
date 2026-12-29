@@ -1,5 +1,6 @@
 import { Context, Effect, Schema, type Scope } from "effect"
 import type { CodeReceipt, CodeSession } from "./code-receipt"
+import type { CodeCharge } from "./code-budget"
 import type { ProviderTextConfig, ProviderTextOptions, ProviderTextResult } from "./provider-text"
 
 /** Only stable error codes cross the host boundary. */
@@ -17,8 +18,8 @@ export interface CodeRequest {
   readonly output: Schema.Constraint
   readonly system: string
   readonly maxTokens: number
-  /** Count dispatch to the pinned connection and persist measured usage before session teardown. */
-  readonly account: (usage?: ProviderTextResult["usage"]) => Effect.Effect<void, unknown>
+  /** Authorize exactly one dispatch before fetch, then reconcile before the answer is used. */
+  readonly account: (event: CodeCharge) => Effect.Effect<void, CodeRuntimeError>
   /** Persist identifiers before dispatch and after an answer, even when execution fails later. */
   readonly record: (sessions: readonly CodeSession[]) => Effect.Effect<void, unknown>
 }

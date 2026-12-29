@@ -102,7 +102,7 @@ export const makePool = Effect.fnUntraced(function* (
     refreshCatalogIfDue: Effect.forEach(slots, service =>
       service.refreshCatalogIfDue.pipe(Effect.catch(() => Effect.void)), { discard: true }),
     // Pin the whole directory through consent and dispatch. A different chat provider may own the turn.
-    media: (revision, input, signal) => gate.withPermit(Effect.gen(function* () {
+    media: (revision, input, signal, confirm) => gate.withPermit(Effect.gen(function* () {
       const current = yield* view.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
       if (current.directory.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
       const connections = yield* list.pipe(Effect.mapError((): MediaFailure => "stale-profile"))
@@ -110,7 +110,7 @@ export const makePool = Effect.fnUntraced(function* (
       const target = targets.length === 1 ? targets[0] : undefined
       const run = target && slots[target.slot]?.media
       if (!target || !run) return yield* Effect.fail<MediaFailure>("not-configured")
-      return yield* run(target.profile.revision, input, signal)
+      return yield* run(target.profile.revision, input, signal, confirm)
     })),
     complete: (revision, modelId, body, signal) => gate.withPermit(Effect.gen(function* () {
       const snapshot = yield* view

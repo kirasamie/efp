@@ -8,7 +8,7 @@ import { Location } from "@opencode/schema/location"
 import { Model } from "@opencode/schema/model"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Semaphore, Stream } from "effect"
+import { Context, Effect, Layer, Result, Semaphore, Stream } from "effect"
 import { EmbeddedHost } from "../../../sdk/src/internal/host"
 import { Config } from "../../src/config"
 import { llmClient } from "../../src/effect/app-node-platform"
@@ -28,6 +28,8 @@ interface Dispatch {
   readonly id: string
   readonly request: CodeRequest
   sent: boolean
+  dispatched?: boolean
+  readonly audit?: boolean
   result?: ProviderTextResult
   failure?: CodeRuntimeError
 }
@@ -40,19 +42,20 @@ function transport(select: RoleConfig, options?: ProviderTextOptions) {
     ...options,
     fetch: async (url, init) => {
       const job = active
-      if (!job || !job.sent || init?.signal?.aborted) throw denied()
-      // Start accounting in the same synchronous dispatch as fetch, after all local checks.
-      const cancel = new AbortController()
-      const signal = init?.signal ? AbortSignal.any([init.signal, cancel.signal]) : cancel.signal
-      const response = (options?.fetch ?? fetch)(url, { ...init, signal })
-      const recorded = Effect.runPromise(job.request.account()).catch((error: unknown) => {
-        // A failed journal write revokes the grant even when the response headers have already arrived.
-        cancel.abort()
-        void response.then((reply) => reply.body?.cancel()).catch(() => undefined)
-        throw error
-      })
-      const [reply] = await Promise.all([response, recorded])
-      return reply
+      if (!job || !job.sent || job.dispatched || init?.signal?.aborted || typeof init?.body !== "string") throw denied()
+      job.dispatched = true
+      // Commit the grant before any request bytes can leave. A failed or interrupted commit never sends.
+      const recorded = await Effect.runPromise(Effect.result(job.request.account({
+        kind: "dispatch", role: job.audit ? "audit" : job.request.role, workerIndex: job.request.workerIndex,
+        providerId: config.provider, modelId: config.model,
+        outputTokens: job.request.maxTokens, bytes: Buffer.byteLength(init.body),
+      })), { signal: init.signal ?? undefined })
+      if (Result.isFailure(recorded)) {
+        job.failure = recorded.failure
+        throw denied()
+      }
+      if (active !== job || init.signal?.aborted) throw denied()
+      return (options?.fetch ?? fetch)(url, init)
     },
   })
   const stream: Context.Service.Shape<typeof LLMClient.Service>["stream"] = (input) =>
@@ -70,11 +73,14 @@ function transport(select: RoleConfig, options?: ProviderTextOptions) {
       const result = yield* provider(config).generate(part.text, {
         system: job.request.system, maxTokens: job.request.maxTokens, output: job.request.output,
       }).pipe(Effect.mapError((error) => {
-        job.failure = new CodeRuntimeError({ code: error.code })
+        job.failure ??= new CodeRuntimeError({ code: error.code })
+        return denied()
+      }))
+      yield* job.request.account({ kind: "settle", usage: result.usage }).pipe(Effect.mapError((error) => {
+        job.failure = error
         return denied()
       }))
       job.result = result
-      if (result.usage) yield* job.request.account(result.usage).pipe(Effect.mapError(denied))
       return Stream.fromIterable([
         LLMEvent.textStart({ id: job.id }),
         LLMEvent.textDelta({ id: job.id, text: result.text }),
@@ -217,7 +223,7 @@ export const openCodeAgent = Effect.fnUntraced(function* (config: ProviderTextCo
     }
     traces.set(key, trace)
     yield* request.record([...traces.values()]).pipe(Effect.mapError(incomplete))
-    const job: Dispatch = { id: prompt.id, request, sent: false }
+    const job: Dispatch = { id: prompt.id, request, sent: false, audit: mode?.audit }
     yield* connection.run(job, sessions.resume(sessionID).pipe(Effect.andThen(sessions.wait(sessionID)))).pipe(
       Effect.onInterrupt(() => sessions.interrupt(sessionID, { resume: false }).pipe(Effect.asVoid)),
     )

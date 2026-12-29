@@ -1,0 +1,66 @@
+name: efp-local
+
+x-runtime: &runtime
+  init: true
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:mode=1777
+  stop_grace_period: 30s
+
+x-build: &build
+  context: ./dist/efp-compose
+  dockerfile: ../../script/efp/docker/Dockerfile
+
+x-health: &health
+  interval: 10s
+  timeout: 5s
+  start_period: 70s
+  retries: 5
+
+services:
+  web:
+    <<: *runtime
+    build:
+      <<: *build
+      target: web
+    networks: [web]
+    ports:
+      - "127.0.0.1:4319:4319"
+    volumes:
+      - web-data:/data
+      - web-project:/workspace
+    healthcheck:
+      <<: *health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4319/efp/login').then(r=>process.exit(r.ok?0:1))"]
+
+  workflow:
+    <<: *runtime
+    build:
+      <<: *build
+      target: workflow
+    networks: [workflow]
+    ports:
+      - "127.0.0.1:4176:4176"
+    volumes:
+      - workflow-data:/data
+      - workflow-project:/workspace
+    environment:
+      EFP_WORKFLOW_REPO: /workspace
+      EFP_WORKFLOW_DB: /data/runs.sqlite
+      EFP_WORKFLOW_WEB_ORIGIN: http://127.0.0.1:4176
+    healthcheck:
+      <<: *health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4176/health').then(r=>process.exit(r.ok?0:1))"]
+
+networks:
+  web: {}
+  workflow: {}
+
+volumes:
+  web-data: {}
+  web-project: {}
+  workflow-data: {}
+  workflow-project: {}

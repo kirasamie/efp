@@ -17,6 +17,7 @@ export const AppOptions = Schema.Struct({
       name: Schema.optional(Schema.String),
       version: Schema.optional(Schema.String),
       channel: Schema.optional(Schema.String),
+      requireVerifiedMediaRevert: Schema.optional(Schema.Boolean),
     }),
   ),
   database: Schema.optional(Database.Options),

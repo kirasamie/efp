@@ -20,6 +20,8 @@ import { DesktopLogging } from "./native/logging"
 import { BackgroundService } from "./service/background-service"
 import { DesktopCli } from "./service/desktop-cli"
 import { marks } from "./lifecycle/marks"
+import { takeSharedSettings } from "./lifecycle/shared-settings"
+import { runSharedWorkspace } from "./service/efp-shared-workspace"
 
 // Everything above has been loaded and evaluated by now; the layers start below.
 marks.bundle = Date.now()
@@ -36,6 +38,8 @@ const runIpc = Effect.fn("Desktop.runIpc")(function* () {
   yield* Effect.forkScoped(plugins.start)
   if (IS_EFP_DESKTOP && process.platform === "win32") {
     const provider = yield* DesktopProvider.Service
+    const shared = takeSharedSettings()
+    if (!app.isPackaged && shared) yield* Effect.forkScoped(runSharedWorkspace(shared))
     yield* Effect.forkScoped(runCatalogRefresh(provider.refreshCatalogIfDue))
     if (app.isPackaged) {
       const channel = import.meta.env.EFP_DESKTOP_ARCHIVE_CHANNEL

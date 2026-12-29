@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises"
 import { Context, Effect, Layer, Schema } from "effect"
 import { WorkflowGithubPrRequest } from "@opencode/schema/efp-github"
 import { StartWorkflow, WorkflowRepository, WorkflowRun, WorkflowRunId } from "@opencode/schema/efp-workflow"
+import { WorkflowBudgetFailure } from "@opencode/schema/efp-workflow-budget"
 import {
   CodeBatch, CodeEffort, CodeReceipt, type CodeRepair, ModelSelection, completeCodeSessions, maxCodeReviewDiffBytes, validCodeAssignments,
 } from "./workflow/code-receipt"
@@ -41,11 +42,14 @@ const decodeRepo = Schema.decodeUnknownEffect(WorkflowRepository, strict)
 const decodeRun = Schema.decodeUnknownEffect(WorkflowRun, strict)
 // Pending responses may also carry catalog hints, which are not evidence of an execution.
 const decodeReceipt = Schema.decodeUnknownEffect(CodeReceipt)
+const isBudgetFailure = Schema.is(WorkflowBudgetFailure)
 
 type Failure = "invalid-input" | "invalid-config" | "repository-mismatch" | "run-mismatch" | "scope-mismatch" |
   "invalid-response" | "http-rejected" | "transport-failed" | "unknown-result" | "deadline" | "paused" |
-  "execution-failed" | "unverified-diff" | "tests-unavailable" | "tests-failed" | "audit-failed" | "repair-required"
-type Progress = { runId: string; branch: string; phase: string; files?: number; workers?: number; checks?: number }
+  "execution-failed" | "unverified-diff" | "tests-unavailable" | "tests-failed" | "audit-failed" | "repair-required" |
+  WorkflowBudgetFailure
+type Progress = { runId: string; branch: string; phase: string; files?: number; workers?: number; checks?: number;
+  budget?: Omit<NonNullable<CodeReceipt["budget"]>, "quoteId">; failure?: WorkflowBudgetFailure }
 
 /** The CLI has no generic remote client, command execution or approval capability. */
 export class WorkflowTaskClient extends Context.Service<WorkflowTaskClient, {
@@ -156,6 +160,12 @@ const execute = Effect.fnUntraced(function* (input: Task, run: WorkflowRun & { b
       return { reason: "ci" as const, route: { models: item.models, roleProviders: item.roleProviders } }
     }
     if (item.humanReview?.decision === "request-changes") return yield* Effect.fail("repair-required" as const)
+    const failure = [item.failure, item.audit?.failure].find(isBudgetFailure)
+    if (item.status === "pending" && item.budget) {
+      const { quoteId: _, ...budget } = item.budget
+      api.report({ runId: run.runId, branch: run.branch, phase: "estimate", budget, ...(failure && { failure }) })
+    }
+    if (failure) return yield* Effect.fail(failure)
     if ("failure" in step) return yield* Effect.fail(step.failure)
     if ("done" in step) {
       report("verified", { files: item.changedPaths.length, workers: item.subtasks?.length, checks: item.verification?.commands.length })
@@ -169,6 +179,21 @@ const execute = Effect.fnUntraced(function* (input: Task, run: WorkflowRun & { b
       report(step.wait)
       body = undefined
       yield* Effect.sleep("1 second")
+      continue
+    }
+    if (step.action === "start" && (item.budgetRequired || item.budget || sent.has("estimate"))) {
+      if (!item.budgetRequired || item.failure || sent.has("start")) return yield* Effect.fail("execution-failed" as const)
+      const options = { batch: input.batch, effort: input.effort ?? "standard", models: input.models }
+      if (!sent.has("estimate")) {
+        sent.add("estimate")
+        body = { action: "estimate", ...options }
+        continue
+      }
+      // The CLI task explicitly authorized this scope. Never confirm a changed second estimate.
+      if (!item.budget?.quoteId) return yield* Effect.fail("unknown-result" as const)
+      sent.add("start")
+      report("start")
+      body = { action: "start", ...options, quoteId: item.budget.quoteId }
       continue
     }
     if (sent.has(step.action)) return yield* Effect.fail("unknown-result" as const)

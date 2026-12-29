@@ -2,6 +2,7 @@ import { Effect, ManagedRuntime, Result } from "effect"
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution, type HumanReviewInput } from "../model/code-execution-client"
 import { reviewView, transitionReview, type ReviewAction, type ReviewState } from "./human-review-machine"
+import { budgetFailure, CodeBudget } from "./code-budget"
 import "./run-clarification.css"
 
 const auditLabels = {
@@ -13,6 +14,8 @@ const auditLabels = {
 
 /** Keeps the model's free-form comment separate from safe, locally worded service failures. */
 function auditFailure(code?: string) {
+  const reason = budgetFailure(code)
+  if (reason) return reason
   switch (code) {
     case "worktree-mismatch": return "Сохранённый diff отличается от рабочей копии."
     case "source-unavailable": return "Отправка данных ревьюеру заблокирована проверкой содержимого."
@@ -84,6 +87,8 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
         {(diff) => <pre class="workflow-review-diff" tabindex="0" aria-label="Сохранённый Git diff">{diff()}</pre>}
       </Show>
       <Show when={view().showAudit}>
+        <Show when={props.receipt.budget}>{(budget) => <CodeBudget budget={budget()} />}</Show>
+        <Show when={budgetFailure(props.receipt.failure)}>{(reason) => <p role="alert" class="error-notice">{reason()}</p>}</Show>
         <p>Проверки пройдены. Ревьюер получит проверенный diff и итоги команд. Запуск расходует один запрос к модели.</p>
         <button type="button" class="button" disabled={!view().canAudit} onClick={() => void submit("audit")}>
           Запустить итоговое ревью
@@ -94,6 +99,9 @@ export function HumanReviewPanel(props: { runId: string; active: boolean; receip
           <>
             <p role="status">{auditLabels[audit().status]}</p>
             <Show when={audit().status === "failed"}><p class="error-notice">{auditFailure(audit().failure)}</p></Show>
+            <Show when={props.receipt.retryAllowed === false}>
+              <p role="alert">Запрос аудита мог быть оплачен. Сверь списание у провайдера. Новые попытки заблокированы.</p>
+            </Show>
             <Show when={audit().comment}>{(value) => <p>{value()}</p>}</Show>
             <Show when={audit().sessionId}>{(id) => <p>Сессия ревьюера <code>{id()}</code></p>}</Show>
             <Show when={audit().messageId}>{(id) => <p>Сообщение <code>{id()}</code></p>}</Show>
