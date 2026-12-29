@@ -19,6 +19,7 @@ const failureStatus: Record<WorkflowFailure["code"], number> = {
   "service-unavailable": 503,
   "provider-unconfigured": 503,
   "provider-in-progress": 409,
+  "budget-unavailable": 409,
   "trace-unconfigured": 503,
   "trace-source-unavailable": 503,
   "trace-scope-mismatch": 409,

@@ -6,13 +6,13 @@ import { delimiter, join } from "node:path"
 import { Option, Schema } from "effect"
 import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
 import { WorkflowRun } from "@opencode/schema/efp-workflow"
-import { CodeReceipt, completeCodeSessions, validCodeAssignments } from "./workflow/code-receipt"
+import { CodeReceipt } from "./workflow/code-receipt"
+import { acceptedChange } from "./workflow/code-approval"
 import { verifySavedCodeWorkspace } from "./workflow/code-workspace"
 import { reviewedCommit } from "./workflow/code-publication"
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const repository = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i
-const reserved = /^feature\/workflow_[0-9a-f]{64}$/
 const strict = { onExcessProperty: "error" } as const
 const decodeRun = Schema.decodeUnknownOption(WorkflowRun, strict)
 const decodeReceipt = Schema.decodeUnknownOption(CodeReceipt, strict)
@@ -90,32 +90,11 @@ async function inspect(root: string, runId: string, port: number, scratch: strin
   const url = "http://127.0.0.1:" + port + "/api/efp/runs/" + runId
   const run = Option.getOrUndefined(decodeRun(await readWorkflow(url)))
   const receipt = Option.getOrUndefined(decodeReceipt(await readWorkflow(url + "/code-execution")))
-  const workers = receipt?.subtasks?.length ?? 1
-  const reusePlan = receipt?.repair?.reusePlan === true
-  const planning = reusePlan ? 1 : 2
-  if (!run || run.runId !== runId || run.status !== "accepted" || !run.branch || !reserved.test(run.branch) ||
-      run.repoId !== createHash("sha256").update(root).digest("hex") ||
-      !receipt || receipt.attemptId !== runId || !receipt.taskId || receipt.profile !== "opencode-v2" ||
-      receipt.status !== "succeeded" || receipt.failure || receipt.revision !== run.baseRevision || receipt.branch !== run.branch ||
-      !receipt.diff || !receipt.changedPaths.length || receipt.check !== "passed" || receipt.review !== "accepted" ||
-      (receipt.batch ? !receipt.subtasks || !validCodeAssignments(receipt.batch, receipt.subtasks, receipt.changedPaths) : !!receipt.subtasks) ||
-      (reusePlan && (!receipt.batch || !receipt.repair?.tree || !run.retryOf || run.retryOf !== receipt.taskId)) ||
-      receipt.completedSteps !== workers + planning + 1 || !receipt.models || !receipt.criteria?.length ||
-      !completeCodeSessions(receipt.sessions, receipt.subtasks?.length, reusePlan) ||
-      receipt.usage?.totalAttempts !== workers + planning + 2 || receipt.phaseUsage?.analysing?.totalAttempts !== planning ||
-      receipt.phaseUsage.editing?.totalAttempts !== workers || receipt.phaseUsage.reviewing?.totalAttempts !== 2) {
-    throw new Blocked("Нужен завершённый запуск Workflow v2 на его зарезервированной ветке.")
-  }
-  const { audit, verification, humanReview } = receipt
-  if (verification?.status !== "passed" || verification.failure || !verification.commands.length || !verification.finishedAt ||
-      verification.commands.some((check) => check.status !== "passed" || check.exitCode !== 0 || !check.finishedAt) ||
-      audit?.status !== "accepted" || audit.failure || !audit.comment?.trim() || !audit.attempted ||
-      audit.startedAt < verification.finishedAt ||
-      !audit.sessionId || !audit.messageId || !audit.stepId || audit.messageId === audit.stepId ||
-      receipt.sessions?.some((session) => session.sessionId === audit.sessionId) ||
-      humanReview?.decision !== "accept" || humanReview.decidedAt < audit.startedAt) {
-    throw new Blocked("Требуются успешные проверки, независимое ревью и принятие оператором.")
-  }
+  if (!run || !receipt || run.repoId !== createHash("sha256").update(root).digest("hex"))
+    throw new Blocked("Проверьте запуск Workflow и корень репозитория.")
+  const accepted = acceptedChange(runId, run, receipt)
+  if (accepted === "execution") throw new Blocked("Нужен завершённый запуск Workflow v2 на его зарезервированной ветке.")
+  if (accepted === "review") throw new Blocked("Требуются успешные проверки, независимое ревью и принятие оператором.")
 
   const repo = originName(await git(root, "remote", "get-url", "--all", "origin"))
   if (originName(await git(root, "remote", "get-url", "--push", "--all", "origin")) !== repo) {
@@ -143,8 +122,7 @@ async function inspect(root: string, runId: string, port: number, scratch: strin
     throw new Blocked("Дерево Git не совпадает с принятой текстовой правкой.")
   }
   return {
-    repo, base, branch: run.branch, tree, objects: [snapshot, objects].join(delimiter),
-    approved: humanReview.decidedAt, checks: verification.commands.length,
+    repo, base, tree, objects: [snapshot, objects].join(delimiter), ...accepted,
   }
 }
 

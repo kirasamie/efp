@@ -1,0 +1,17 @@
+.efp-web-history {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.efp-web-history dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.efp-web-history code {
+  font-variant-ligatures: none;
+  color: var(--v2-text-text-base);
+  user-select: all;
+}

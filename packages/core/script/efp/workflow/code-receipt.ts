@@ -1,6 +1,8 @@
 import { Schema } from "effect"
 import { WorkflowRunId } from "@opencode/schema/efp-workflow"
-import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
+import { WorkflowCodeBudget } from "@opencode/schema/efp-workflow-budget"
+import { CodeAllocation, type CodeCharge } from "./code-budget"
+import { WorkflowGithubPublication } from "@opencode/schema/efp-github"
 import { isCodeSourcePath, isNewCodeSourcePath } from "./code-source-path"
 
 /** Identifies the active model step of a running code execution. */
@@ -196,11 +198,16 @@ export type CodeRepair = typeof CodeRepair.Type
 /** Durable result of one authorized code execution on a pinned revision. */
 export const CodeReceipt = Schema.Struct({
   status: Schema.Literals(["pending", "running", "paused", "succeeded", "failed"]),
+  /** Private SQLite grant. The HTTP boundary only exposes its public budget projection. */
+  allocation: Schema.optionalKey(CodeAllocation),
+  budget: Schema.optionalKey(WorkflowCodeBudget),
+  budgetRequired: Schema.optionalKey(Schema.Boolean),
   taskId: Schema.optionalKey(WorkflowRunId),
   attemptId: Schema.optionalKey(WorkflowRunId),
   profile: Schema.optionalKey(Schema.Literals(["opencode-v1", "opencode-v2"])),
   models: Schema.optionalKey(CodeModels),
   roleProviders: Schema.optionalKey(CodeModels),
+  substitutions: Schema.optionalKey(Schema.Array(CodeSession.fields.role).check(Schema.isMaxLength(3))),
   batch: Schema.optionalKey(CodeBatch),
   subtasks: Schema.optionalKey(Schema.Array(CodeSubtask).check(Schema.isMinLength(1), Schema.isMaxLength(4))),
   effort: Schema.optionalKey(CodeEffort),
@@ -222,10 +229,7 @@ export const CodeReceipt = Schema.Struct({
   worktree: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
   tree: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/))),
-  publication: Schema.optionalKey(Schema.Struct({
-    ...WorkflowGithubPrRequest.fields,
-    snapshot: WorkflowGithubPrSnapshot,
-  })),
+  publication: Schema.optionalKey(WorkflowGithubPublication),
   check: Schema.optionalKey(Schema.Literal("passed")),
   review: Schema.optionalKey(Schema.Literal("accepted")),
   diff: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxCodeReviewDiffBytes))),
@@ -260,7 +264,8 @@ export function canRepairCode(item: CodeReceipt, reason: CodeRepair["reason"]) {
   return item.audit?.status === "accepted" && item.humanReview?.decision === "accept"
 }
 export type CodeModelPhase = Exclude<CodeExecutionPhase, "verifying">
-export type CodeProgress = Pick<CodeReceipt, "phase" | "usage" | "phaseUsage" | "review" | "sessions" | "criteria" | "subtasks">
+export type CodeProgress = Pick<CodeReceipt, "phase" | "usage" | "phaseUsage" | "review" | "sessions" | "criteria" | "subtasks"> &
+  { readonly charge?: CodeCharge }
 
 /** Never exposed in HTTP receipts. Only bounded replies and the digest of each corresponding prompt. */
 export const CodeCheckpoint = Schema.Struct({
@@ -271,7 +276,7 @@ export const CodeCheckpoint = Schema.Struct({
 })
 export type CodeCheckpoint = typeof CodeCheckpoint.Type
 export type CodeRoute = Required<Pick<CodeReceipt, "models" | "connectionId">> &
-  Pick<CodeReceipt, "manual" | "responseFormat" | "effort" | "batch" | "roleProviders"> & { providerId: string; modelId: string }
+  Pick<CodeReceipt, "manual" | "responseFormat" | "effort" | "batch" | "roleProviders" | "substitutions"> & { providerId: string; modelId: string }
 
 /** Converts outstanding test evidence to a terminal interrupted snapshot. */
 export function interruptedCodeVerification(verification: CodeVerification, now: number): CodeVerification {

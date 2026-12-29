@@ -2,7 +2,7 @@ import { WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workfl
 import { WorkflowResearchStart } from "@opencode/schema/efp-routing"
 import type { ResearchRoles } from "./research-roles"
 import type { ProviderObservation } from "./provider-observation"
-import type { RoutingService } from "./routing-service"
+import { RoutingService } from "./routing-service"
 import { Effect, Schema } from "effect"
 import { isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./http-response"
 import { runResearch, type ResearchExecutionConfig } from "./research-execution"
@@ -50,6 +50,10 @@ export function researchHttp(
     if (!config) return yield* Effect.fail({ code: "provider-unconfigured" } satisfies WorkflowFailure)
     const body = yield* readJsonBody(request)
     const input = yield* decodeInput(body).pipe(Effect.mapError(() => invalidInput))
+    const routing = yield* RoutingService
+    const catalog = yield* routing.catalog()
+    if (config.mode === "live" && (catalog.taskBudget || catalog.status === "invalid"))
+      return yield* Effect.fail({ code: "budget-unavailable" } satisfies WorkflowFailure)
     if (
       (config.mode === "live" && (input.mode !== "live" || input.connectionId !== config.confirmationId)) ||
       (config.mode === "fixture" && (input.mode === "live" || input.connectionId !== undefined))
