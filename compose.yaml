@@ -32,6 +32,8 @@ services:
     volumes:
       - web-data:/data
       - web-project:/workspace
+    environment:
+      EFP_OPERATOR_INPUT: "${EFP_WEB_OPERATOR_INPUT:-0}"
     healthcheck:
       <<: *health
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4319/efp/login').then(r=>process.exit(r.ok?0:1))"]
@@ -48,6 +50,7 @@ services:
       - workflow-data:/data
       - workflow-project:/workspace
     environment:
+      EFP_OPERATOR_INPUT: "${EFP_WORKFLOW_OPERATOR_INPUT:-0}"
       EFP_WORKFLOW_REPO: /workspace
       EFP_WORKFLOW_DB: /data/runs.sqlite
       EFP_WORKFLOW_WORKTREES: /data/worktrees

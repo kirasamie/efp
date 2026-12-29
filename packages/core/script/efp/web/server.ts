@@ -11,6 +11,8 @@ import { composeWebChannel } from "./compose-channel"
 import { createOAuth } from "./oauth"
 import { oauthClients } from "./oauth-identity"
 import { savedClients } from "./oauth-store"
+import { containerAccess } from "../container-access"
+import { readWebAccess } from "./container-access"
 import { desktopFrame } from "./desktop"
 import { webProfile } from "./migration/profile"
 import { createWorkspaceProxy } from "./proxy"
@@ -123,7 +125,8 @@ function responseHeaders(response: Response) {
 
 async function start() {
   const input = options()
-  const saved = await savedClients(new URL(input.remote ?? "http://127.0.0.1:" + input.port))
+  const operator = input.container ? await containerAccess("web", readWebAccess) : undefined
+  const saved = operator ? {} : await savedClients(new URL(input.remote ?? "http://127.0.0.1:" + input.port))
   const shutdown = new AbortController()
   const stop = () => shutdown.abort()
   const broker = input.desktop ? await desktopFrame(stop) : undefined
@@ -207,7 +210,7 @@ async function start() {
     signal.throwIfAborted()
     const origin = new URL(input.remote ?? "http://127.0.0.1:" + gateway.port)
     const access = createWebAccess(origin)
-    const oauth = createOAuth(origin, access.grant, undefined, oauthClients(origin, saved))
+    const oauth = createOAuth(origin, access.grant, undefined, operator ?? oauthClients(origin, saved))
     const pairing = !input.remote || !oauth.providers.length
     if (input.container) {
       // Compose publishes the gateway only on loopback. Never print a pairing secret to container logs.

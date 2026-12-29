@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { mkdir, realpath } from "node:fs/promises"
@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath } from "node:url"
 import { finish, makeKey, pack, verify } from "./archive.mjs"
+import { localEngine, projectName } from "./engine.mjs"
 
 const root = await realpath(fileURLToPath(new URL("../../../", import.meta.url)))
 const [operation, project, location, secret, ...extra] = process.argv.slice(2)
@@ -13,18 +14,8 @@ const services = ["web", "workflow"]
 const mounts = { data: "/data", project: "/workspace" }
 const volumes = services.flatMap((service) => Object.keys(mounts).map((suffix) => service + "-" + suffix))
 const volumeName = (volume) => project + "_" + volume
-const env = { ...process.env }
-delete env.DOCKER_CONTEXT
-delete env.DOCKER_HOST
-let host
-const dockerOptions = {
-  cwd: root,
-  env,
-  windowsHide: true,
-  stdio: ["ignore", "pipe", "pipe"],
-  encoding: "utf8",
-  timeout: 30000,
-}
+let engine
+const docker = (...args) => engine.docker(...args)
 const run = [
   "run",
   "--rm",
@@ -42,31 +33,6 @@ const run = [
   "--log-driver",
   "none",
 ]
-
-/** Resolve the CLI context once without contacting a daemon. Pin every transfer to the same local socket. */
-function localEndpoint() {
-  if (process.env.DOCKER_HOST && process.env.DOCKER_CONTEXT) throw new Error("Ambiguous Docker context.")
-  const endpoint =
-    process.env.DOCKER_HOST ||
-    execFileSync("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], {
-      ...dockerOptions,
-      env: process.env,
-    }).trim()
-  const local =
-    process.platform === "win32"
-      ? /^npipe:\/\/\/\/\.\/pipe\/(?:docker_engine|dockerDesktopLinuxEngine)$/i
-      : /^unix:\/\/\/[^/\s][^\r\n]*$/
-  if (!local.test(endpoint)) throw new Error("EFP snapshots require a local Docker Engine socket.")
-  return endpoint
-}
-
-function docker(...args) {
-  try {
-    return execFileSync("docker", ["--host", host, ...args], dockerOptions).trim()
-  } catch {
-    throw new Error("Docker " + args[0] + " failed. Check the local engine, project name and built EFP images.")
-  }
-}
 
 function inside(base, path) {
   const part = relative(base, path)
@@ -160,8 +126,8 @@ async function transfer(image, volume, stream, consume) {
         "-",
         ".",
       ]
-  const child = spawn("docker", ["--host", host, ...run, ...args], {
-    env,
+  const child = spawn("docker", ["--host", engine.host, ...run, ...args], {
+    env: engine.env,
     windowsHide: true,
     stdio: stream ? ["pipe", "ignore", "ignore"] : ["ignore", "pipe", "ignore"],
   })
@@ -234,13 +200,13 @@ async function main() {
   if (
     !["backup", "restore"].includes(operation) ||
     !project ||
-    !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(project) ||
+    !projectName.test(project) ||
     !location ||
     !secret ||
     extra.length
   )
     throw new Error("Usage: node script/efp/docker/snapshot.mjs backup|restore PROJECT FOLDER KEY_FILE")
-  host = localEndpoint()
+  engine = localEngine(root)
   const folder = await external(location)
   const keyPath = await external(secret)
   if (inside(folder, keyPath)) throw new Error("Store the key separately from the snapshot.")

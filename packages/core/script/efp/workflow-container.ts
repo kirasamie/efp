@@ -2,6 +2,8 @@ import { existsSync } from "node:fs"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { startWorkflowServer } from "./workflow-server"
+import { containerAccess } from "./container-access"
+import { readWorkflowAccess } from "./workflow/container-access"
 
 const port = 4176
 const origin = process.env.EFP_WORKFLOW_WEB_ORIGIN ?? "http://127.0.0.1:4176"
@@ -56,7 +58,18 @@ function handle(request: Request, path: string) {
   })
 }
 
-const server = startWorkflowServer(port, process.env.EFP_REVISION, undefined, {
+const access = await containerAccess("workflow", readWorkflowAccess)
+// In operator mode only the container's trusted layout and command list come from the environment.
+const configured = access && {
+  repoRoot: process.env.EFP_WORKFLOW_REPO,
+  gitBaseBranch: "develop",
+  codeVerificationCommandsJson: process.env.EFP_WORKFLOW_TEST_COMMANDS_JSON,
+  routingProfilePath: process.env.EFP_ROUTING_PROFILE_PATH,
+  webOrigin: origin,
+  dbPath: process.env.EFP_WORKFLOW_DB,
+  ...access,
+}
+const server = startWorkflowServer(port, process.env.EFP_REVISION, configured, {
   hostname: process.platform === "linux" && existsSync("/.dockerenv") ? "0.0.0.0" : "127.0.0.1",
   handle,
 })

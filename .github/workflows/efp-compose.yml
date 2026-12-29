@@ -9,6 +9,8 @@ on:
       - script/efp/docker-verify.mjs
       - .github/workflows/efp-compose.yml
       - packages/core/script/efp/workflow-container.ts
+      - packages/core/script/efp/container-access.ts
+      - packages/core/script/efp/workflow/container-access.ts
       - packages/core/script/efp/workflow/code-workspace.ts
       - script/efp/verify-staged.mjs
       - packages/core/script/efp/web/**
@@ -68,6 +70,11 @@ jobs:
           export COMPOSE_PROJECT_NAME="$restored"
           docker compose up -d --no-build --wait --wait-timeout 180
           node script/efp/docker-verify.mjs restored
+      - name: Verify opt-in owner login and a Workflow quote without provider traffic
+        run: |
+          export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
+          export EFP_WEB_OPERATOR_INPUT=1 EFP_WORKFLOW_OPERATOR_INPUT=1
+          node script/efp/docker-verify.mjs access
       - name: Service diagnostics
         if: failure()
         run: |

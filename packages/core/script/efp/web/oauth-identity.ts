@@ -185,12 +185,16 @@ export function identityClient(
 }
 
 /** Explicit settings take precedence as a unit. Never fill gaps from another registration. */
-export function oauthClients(origin: URL, saved: Partial<Record<Service, Registration>> = {}): OAuthClient[] {
+export function oauthClients(
+  origin: URL,
+  saved: Partial<Record<Service, Registration>> = {},
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): OAuthClient[] {
   return (["github", "google"] as const).flatMap((id) => {
     const prefix = "EFP_" + id.toUpperCase()
-    const client = process.env[prefix + "_CLIENT_ID"]
-    const secret = process.env[prefix + "_CLIENT_SECRET"]
-    const owner = process.env[prefix + "_OWNER_ID"]
+    const client = environment[prefix + "_CLIENT_ID"]
+    const secret = environment[prefix + "_CLIENT_SECRET"]
+    const owner = environment[prefix + "_OWNER_ID"]
     const entry =
       client === undefined && secret === undefined && owner === undefined ? saved[id] : { client, secret, owner }
     if (!entry) return []
