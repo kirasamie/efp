@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import { app, BrowserWindow, dialog, Menu } from "electron"
+import { efpLocalWebOrigin as origin } from "@opencode/schema/efp-web"
+import { app, type BrowserWindow, dialog, Menu } from "electron"
 import { Cause, Effect, Option, Redacted, Schema } from "effect"
 import { openModelBroker } from "../efp-provider/broker"
 import { sharedMediaConsent } from "../efp-provider/media-live"
@@ -11,8 +11,8 @@ import type { SharedSettings } from "../lifecycle/shared-settings"
 import { nativeT } from "../native/translations"
 import { isRendererUrl } from "../windows/scheme"
 import { closeLease } from "./efp-managed-sidecar"
+import { sharedWindow } from "./efp-web-window"
 
-const origin = "http://127.0.0.1:4319"
 const code = Schema.String.check(Schema.isPattern(/^[\w-]{32}$/))
 const decodeCode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ code })), {
   onExcessProperty: "error",
@@ -145,42 +145,6 @@ function showCode(win: BrowserWindow, value: string) {
     detail: origin + "\n\n" + value,
     noLink: true,
   })
-}
-
-/** No persistent cookies, Desktop preload, regular session hooks, popups or remote navigations. */
-function sharedWindow() {
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    show: false,
-    webPreferences: {
-      partition: "efp-web-" + randomUUID(),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      devTools: false,
-      spellcheck: false,
-      webSecurity: true,
-    },
-  })
-  win.removeMenu()
-  const contents = win.webContents
-  const session = contents.session
-  session.setPermissionCheckHandler(() => false)
-  session.setPermissionRequestHandler((_, __, callback) => callback(false))
-  session.on("will-download", (event) => event.preventDefault())
-  session.webRequest.onBeforeRequest((request, done) => {
-    done({ cancel: URL.parse(request.url)?.origin !== origin })
-  })
-  contents.setWindowOpenHandler(() => ({ action: "deny" }))
-  contents.on("will-attach-webview", (event) => event.preventDefault())
-  contents.on("will-frame-navigate", (event) => {
-    if (!event.isMainFrame || URL.parse(event.url)?.origin !== origin) event.preventDefault()
-  })
-  contents.on("will-redirect", (event) => {
-    if (URL.parse(event.url)?.origin !== origin) event.preventDefault()
-  })
-  return win
 }
 
 /** The gateway closes with its isolated Desktop window, even while the normal Desktop remains in use. */

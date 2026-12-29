@@ -1,10 +1,7 @@
+import { EfpWebLogin } from "@opencode/schema/efp-web"
 import { Schema } from "effect"
 
-const Login = Schema.Struct({
-  providers: Schema.Array(Schema.Literals(["github", "google"])),
-  pairing: Schema.Boolean,
-})
-const decodeLogin = Schema.decodeUnknownPromise(Login)
+const decodeLogin = Schema.decodeUnknownPromise(EfpWebLogin)
 export const handoffKey = "efp.web.oauth.v1"
 const decodeDestination = Schema.decodeUnknownPromise(Schema.Struct({ url: Schema.String }))
 const destinations = {

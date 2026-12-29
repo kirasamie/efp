@@ -62,6 +62,8 @@ type PlatformBase = {
   setVoiceCallActive?(active: boolean): Promise<void>
   /** Local AI API settings, available in the EFP desktop only. */
   efpProvider?: {
+    /** Opens the existing loopback gateway in an isolated client, without sharing provider credentials. */
+    openLocalWeb?(): Promise<void>
     directory?(): Promise<ProviderDirectory>
     saveRouting?(input: ProviderRoutingSave): Promise<ProviderDirectory>
     agentProfiles?(input: ProviderAgentRequest): Promise<ProviderAgentLibrary>

@@ -7,6 +7,7 @@ import { Rpc, RpcGroup } from "effect/rpc"
 
 /** The trusted Windows settings surface reads and updates its profile through Desktop main. */
 export const EfpProviderRpcs = RpcGroup.make(
+  Rpc.make("EfpOpenLocalWeb", { error: ProviderFailure }),
   Rpc.make("EfpProviderDirectory", { success: ProviderDirectory, error: ProviderFailure }),
   Rpc.make("EfpProviderSaveRouting", { payload: ProviderRoutingSave, success: ProviderDirectory, error: ProviderFailure }),
   Rpc.make("EfpProviderAgentProfiles", { payload: ProviderAgentRequest, success: ProviderAgentLibrary, error: ProviderFailure }),

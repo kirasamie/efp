@@ -21,6 +21,7 @@ import type {
 export type ElectronAPI = {
   /** Accesses the EFP provider profile through trusted Desktop IPC. */
   efpProvider: {
+    openLocalWeb(): Promise<void>
     directory(): Promise<ProviderDirectory>
     saveRouting(input: ProviderRoutingSave): Promise<ProviderDirectory>
     agentProfiles(input: ProviderAgentRequest): Promise<ProviderAgentLibrary>
