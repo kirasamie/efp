@@ -22,6 +22,7 @@ import { SettingsRow } from "@/settings/row"
 import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
 import { InterfaceModeSetting } from "./interface-mode"
+import { WebHistorySetting } from "./web-history"
 import "@/settings/settings.css"
 
 const AutoApprovePermissionsSetting: Component = () => {
@@ -330,6 +331,7 @@ export const SettingsGeneral: Component = () => {
           </div>
         </SettingsRow>
 
+        <Show when={platform.efpWeb}>{(web) => <WebHistorySetting web={web()} />}</Show>
         <FollowUpBehaviorSetting />
 
         <QuestionSubmitKeySetting />

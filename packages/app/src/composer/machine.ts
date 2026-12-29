@@ -1,4 +1,5 @@
 import type { SessionMessage } from "@opencode/schema/session-message"
+import { efpDesktopVideoResumeCommand } from "@opencode/schema/efp-desktop-runtime"
 import type { ComposerDelivery, ComposerSelection, ComposerSession } from "./adapter"
 import { parseSlashCommand } from "./client-slash-command"
 import type { PromptHistoryComment } from "./history/entry"
@@ -548,6 +549,9 @@ function blank(snapshot: SubmitSnapshot) {
 }
 
 function findCommand(commands: SubmitSnapshot["commands"], text: string) {
+  // Never send a local recovery request to the chat model while the catalog is empty or loading.
+  const reserved = parseSlashCommand(text.trimStart())
+  if (reserved?.name === efpDesktopVideoResumeCommand) return { command: reserved.name, arguments: reserved.input }
   const parsed = parseSlashCommand(text)
 
   if (!parsed || !commands?.some((item) => item.name === parsed.name)) return

@@ -4,6 +4,7 @@ import type { ReferenceInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
 import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
+import { efpVideoResumeIssue, isEfpVideoResume } from "@opencode/schema/efp-desktop-runtime"
 import type { ComposerSuggestion } from "./types"
 import { createComposerEditor, type ComposerEditorModel } from "./editor/interaction"
 import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspaces/files/model"
@@ -107,14 +108,12 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     return prompt.context.items().filter(isCommentItem).length
   })
 
-  const blank = createMemo(() => {
-    const text = prompt
+  const draftText = () => prompt
       .current()
       .map((part) => ("content" in part ? part.content : ""))
       .join("")
 
-    return text.trim().length === 0 && attachments().length === 0 && commentCount() === 0
-  })
+  const blank = createMemo(() => draftText().trim().length === 0 && attachments().length === 0 && commentCount() === 0)
 
   const stopping = createMemo(() => adapter.working() && blank())
 
@@ -354,12 +353,16 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         })
       },
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
+      videoSaved: (acknowledged) => showToast({
+        title: language.t("efp.video.resume.title"),
+        description: language.t(acknowledged ? "efp.video.resume.saved" : "efp.video.resume.delivery"),
+      }),
       failed: (kind, error) =>
         showToast({
           title: language.t(sendFailedTitle[kind]),
           description:
             kind === "command"
-              ? formatServerError(error, language.t, language.t("common.requestFailed"))
+              ? localizedCommandError(language, error)
               : composerErrorMessage(language, error),
         }),
     },
@@ -613,6 +616,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
           // the composer value as a new prompt. Enter keeps it queued in
           // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
+            if (isEfpVideoResume(draftText())) {
+              showToast({ title: language.t("prompt.toast.unqueueable.title"), description: language.t("efp.video.resume.queue") })
+              return
+            }
             queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue")
 
             return
@@ -684,6 +691,12 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
   return controller as ComposerModel
+}
+
+function localizedCommandError(language: ReturnType<typeof useLanguage>, cause: unknown) {
+  const message = formatServerError(cause, language.t, language.t("common.requestFailed"))
+  const issue = efpVideoResumeIssue(message)
+  return issue ? language.t(`efp.video.resume.${issue}`) : message
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {

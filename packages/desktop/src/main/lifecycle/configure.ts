@@ -9,6 +9,7 @@ import { clearWorkflowEnvironment } from "../../../script/efp-environment.mjs"
 import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL, IS_EFP_DESKTOP } from "../constants"
 import { debuggingSwitches } from "../diagnostics/options"
 import { applySmoothScrolling } from "../native/smooth-scrolling"
+import { captureSharedSettings } from "./shared-settings"
 
 const testOnboarding = process.env.OPENCODE_TEST_ONBOARDING === "1"
 
@@ -19,7 +20,10 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 // needs userData to find the persisted window list and state.
 export function configureApplication() {
   // Direct launches from a terminal also need isolation before the first window or sidecar starts.
-  if (IS_EFP_DESKTOP) clearWorkflowEnvironment(process.env)
+  if (IS_EFP_DESKTOP) {
+    clearWorkflowEnvironment(process.env)
+    captureSharedSettings(process.platform === "win32" && !app.isPackaged)
+  }
   try {
     process.chdir(homedir())
   } catch {}

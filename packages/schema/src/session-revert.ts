@@ -13,6 +13,15 @@ export const Revert = Schema.Struct({
   files: Schema.Array(FileDiff.Info).pipe(optional),
 }).annotate({ identifier: "Session.Revert" })
 
+/** Projection only. Authorizing any disk or history mutation requires the private journal. */
+export function isStagedMediaRevert(revert?: {
+  readonly snapshot?: string
+  readonly files?: readonly { readonly file?: string; readonly status: string }[]
+} | null) {
+  return !revert?.snapshot && revert?.files?.some(({ file, status }) =>
+    status === "deleted" && !!file && /^assets\/efp\/[a-f0-9]{32}\.(?:png|jpg|webp|mp4)$/.test(file))
+}
+
 const FileDiffV1 = Schema.Struct({
   path: Schema.String,
   status: Schema.Literals(["added", "modified", "deleted"]),

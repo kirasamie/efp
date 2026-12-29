@@ -4,6 +4,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { CodeExecutionClient, codeExecutionHttpLayer, type CodeExecution, type CodeSelection } from "../model/code-execution-client"
 import { codeView, repairReason, transitionCode, transitionRepair, type RepairState, type CodeOperation, type CodeState } from "./code-execution-machine"
 import { CodeCosts, CodePlan, CodeSessions, CodeStart, PinnedModels } from "./code-sessions"
+import { budgetFailure, CodeBudget } from "./code-budget"
 import { codeStatus } from "./live-stages"
 import { useWorkflowNavigation } from "./navigation"
 import { runHref } from "./route"
@@ -11,10 +12,16 @@ import "./run-clarification.css"
 
 /** Explains actionable server failures with user-facing language. */
 export function executionFailure(code: string | undefined) {
+  const reason = budgetFailure(code)
+  if (reason) return reason
   switch (code) {
     case "provider-unconfigured":
     case "no-model":
       return "Проверь подключение AI API и доступность выбранных моделей на сервере Workflow."
+    case "provider-auth":
+      return "Провайдер отклонил авторизацию. Проверь ключ и права подключения."
+    case "provider-rate-limit":
+      return "Провайдер ограничил частоту запросов. Дождись снятия ограничения."
     case "checkpoint-mismatch":
       return "Сохранённые шаги не соответствуют текущей задаче. Подготовь новую попытку."
     case "invalid-assignment":
@@ -152,9 +159,9 @@ export function CodeExecutionPanel(props: {
 
     if (failure.method === "stop") return "Остановка правки не подтверждена. Обнови состояние перед повторной командой."
 
-    if (failure.code === "provider-unconfigured") return executionFailure(failure.code)
+    if (failure.code === "provider-unconfigured" || failure.code === "budget-unavailable") return executionFailure(failure.code)
 
-    if (failure.method === "start" && failure.code === "invalid-input") return "Проверь задание, пути файлов и доступность выбранных моделей."
+    if ((failure.method === "start" || failure.method === "estimate") && failure.code === "invalid-input") return "Проверь задание, пути файлов и доступность выбранных моделей."
 
     if (failure.method === "pause" || failure.method === "resume")
       return "Сервер не подтвердил смену состояния. Обнови состояние перед повторной командой."
@@ -177,9 +184,10 @@ export function CodeExecutionPanel(props: {
 
   /** Serializes control commands and polling, reconciling queued refreshes only with reads. */
   async function load(method: CodeOperation, models?: CodeSelection) {
-    if ((method === "start" || method === "resume" || method === "suggest") && !props.canStart) return
+    if ((method === "start" || method === "estimate" || method === "resume" || method === "suggest") && !props.canStart) return
     const before = state()
-    const next = transitionCode(before, { type: "request", method })
+    const selection = method === "estimate" || method === "start" ? JSON.stringify(models ?? {}) : undefined
+    const next = transitionCode(before, { type: "request", method, selection })
 
     if (next === before || next.type !== "loading") return
     setState(next)
@@ -188,9 +196,10 @@ export function CodeExecutionPanel(props: {
     clearTimeout(poll)
     const request = next.request
 
+    const quoteId = next.receipt?.budget?.quoteId
     const program = Effect.flatMap(CodeExecutionClient, (client) =>
-      method !== "start" ? client[method](props.runId)
-        : next.receipt?.repair ? client.startRepair(props.runId) : client.start(props.runId, models))
+      method === "estimate" ? client.estimate(props.runId, models) : method !== "start" ? client[method](props.runId)
+        : next.receipt?.repair ? client.startRepair(props.runId, quoteId) : client.start(props.runId, models, quoteId))
       .pipe(Effect.timeout("30 seconds"), Effect.result)
 
     const result = await runtime.runPromise(program, { signal: controller.signal }).catch(() => undefined)
@@ -247,12 +256,18 @@ export function CodeExecutionPanel(props: {
         </Show>
         <Show when={receipt()?.models || receipt()?.roleProviders}>
           <PinnedModels models={receipt()?.models} providers={receipt()?.roleProviders} />
+          <Show when={receipt()?.substitutions?.length}>
+            <p>Для недоступных назначений сервер до запуска выбрал разрешённые модели того же класса.</p>
+          </Show>
         </Show>
         <Show when={receipt()?.batch || receipt()?.subtasks?.length ? receipt() : undefined}>
           {(current) => <CodePlan receipt={current()} />}
         </Show>
         <Show when={(costs()?.usage || costs()?.phaseUsage || costs()?.audit) && costs()}>
           {(current) => <CodeCosts receipt={current()} />}
+        </Show>
+        <Show when={receipt()?.status !== "pending" && costs()?.budget}>
+          {(budget) => <CodeBudget budget={budget()} />}
         </Show>
         <Show when={receipt()?.effort}>{(value) => <p>Профиль Auto · {value()}</p>}</Show>
         <Show when={requestError()}>
@@ -263,11 +278,20 @@ export function CodeExecutionPanel(props: {
           <p>Workflow передаст задание и подобранные файлы в настроенный AI API. Запрос может расходовать квоту API. Правка сохранится в отдельном рабочем дереве Git.</p>
           <Show when={receipt()?.repair} fallback={
             <CodeStart disabled={view().pending || !view().showStart} models={receipt()?.manualModels} effortAvailable={receipt()?.effortAvailable}
+              budgetRequired={receipt()?.budgetRequired} budget={receipt()?.budget} failure={receipt()?.failure}
+              selection={view().selection} estimate={(models) => void load("estimate", models)}
               recovery={receipt()?.recovery} suggest={() => void load("suggest")}
               start={(models) => void load("start", models)} />
           }>
-            <button type="button" class="button" disabled={view().pending || !view().showStart}
-              onClick={() => void load("start")}>Запустить доработку</button>
+            <Show when={receipt()?.budget}>{(budget) => <CodeBudget budget={budget()} preview />}</Show>
+            <Show when={receipt()?.failure}><p class="error-notice" role="alert">{executionFailure(receipt()?.failure)}</p></Show>
+            <Show when={!receipt()?.budgetRequired || receipt()?.budget?.quoteId} fallback={
+              <button type="button" class="button" disabled={view().pending || !view().showStart}
+                onClick={() => void load("estimate")}>Рассчитать стоимость доработки</button>
+            }>
+              <button type="button" class="button" disabled={view().pending || !view().showStart}
+                onClick={() => void load("start")}>Запустить доработку</button>
+            </Show>
           </Show>
         </Show>
         <Show when={view().showStop}>
@@ -286,6 +310,9 @@ export function CodeExecutionPanel(props: {
         </Show>
         <Show when={receipt()?.status === "failed" && receipt()?.failure !== "interrupted"}>
           <p class="error-notice" role="alert">{executionFailure(receipt()?.failure)}</p>
+        </Show>
+        <Show when={receipt()?.status === "failed" && receipt()?.retryAllowed === false}>
+          <p role="alert">Повтор заблокирован. Сверь уже отправленные запросы и списания у провайдера.</p>
         </Show>
         <Show when={receipt()?.sessions?.length ? receipt() : undefined}>
           {(current) => <CodeSessions receipt={current()} />}

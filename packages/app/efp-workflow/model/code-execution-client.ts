@@ -1,5 +1,6 @@
-import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
+import { WorkflowGithubPublication } from "@opencode/schema/efp-github"
 import { WorkflowRun, WorkflowRunId } from "@opencode/schema/efp-workflow"
+import { WorkflowCodeBudget } from "@opencode/schema/efp-workflow-budget"
 import { Context, Effect, Layer, Schema } from "effect"
 import { GitStartError, requestWorkflow } from "./git-start-client"
 
@@ -136,14 +137,10 @@ const Repair = Schema.Struct({
 
 export type RepairReason = Exclude<typeof Repair.Type.reason, "ci">
 
-/** Only a persisted inspection is evidence for the accepted tree, independently of its base commit. */
-const Publication = Schema.Struct({
-  ...WorkflowGithubPrRequest.fields,
-  snapshot: WorkflowGithubPrSnapshot,
-})
-
 /** Result of the server-side coding workflow, separate from run intake. */
 const CodeExecution = Schema.Struct({
+  budgetRequired: Schema.optionalKey(Schema.Boolean),
+  budget: Schema.optionalKey(WorkflowCodeBudget),
   taskId: Schema.optionalKey(WorkflowRunId),
   attemptId: Schema.optionalKey(WorkflowRunId),
   profile: Schema.optionalKey(Schema.Literals(["opencode-v1", "opencode-v2"])),
@@ -153,9 +150,10 @@ const CodeExecution = Schema.Struct({
   batch: Schema.optionalKey(Batch),
   reviewFeedback: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   repair: Schema.optionalKey(Repair),
-  publication: Schema.optionalKey(Publication),
+  publication: Schema.optionalKey(WorkflowGithubPublication),
   subtasks: Schema.optionalKey(Subtasks),
   roleProviders: Schema.optionalKey(RoleModels),
+  substitutions: Schema.optionalKey(Schema.Array(CodeSession.fields.role).check(Schema.isMaxLength(3))),
   usage: Schema.optionalKey(Usage),
   phaseUsage: Schema.optionalKey(Schema.Struct({
     analysing: Schema.optionalKey(Usage),
@@ -197,8 +195,9 @@ export type CodeExecution = typeof CodeExecution.Type
 
 /** Allows preparing a new attempt from a failed or returned coding proposal. */
 export function canPrepareRetry(receipt: CodeExecution | undefined) {
+  if (receipt?.retryAllowed === false) return false
   return receipt?.humanReview?.decision === "request-changes" ||
-    (receipt?.status === "failed" && receipt.failure !== "unsupported-task" && receipt.retryAllowed !== false)
+    (receipt?.status === "failed" && receipt.failure !== "unsupported-task")
 }
 
 /** Keeps the actionable answer first on retry. Never truncate the answer or overwrite the user's draft. */
@@ -216,11 +215,13 @@ export class CodeExecutionClient extends Context.Service<
   {
     readonly read: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
     /** Latches explicit choices at start. Missing roles keep the server's automatic selection. */
-    readonly start: (runId: string, models?: CodeSelection) => Effect.Effect<CodeExecution, GitStartError>
+    readonly start: (runId: string, models?: CodeSelection, quoteId?: string) => Effect.Effect<CodeExecution, GitStartError>
+    /** Obtain a bound quote without granting permission to run a generation. */
+    readonly estimate: (runId: string, models?: CodeSelection) => Effect.Effect<CodeExecution, GitStartError>
     /** Prepare a child branch without starting a model request. */
     readonly repair: (parent: WorkflowRun, reason: RepairReason) => Effect.Effect<WorkflowRun, GitStartError>
     /** Start the linked child with the parent's server-pinned choices. */
-    readonly startRepair: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
+    readonly startRepair: (runId: string, quoteId?: string) => Effect.Effect<CodeExecution, GitStartError>
     /** Reads the provider catalog without creating an attempt. */
     readonly suggest: (runId: string) => Effect.Effect<CodeExecution, GitStartError>
     /** Requests a checkpoint after the active model step. */
@@ -242,7 +243,7 @@ const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 
 const decodeExecution = Schema.decodeUnknownEffect(CodeExecution)
 
-type CodeAction = HumanReviewInput | { action: "start"; models?: ModelSelection; effort?: CodeSelection["effort"]; batch?: CodeSelection["batch"] } |
+type CodeAction = HumanReviewInput | { action: "start" | "estimate"; quoteId?: string; models?: ModelSelection; effort?: CodeSelection["effort"]; batch?: CodeSelection["batch"] } |
   { action: "test" | "stop" | "pause" | "resume" | "audit" | "suggest" } | { action: "replace"; model: string } |
   { action: "retest"; tree: string; startedAt: number }
 
@@ -263,10 +264,12 @@ function request(runId: string, method: "GET" | "POST", input?: CodeAction) {
 /** Supplies the same-origin Workflow transport. */
 export const codeExecutionHttpLayer = Layer.succeed(CodeExecutionClient, {
   read: (runId) => request(runId, "GET"),
-  start: (runId, { effort, replacement, batch, ...models }: CodeSelection = {}) => {
+  estimate: (runId, { effort, batch, replacement: _, ...models }: CodeSelection = {}) =>
+    request(runId, "POST", { action: "estimate", models, effort, batch }),
+  start: (runId, { effort, replacement, batch, ...models }: CodeSelection = {}, quoteId) => {
     if (replacement) return request(runId, "POST", { action: "replace", model: replacement })
 
-    if (effort || Object.keys(models).length) return request(runId, "POST", { action: "start", models, effort, batch })
+    if (quoteId || effort || Object.keys(models).length) return request(runId, "POST", { action: "start", models, effort, batch, quoteId })
 
     return request(runId, "POST", batch ? { action: "start", batch } : undefined)
   },
@@ -285,7 +288,7 @@ export const codeExecutionHttpLayer = Layer.succeed(CodeExecutionClient, {
 
     return child
   }),
-  startRepair: (runId) => request(runId, "POST", { action: "start" }),
+  startRepair: (runId, quoteId) => request(runId, "POST", { action: "start", quoteId }),
   suggest: (runId) => request(runId, "POST", { action: "suggest" }),
   pause: (runId) => request(runId, "POST", { action: "pause" }),
   resume: (runId) => request(runId, "POST", { action: "resume" }),
