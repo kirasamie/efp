@@ -2,6 +2,7 @@ import { lstat, realpath } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { FileSystem } from "@opencode/schema/filesystem"
+import { efpDesktopVideoResumeCommand, isEfpVideoResume } from "@opencode/schema/efp-desktop-runtime"
 import { Option, Predicate, Schema } from "effect"
 
 const directory = "location[directory]"
@@ -121,6 +122,23 @@ export async function inWorkspace(root: string, request: Request, url: URL, body
   if (header !== null && !selected(root, decodeURIComponent(header))) return false
 
   if (!route.endsWith("/interrupt") && (await realpath(root)) !== root) return false
+  if (request.method === "POST" && route.endsWith("/command")) {
+    if (Array.isArray(body) || body.name !== efpDesktopVideoResumeCommand || body.text !== "") return false
+    for (const key of query.keys()) if (key !== directory && key !== "directory") return false
+    for (const [key, value] of Object.entries(body)) {
+      if (key === "name" || key === "text" || (key === "delivery" && value === "steer")) continue
+      if (!["files", "agents", "skills"].includes(key) || !Array.isArray(value) || value.length) return false
+    }
+    return true
+  }
+  // Only the sidecar may resolve the files for a protected media undo. No paths or history-only resets from Web.
+  if (/^\/api\/session\/ses_[\w-]+\/revert\/stage$/.test(route)) {
+    return Object.keys(body).length === 1 && typeof body.messageID === "string" && /^msg_[\w-]{1,128}$/.test(body.messageID)
+  }
+  if (/^\/api\/session\/ses_[\w-]+\/revert(?:\/commit)?$/.test(route) ||
+      /^\/api\/experimental\/session\/ses_[\w-]+\/wait$/.test(route)) {
+    return !Array.isArray(body) && Object.keys(body).length === 0
+  }
   if (route === "/api/fs/list") return localEntry(root, query.get("path") ?? ".", "list")
   if (route === "/api/fs/find") {
     const term = query.get("query") ?? ""
@@ -154,6 +172,7 @@ export async function inWorkspace(root: string, request: Request, url: URL, body
       return false
   }
   if (route.endsWith("/prompt")) {
+    if (typeof body.text === "string" && isEfpVideoResume(body.text)) return false
     if (body.skills !== undefined && (!Array.isArray(body.skills) || body.skills.length)) return false
     if (body.files !== undefined) return localAttachments(root, body.files)
   }

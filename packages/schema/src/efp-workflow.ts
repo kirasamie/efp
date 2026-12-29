@@ -231,6 +231,7 @@ const FailureCode = Schema.Literals([
   "service-unavailable",
   "provider-unconfigured",
   "provider-in-progress",
+  "budget-unavailable",
   "trace-unconfigured",
   "trace-source-unavailable",
   "trace-scope-mismatch",

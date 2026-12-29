@@ -1,5 +1,7 @@
 import { Cause, Effect, Exit, Fiber, Redacted, Schema, type Scope } from "effect"
-import type { CodeRuntime } from "./code-runtime"
+import { CodeRuntimeError, type CodeRuntime } from "./code-runtime"
+import { WorkflowQuoteId } from "@opencode/schema/efp-workflow-budget"
+import { codeBudgetSummary, type CodeAdmission, type CodeCharge } from "./code-budget"
 import { WorkflowRunId, type WorkflowFailure } from "@opencode/schema/efp-workflow"
 import { CodeBatch, CodeEffort, CodeHumanReviewInput, CodeModels, CodeRetest, ModelSelection, type CodeAudit, type CodeReceipt, type ManualModels } from "./code-receipt"
 import { exposesCodeKey, type CodeConnections } from "./code-connections"
@@ -24,7 +26,8 @@ const decodeCodeAction = Schema.decodeUnknownEffect(
   Schema.Union([
     Schema.Struct({ action: Schema.Literals(["test", "stop", "pause", "resume", "audit"]) }),
     Schema.Struct({
-      action: Schema.Literal("start"), models: Schema.optionalKey(ModelSelection),
+      action: Schema.Literals(["start", "estimate"]), models: Schema.optionalKey(ModelSelection),
+      quoteId: Schema.optionalKey(WorkflowQuoteId),
       effort: Schema.optionalKey(CodeEffort), batch: Schema.optionalKey(CodeBatch),
     }),
     Schema.Struct({ action: Schema.Literal("suggest") }),
@@ -67,10 +70,11 @@ export function codeExecutionHttp(
     .flatMap((config) => config ? [Redacted.value(config.key)] : [])
   const allowed = source ? (options.manualModels ?? []).filter(({ id, label }) =>
     !exposesCodeKey(id, keys) && !exposesCodeKey(label, keys)) : []
-  const receiptResponse = ({ connectionId: _, responseFormat: _format, manual: _manual, ...receipt }: CodeReceipt,
+  const receiptResponse = ({ connectionId: _, responseFormat: _format, manual: _manual, allocation, ...receipt }: CodeReceipt,
     effortAvailable = false, recovery?: { role: keyof ModelSelection; previous: string; model?: string; unavailable?: boolean }) =>
     Response.json({
       ...receipt,
+      ...(allocation && { budget: codeBudgetSummary(allocation) }),
       ...(recovery && { recovery }),
       ...(effortAvailable && { effortAvailable }),
       ...(receipt.status === "pending" && !receipt.repair && allowed.length && { manualModels: allowed }),
@@ -86,8 +90,8 @@ export function codeExecutionHttp(
 
     if (input && "decision" in input && input.comment && exposesCodeKey(input.comment, keys))
       return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
-    if (input && "action" in input && input.action === "start" && input.batch &&
-        [...input.batch.edit, ...input.batch.create].some((path) => exposesCodeKey(path, keys)))
+    const selection = input && "action" in input && (input.action === "start" || input.action === "estimate") ? input : undefined
+    if (selection?.batch && [...selection.batch.edit, ...selection.batch.create].some((path) => exposesCodeKey(path, keys)))
       return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
     const runs = yield* RunService
     const store = yield* RunStore
@@ -164,6 +168,16 @@ export function codeExecutionHttp(
     const audit = input?.action === "audit"
     if (previous && !(resume && previous.status === "paused") && !(audit && !previous.audit)) return receiptResponse(previous)
     if ((resume || audit) && !previous) return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
+    const routing = yield* RoutingService
+    const catalog = yield* routing.catalog()
+    const budgetRequired = !!catalog.taskBudget
+    if ((selection?.action === "estimate" && (!budgetRequired || selection.quoteId)) || (selection?.quoteId && !budgetRequired))
+      return yield* Effect.fail<WorkflowFailure>({ code: "budget-unavailable" })
+    if (budgetRequired && connections && source) {
+      const endpoints = [source, ...Object.values(connections)]
+      if (endpoints.some((entry) => endpoints.some((other) => entry.provider === other.provider && entry.endpoint !== other.endpoint)))
+        return yield* Effect.fail<WorkflowFailure>({ code: "budget-unavailable" })
+    }
     const context = yield* store.clarification(run.repoId, runId).pipe(Effect.mapError(startFailure))
     const feedback = run.retryOf && !previous ? yield* store.repair(run.repoId, runId).pipe(Effect.mapError(startFailure)) : undefined
     const parentCode = feedback && run.retryOf ? yield* store.code.get(run.retryOf).pipe(Effect.mapError(startFailure)) : undefined
@@ -171,12 +185,12 @@ export function codeExecutionHttp(
       if (!parentCode?.batch || !parentCode.models || parentCode.revision !== run.baseRevision || context?.checkpoint)
         return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
       if (!start) return receiptResponse({
-        ...pending, repair: feedback, batch: parentCode.batch, models: parentCode.models,
+        ...pending, ...(budgetRequired && { budgetRequired }), repair: feedback, batch: parentCode.batch, models: parentCode.models,
         effort: parentCode.effort, roleProviders: parentCode.roleProviders,
       })
-      if (input?.action !== "start" || (input.effort && input.effort !== parentCode.effort) ||
-          (input.batch && JSON.stringify(input.batch) !== JSON.stringify(parentCode.batch)) ||
-          (input.models && Object.entries(input.models).some(([role, id]) => id !== parentCode.manual?.[role as keyof ModelSelection])))
+      if (!selection || (selection.effort && selection.effort !== parentCode.effort) ||
+          (selection.batch && JSON.stringify(selection.batch) !== JSON.stringify(parentCode.batch)) ||
+          (selection.models && Object.entries(selection.models).some(([role, id]) => id !== parentCode.manual?.[role as keyof ModelSelection])))
         return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
     }
     const answer = context?.checkpoint?.answer
@@ -184,13 +198,20 @@ export function codeExecutionHttp(
     const task = research?.checkpointId ? undefined : resolvedCodeTask(run.task, answer?.text)
     if (!task)
       return receiptResponse({ ...pending, status: "failed", failure: "unsupported-task" })
+    const admission: CodeAdmission = {
+      catalog, quoteId: selection?.quoteId, task, overrides: Object.keys(connections ?? {}),
+      currencies: {
+        decision: source?.currency,
+        developer: (connections?.developer ?? source)?.currency,
+        reviewer: (connections?.reviewer ?? source)?.currency,
+      },
+    }
     const suggest = input?.action === "suggest"
     const replace = input?.action === "replace"
     const alternative = yield* Effect.gen(function* () {
       if (previous || connections || !run.retryOf || run.status !== "accepted" || options.providerConfig || !options.codeProvider ||
           (start && !suggest && !replace)) return
-      const routing = yield* RoutingService
-      if ((yield* routing.catalog()).status !== "unconfigured") return
+      if (catalog.status !== "unconfigured") return
       const parent = yield* store.code.get(run.retryOf).pipe(Effect.mapError(startFailure))
       const target = parent && replacementTarget(parent, options.codeProvider, allowed)
       if (!target) return
@@ -200,8 +221,7 @@ export function codeExecutionHttp(
       return { offer, hint: { role: target.role, previous: target.current } }
     })
     if (!start) {
-      const routing = yield* RoutingService
-      return receiptResponse(pending, (yield* routing.catalog()).status === "ready", alternative?.hint)
+      return receiptResponse(budgetRequired ? { ...pending, budgetRequired } : pending, catalog.status === "ready", alternative?.hint)
     }
     if (suggest) {
       if (!alternative) return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
@@ -213,7 +233,7 @@ export function codeExecutionHttp(
     const repoRoot = options.repoRoot
     if (!repoRoot) return yield* Effect.fail<WorkflowFailure>({ code: "repo-not-available" })
 
-    const manual = input?.action === "start" ? input.models : undefined
+    const manual = selection?.models
     if (manual && ((manual.developer && connections?.developer) || (manual.reviewer && connections?.reviewer) ||
         Object.values(manual).some((id) => !allowed.some((entry) => entry.id === id))))
       return yield* Effect.fail<WorkflowFailure>({ code: "invalid-input" })
@@ -223,11 +243,16 @@ export function codeExecutionHttp(
       if (!saved) return yield* Effect.fail<WorkflowFailure>({ code: "provider-unconfigured" })
       return yield* Effect.gen(function* () {
         const reviewer = previous.roleProviders?.reviewer ?? saved.provider
-        const reserved = yield* store.code.audit(run, reviewer).pipe(Effect.mapError(startFailure))
+        const reserved = yield* store.code.audit(run, saved.provider, admission).pipe(Effect.mapError(startFailure))
+        if (reserved.denied) return receiptResponse({ ...reserved.receipt, failure: reserved.denied })
         if (!reserved.fresh || !reserved.receipt.audit) return receiptResponse(reserved.receipt)
         let last = reserved.receipt.audit
-        const save = (update: CodeAudit) => store.code.audit(run, reviewer, update).pipe(
-          Effect.tap(() => Effect.sync(() => { last = update })), Effect.asVoid,
+        const save = (update: CodeAudit, charge?: CodeCharge) => store.code.audit(run, reviewer, admission, update, charge).pipe(
+          Effect.mapError(() => new CodeRuntimeError({ code: "opencode-incomplete" })),
+          Effect.flatMap((result) => {
+            last = result.receipt.audit ?? last
+            return result.denied ? Effect.fail(new CodeRuntimeError({ code: result.denied })) : Effect.void
+          }),
         )
         yield* auditCodeExecution(repoRoot, { ...run, task }, reserved.receipt, saved, options.providerOptions, save, connections).pipe(
           Effect.onExit((exit) => save(Exit.isSuccess(exit) ? exit.value : {
@@ -244,18 +269,18 @@ export function codeExecutionHttp(
       config: saved, route: {
         providerId: saved.provider, modelId: saved.model, models: pinned.models, connectionId: pinned.connectionId,
         manual: pinned.manual, responseFormat: pinned.responseFormat, effort: pinned.effort,
-        roleProviders: pinned.roleProviders, batch: pinned.batch,
+        roleProviders: pinned.roleProviders, batch: pinned.batch, substitutions: pinned.substitutions,
       },
     } : undefined : yield* resolveCodeRoute(routingTask, options.providerConfig, options.codeProvider, options.providerOptions,
-      allowed, manual, input?.action === "start" ? input.effort : undefined, connections)
+      allowed, manual, selection?.effort, connections, selection?.batch)
     if (!resolved) return yield* Effect.fail<WorkflowFailure>({ code: "provider-unconfigured" })
     const model = resolved.config
     return yield* Effect.gen(function* () {
-      const route = input?.action === "start" && input.batch ? { ...resolved.route, batch: input.batch } : resolved.route
-      const reservation = yield* store.code.begin(run, route, resume).pipe(
+      const route = selection?.batch ? { ...resolved.route, batch: selection.batch } : resolved.route
+      const reservation = yield* store.code.begin(run, route, resume, admission).pipe(
         Effect.mapError(startFailure),
       )
-      if (!reservation.fresh) return receiptResponse(reservation.receipt)
+      if (!reservation.fresh) return receiptResponse(reservation.receipt, catalog.status === "ready" && reservation.receipt.status === "pending")
       const startedAt = reservation.receipt.startedAt
       if (startedAt === undefined) return yield* Effect.fail<WorkflowFailure>({ code: "invalid-transition" })
 

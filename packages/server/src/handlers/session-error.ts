@@ -3,6 +3,7 @@ import type { Snapshot } from "@opencode/core/snapshot"
 import { Skill } from "@opencode/core/skill"
 import { MessageNotFoundError, SessionNotFoundError, SkillLoadError, UnknownError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
+import { mediaRevertMessage } from "@opencode/util/efp-media-revert"
 
 export function missingSession(error: Session.NotFoundError) {
   return new SessionNotFoundError({
@@ -37,6 +38,8 @@ export function failedMessageDecode(error: Session.MessageDecodeError) {
 export function failedSnapshot(operation: string, sessionID: Session.ID) {
   return (error: Snapshot.Error) => {
     const ref = `err_${crypto.randomUUID().slice(0, 8)}`
+    const message = mediaRevertMessage(error.message)
+    if (message) return Effect.fail(new UnknownError({ message, ref: error.message }))
     return Effect.logError(`failed to ${operation}`, { cause: error }).pipe(
       Effect.annotateLogs({ ref, sessionID }),
       Effect.andThen(

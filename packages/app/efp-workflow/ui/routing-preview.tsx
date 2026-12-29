@@ -92,6 +92,10 @@ function RoutingDecisionView(props: { readonly decision: WorkflowRoutingDecision
           <ol class="routing-steps" aria-label="Шаги маршрута">
             <For each={decision.steps}>{(step) => <li>{roles[step.role]}</li>}</For>
           </ol>
+          <Show when={decision.intent === "code-change"}>
+            <p>Модели обрабатывают текст без прямого доступа к инструментам. Сервер применяет правку и выполняет проверки отдельно.</p>
+            <p>Этапы могут включать несколько обращений. В Low два шага анализа выполняет модель разработчика. Расчёт с учётом файлов и итогового аудита доступен на этапе разработки при включённом лимите.</p>
+          </Show>
           <details>
             <summary>Модели и параметры</summary>
             <dl class="routing-assignments">
@@ -108,6 +112,7 @@ function RoutingDecisionView(props: { readonly decision: WorkflowRoutingDecision
                         )}
                       </Show>
                       <Show when={step.reasoning}>{(effort) => <span> · {reasoningEfforts[effort()]}</span>}</Show>
+                      <Show when={step.fallback}><span> · Основная модель недоступна, выбран разрешённый резерв того же класса.</span></Show>
                     </dd>
                   </>
                 )}

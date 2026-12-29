@@ -49,11 +49,11 @@ const config = parsed.data
 if (!config.worker) throw new Error("cloudflare.config.ts defines no worker")
 
 await cleanBuildOutputDir(root)
-await writeRootConfig(
+await writeRootConfig({
   root,
-  { accountId: config.accountId, complianceRegion: config.complianceRegion },
-  { isPreview: false, mode },
-)
+  settings: { accountId: config.accountId, complianceRegion: config.complianceRegion },
+  buildContext: { isPreview: false, mode },
+})
 
 // Heavy media is never a Worker asset; it is served from the files bucket (src/lib/media.ts).
 const assets = path.join(root, "dist", "assets")

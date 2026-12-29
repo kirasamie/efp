@@ -50,3 +50,31 @@
 .github-pr-feedback:not(:empty) {
   padding: 0 12px 12px;
 }
+
+.github-pr-delivery {
+  width: 100%;
+  min-width: 0;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.github-pr-delivery summary {
+  width: fit-content;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.github-pr-delivery > code {
+  display: block;
+  font-family: var(--mono);
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--v2-text-text-base);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

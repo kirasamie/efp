@@ -6,6 +6,7 @@ import { createEffect, onCleanup, Show, untrack } from "solid-js"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
+import { EfpOpenWeb } from "@/settings/providers/efp-open-web"
 import { EfpSetupNotice } from "@/settings/providers/efp-setup-notice"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { SessionPanelFrame, SessionRouteFrame } from "@/session/session-frame"
@@ -98,6 +99,7 @@ function EmptyProjects() {
           <Button variant="ghost-muted" onClick={() => browse()}>
             {language.t("project.browse.title")}
           </Button>
+          <EfpOpenWeb centered />
         </div>
       </SessionPanelFrame>
     </SessionRouteFrame>

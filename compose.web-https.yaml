@@ -1,0 +1,8 @@
+# Opt in only behind a trusted, same-host HTTPS reverse proxy. The published ports stay on loopback.
+services:
+  web:
+    environment:
+      EFP_OPERATOR_INPUT: "1"
+      EFP_WEB_HTTPS_ORIGIN: "${EFP_WEB_HTTPS_ORIGIN:?Set the exact public HTTPS origin without a trailing slash}"
+    healthcheck:
+      test: ["CMD", "node", "script/efp/docker/web-health.mjs"]
