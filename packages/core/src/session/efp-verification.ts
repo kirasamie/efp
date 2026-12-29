@@ -21,11 +21,9 @@ export const leadInstructions = [
 ].join(" ")
 
 export const reviewInstructions = [
-  "Independent check required before the final answer. The saved return value disagrees with a supplied example or ignores an input the user named and set to a nonzero value.",
-  "Treat computed values as observations of the current code, never as the requested result. Reconstruct the rule from the original user request and the source data. The worker brief may have dropped a requirement.",
-  "Vary the omitted input while keeping the others fixed. If a total includes a differently valued subset, account for the remainder and the subset at their own rates. Check both endpoints.",
-  "If the worker quotes only an expression, replace only that exact expression with another expression. Do not add a return keyword or markup. Respect restrictions on further reads.",
-  "For a mandatory edit_review decision, provide check and decision in the same call. Verify the behavior at the boundary before choosing. For correct, replace the exact reported text once, then verify the saved result. For keep, cite the user's explicit exception. Otherwise choose unresolved. Never assume a write is required.",
+  "This is an independent review of what the worker has ALREADY saved. Older versions in the conversation are not the current target. The last observed result triggered this review. A correction must change that behavior.",
+  "If a total includes a differently valued component, separate the ordinary remainder by subtracting that component from the total. Value the remainder and the component separately. Check the extremes of no overlap and complete overlap. Inclusion never makes a differently valued component free.",
+  "Use edit_review once. Supply a check, a decision, and the proposed arithmetic expression for correct. The target is already bound. No path, statements or previous code. Respect restrictions on further reads. Choose keep only for a deliberate exception, or unresolved if evidence is missing. Verify the saved result before answering.",
 ].join(" ")
 
 export const correctionOnly =
@@ -163,6 +161,8 @@ export function prepare(examples: string, messages: LLMRequest["messages"], rece
   let calls = 0
   let results = 0
   const signatures = new Set<string>()
+  if (!messages.some((m) => m.role === "user" && m.content.some((p) => p.type === "text" && p.text.includes(examples))))
+    examples = ""
   remember(signatures, examples)
   for (const message of messages.slice(-24)) {
     if (receipt && message.role === "assistant") {
@@ -299,7 +299,7 @@ export function verifyWorker(
             output,
             applied.anchor,
           ),
-          ...(applied.anchor ? { efpAnchor: applied.anchor } : {}),
+          ...(applied.anchor ? { efpAnchor: applied.anchor, efpFile: applied.file } : {}),
           efpApplied: applied.digest,
           efpExpressionOnly: applied.expressionOnly,
           efpNeedsReview: needsReview,

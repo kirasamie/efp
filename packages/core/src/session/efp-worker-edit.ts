@@ -18,6 +18,7 @@ export type Receipt = {
   readonly anchor?: string
   readonly callID: string
   readonly messageID: string
+  readonly file?: string
   readonly report: string
   readonly needsReview: boolean
 }
@@ -105,6 +106,7 @@ export function receipt(
   if (hunk.length !== 2 || !hunk[1].split("\n").some((part) => part.startsWith("+") && part.slice(1).trim() === line))
     return
   return {
+    file: path,
     digest: fingerprint(child, path, target),
     expressionOnly: !exact,
     anchor: needsReview ? hunkAnchor(hunk[1]) : undefined,
@@ -152,7 +154,18 @@ export function recent(messages: readonly SessionMessage.Info[], end = messages.
   const needsReview = data.efpNeedsReview === true
   const anchor = typeof data.efpAnchor === "string" ? data.efpAnchor : undefined
   if (data.efpReport !== reportDigest(child, digest, expressionOnly, needsReview, part.text, anchor)) return
-  return { child, digest, expressionOnly, anchor, messageID: owner.id, callID: tool.id, report: part.text, needsReview }
+  const file = typeof data.efpFile === "string" && data.efpFile.length <= 2048 ? data.efpFile : undefined
+  return {
+    child,
+    digest,
+    expressionOnly,
+    anchor,
+    file,
+    messageID: owner.id,
+    callID: tool.id,
+    report: part.text,
+    needsReview,
+  }
 }
 
 export function matches(receipt: Receipt, path: string, target: string) {
@@ -161,6 +174,40 @@ export function matches(receipt: Receipt, path: string, target: string) {
     !/[\r\n]/.test(target) &&
     fingerprint(receipt.child, path, target.trim()) === receipt.digest
   )
+}
+
+/** A suffix of another path does not identify a file in the user's request. */
+function namesFile(request: string, path: string) {
+  if (!path || path.trim() !== path || /[\u0000-\u001f]/.test(path)) return false
+  // Quoted names may contain whitespace. Never treat a word inside them as a separate path.
+  const tokens = /"([^"\r\n]*)"|'([^'\r\n]*)'|\x60([^\x60\r\n]*)\x60|«([^»\r\n]*)»|[^\s"'\x60«»]+/g
+  for (const match of request.matchAll(tokens)) {
+    const quoted = match[1] ?? match[2] ?? match[3] ?? match[4]
+    if (quoted !== undefined) {
+      if (quoted === path) return true
+      continue
+    }
+    const token = match[0].replace(/^[([]/, "").replace(/[\])?!,:;.]+$/, "")
+    if (token === path) return true
+  }
+  return false
+}
+
+/** Recover only a target already visible in the reviewed answer, with the original child and file. */
+export function target(receipt: Receipt, request: string) {
+  const path = receipt.file
+  if (!receipt.needsReview || !receipt.anchor || !path || !namesFile(request, path)) return
+  const at = receipt.report.lastIndexOf("\n\n[EFP check] ")
+  if (at < 1) return
+  const answer = receipt.report.slice(0, at).trim()
+  const candidates = receipt.expressionOnly
+    ? [answer.startsWith("`") && answer.endsWith("`") ? answer.slice(1, -1) : answer]
+    : answer
+        .split("\n")
+        .map((s) => s.trim())
+        .filter((s) => /^return[ \t]/.test(s))
+  if (candidates.length !== 1 || !matches(receipt, path, candidates[0])) return
+  return { path, oldString: candidates[0], expressionOnly: receipt.expressionOnly }
 }
 
 export function repeats(

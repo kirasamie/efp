@@ -153,7 +153,7 @@ export function expressionEvidence(signature: string, line: string, reported: st
   let needsReview = false
   for (const { args, expected } of examples(task, declaration[1], params.length)) {
     const result = calculate(expression, new Map(params.map((v, i) => [v, args[i]])))
-    if (!result) continue
+    if (!result) return
     if (!evidence.length) {
       const missing = params.flatMap((v, i) => (result.used.has(v) ? [] : [i + 1]))
       if (missing.length) evidence.push("Review unused argument positions " + missing.join(","))
@@ -173,7 +173,8 @@ export function expressionEvidence(signature: string, line: string, reported: st
         (mismatch ? " (expected " + expected + ", mismatch)" : ""),
     )
   }
-  if (evidence.length) return { text: "Static return expression only. " + evidence.join(". "), needsReview }
+  if (evidence.length)
+    return { text: "Static return expression only. " + evidence.join(". "), needsReview, checkedExamples: true }
   // The delegating model may omit examples. Inspect references only; never present a synthetic value as a test.
   const reference = calculate(expression, new Map(params.map((v, i) => [v, i + 1])))
   if (!reference) return

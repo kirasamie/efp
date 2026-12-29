@@ -1,7 +1,7 @@
 import { AssistantMessage, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import { Predicate } from "effect"
-import { numericReplacement } from "./efp-expression.js"
-import { matches, type Receipt } from "./efp-worker-edit.js"
+import { expressionEvidence, numericReplacement } from "./efp-expression.js"
+import { matches, target, type Receipt } from "./efp-worker-edit.js"
 
 /** A wire name disambiguates this one request from ordinary edits in the history. */
 export const wireName = "edit_review"
@@ -49,7 +49,7 @@ export function independentView(messages: LLMRequest["messages"], receipt: Recei
 
 /** One conditional edit, with an explicit way to abstain. No new tool or file authority. */
 export const description =
-  "Review the discrepancy independently as a conditional edit. First state check with the expected boundary value, then decision. Choose correct when a required contribution was omitted or the result is wrong. Supply the original path, the exact oldString and corrected newString in that same call. Choose keep only with the user's explicit exception. Choose unresolved if evidence is missing. Only correct requests a write."
+  "Resolve the discrepancy in the LAST saved return expression. The file and range are already bound. Derive a replacement independently from the latest user rules and source values. Treat older assistant claims as unverified. Only correct requests a write."
 
 export const inputSchema = {
   type: "object",
@@ -57,34 +57,88 @@ export const inputSchema = {
     check: {
       type: "string",
       description:
-        "State the applicable source rule and one boundary result independently of the worker brief. When a separately valued subset fills the whole, which value applies?",
+        "State the applicable rule and the expected value at a boundary. If the subset fills the entire total, which rate applies?",
     },
     decision: {
       type: "string",
       enum: ["correct", "keep", "unresolved"],
       description:
-        "Correct an actual defect. Keep requires an explicit exception in the original user request. A component included in a total still retains its own rate.",
+        "Correct a defect, keep only for an explicit exception in the original request, or report insufficient evidence.",
+    },
+    expression: {
+      type: "string",
+      description:
+        "For correct, supply a NEW arithmetic expression with the required inputs, units and current values. No return keyword, path, semicolon or markup. For keep or unresolved use an empty string.",
     },
     exception: {
       type: "string",
-      description: "For keep only, quote the exact user instruction to ignore this input.",
-    },
-    path: {
-      type: "string",
-      description: "For correct only, the file already edited by the worker.",
-    },
-    oldString: {
-      type: "string",
-      description: "For correct only, the exact reported statement or complete expression, without markup.",
-    },
-    newString: {
-      type: "string",
-      description:
-        "For correct only, its corrected single-line replacement with all required inputs, using the same scope and units.",
+      description: "For keep, quote the exact user instruction to ignore this input.",
     },
   },
-  required: ["check", "decision"],
+  required: ["check", "decision", "expression"],
   additionalProperties: false,
+}
+
+/** Only names from a unique, already visible function signature can enter this instruction. */
+function declaration(receipt: Receipt, signatures: ReadonlySet<string>) {
+  const note = receipt.report.slice(receipt.report.lastIndexOf("\n\n[EFP check] "))
+  const match =
+    /Static return expression only\. (?:Review unused argument positions ([0-9,]+)\. )?([A-Za-z_$][\w$]*)\(/.exec(note)
+  if (!match) return
+  const [signature, other] = [...signatures].filter((s) => s.startsWith(match[2] + "("))
+  if (!signature || other) return
+  const params = signature.slice(match[2].length + 1, -1).split(",")
+  if (params.length > 8 || !params.every((p) => /^[A-Za-z_$][\w$]{0,80}$/.test(p))) return
+  const missing = match[1] ? match[1].split(",").map((n) => params[Number(n) - 1]) : []
+  if (missing.some((v) => !v)) return
+  return { signature, missing }
+}
+
+export function describe(receipt: Receipt, signatures: ReadonlySet<string>) {
+  const info = declaration(receipt, signatures)
+  if (!info?.missing.length) return description
+  return (
+    description +
+    " Visible signature: " +
+    info.signature +
+    ". Current expression ignores: " +
+    info.missing.join(", ") +
+    "."
+  )
+}
+
+const reportedFields = new Set(["check", "decision", "exception", "path", "oldString", "newString"])
+
+export type Binding = {
+  readonly target?: ReturnType<typeof target>
+}
+
+/** Only an arithmetic expression comes from the model. The checked receipt supplies the rest. */
+export function bind(binding: Binding, call: ToolCall): ToolCall {
+  const x = call.input
+  const invalidCall = { ...call, name: "edit", input: {} }
+  if (
+    call.name !== wireName ||
+    call.namespace ||
+    call.providerExecuted ||
+    !Predicate.isObject(x) ||
+    Array.isArray(x) ||
+    Object.keys(x).some((key) => !Object.hasOwn(inputSchema.properties, key)) ||
+    typeof x.expression !== "string" ||
+    (x.exception !== undefined && typeof x.exception !== "string")
+  )
+    return invalidCall
+  const fields = {
+    decision: x.decision,
+    check: x.check,
+    ...(x.exception === undefined ? {} : { exception: x.exception }),
+  }
+  if (x.decision !== "correct") return x.expression === "" ? { ...invalidCall, input: fields } : invalidCall
+  if (!binding.target || !numericReplacement(x.expression, true) || x.expression.includes(";")) return invalidCall
+  const { path, oldString, expressionOnly } = binding.target
+  const expression = x.expression.trim()
+  const newString = expressionOnly ? expression : "return " + expression + (oldString.endsWith(";") ? ";" : "")
+  return { ...invalidCall, input: { ...fields, path, oldString, newString } }
 }
 
 export const invalid = "Verification incomplete. No correction applied. Report the unresolved discrepancy."
@@ -113,7 +167,7 @@ export function decide(receipt: Receipt, request: string, signatures: ReadonlySe
   if (call.name !== "edit" || call.providerExecuted || call.namespace || !Predicate.isObject(x) || Array.isArray(x))
     return { error: invalid }
   if (
-    Object.keys(x).some((key) => !Object.hasOwn(inputSchema.properties, key)) ||
+    Object.keys(x).some((key) => !reportedFields.has(key)) ||
     typeof x.check !== "string" ||
     x.check.trim().length < 5 ||
     x.check.length > 1024
@@ -132,6 +186,13 @@ export function decide(receipt: Receipt, request: string, signatures: ReadonlySe
     !numericReplacement(newString, receipt.expressionOnly)
   )
     return { error: invalid }
+  const before = target(receipt, request)
+  if (!before || path !== before.path || oldString !== before.oldString) return { error: invalid }
+  const info = declaration(receipt, signatures)
+  if (!info) return { error: invalid }
+  const line = receipt.expressionOnly ? "return " + newString : newString
+  const proof = expressionEvidence("function " + info.signature + " {", line, newString, request)
+  if (!proof?.checkedExamples || proof.needsReview) return { error: invalid }
   // Capture primitive values before the hook can mutate its input.
   const allowed = (name: string, value: unknown) =>
     name === "edit" &&

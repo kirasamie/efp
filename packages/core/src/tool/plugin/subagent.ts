@@ -273,6 +273,9 @@ export const Plugin = {
                         ...("efpAnchor" in output && typeof output.efpAnchor === "string"
                           ? { efpAnchor: output.efpAnchor }
                           : {}),
+                        ...("efpFile" in output && typeof output.efpFile === "string"
+                          ? { efpFile: output.efpFile }
+                          : {}),
                         efpExpressionOnly: "efpExpressionOnly" in output && output.efpExpressionOnly === true,
                         efpNeedsReview: "efpNeedsReview" in output && output.efpNeedsReview === true,
                       }

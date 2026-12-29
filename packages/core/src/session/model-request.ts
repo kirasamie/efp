@@ -42,7 +42,7 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { compactRepeatedReads } from "./efp-read-context.js"
-import { duplicateInstructions } from "./efp-worker-edit.js"
+import { duplicateInstructions, target as reviewTarget } from "./efp-worker-edit.js"
 import * as Decision from "./efp-decision.js"
 import * as EfpVerification from "./efp-verification.js"
 import { SessionModelTransport } from "./model-transport.js"
@@ -77,7 +77,7 @@ export interface Prepared<Event = SessionRequest> {
   readonly event: Event
   readonly request: LLMRequest
   /** One local conditional edit, delayed until the complete model response is known. */
-  readonly efpDecision?: boolean
+  readonly efpDecision?: Decision.Binding
   readonly options: StreamOptions
   /** True once a managed request may have incurred a charge, even if its buffered response never arrives. */
   readonly mayHaveCharged?: () => boolean
@@ -395,11 +395,7 @@ export const layer = Layer.effect(
         JSON.stringify(edit.inputSchema) === JSON.stringify(byName.get("edit")?.inputSchema)
           ? {
               receipt: task.receipt,
-              request: messages.some(
-                (m) => m.role === "user" && m.content.some((p) => p.type === "text" && p.text.includes(task.examples)),
-              )
-                ? task.examples
-                : "",
+              request: task.examples,
               signatures: task.signatures,
               edit,
             }
@@ -438,7 +434,13 @@ export const layer = Layer.effect(
         system,
         messages: auto ? compactRepeatedReads(view) : view,
         tools: decision
-          ? [{ name: Decision.wireName, description: Decision.description, inputSchema: Decision.inputSchema }]
+          ? [
+              {
+                name: Decision.wireName,
+                description: Decision.describe(decision.receipt, decision.signatures),
+                inputSchema: Decision.inputSchema,
+              },
+            ]
           : Array.from(hooked, ([name, t]) => ({
               ...t,
               name,
@@ -534,7 +536,7 @@ export const layer = Layer.effect(
       return {
         event: shaped,
         request,
-        efpDecision: !!decision,
+        efpDecision: decision ? { target: reviewTarget(decision.receipt, decision.request) } : undefined,
         mayHaveCharged: () => sent,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
         retry: (event: Parameters<Prepared["retry"]>[0]) =>

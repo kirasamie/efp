@@ -17,7 +17,7 @@ import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
-import { wireName as decisionName } from "../efp-decision.js"
+import { bind as bindEdit, wireName as decisionName } from "../efp-decision.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
@@ -241,7 +241,7 @@ export const make = Effect.gen(function* () {
             return
           }
           // The review spelling is provider-only. Publish and authorize the underlying edit.
-          const edit = { ...decision, name: "edit" }
+          const edit = bindEdit(review, decision)
           yield* publisher.publish(edit)
           yield* launch(edit)
         }),
