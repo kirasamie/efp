@@ -21,6 +21,7 @@ export const api: ElectronAPI = {
   efpProvider: {
     directory: () => invoke("EfpProviderDirectory"),
     saveRouting: (input) => invoke("EfpProviderSaveRouting", input),
+    agentProfiles: (input) => invoke("EfpProviderAgentProfiles", input),
     read: () => invoke("EfpProviderRead"),
     save: (input) => invoke("EfpProviderSave", input),
     activate: (revision) => invoke("EfpProviderActivate", { revision }),

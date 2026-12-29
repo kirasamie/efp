@@ -567,8 +567,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 category: language.t("command.category.session"),
                 keybind: "mod+shift+f",
                 onSelect: async () => {
-                  // The navigation prototype searches on Home, whose search field takes focus when it opens.
-                  if (settings.appearance.navigationPrototype()) {
+                  // Paired Web always opens its project on Home, so it needs the search dialog in either layout.
+                  if (!platform.efpWeb && settings.appearance.navigationPrototype()) {
                     if (layout.route().type !== "home") return void toggleHome()
 
                     return void command.trigger("session.search")
@@ -821,11 +821,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                           {/* Pulls the first tab's avatar 10px from Search, past the row gap plus the tab's own inset. */}
                           <div class="-me-0.5 flex shrink-0 items-center gap-0.5">
                             {homeButton()}
-                            <Show when={!settings.appearance.navigationPrototype()}>{searchButton()}</Show>
+                            <Show when={platform.efpWeb || !settings.appearance.navigationPrototype()}>{searchButton()}</Show>
                             {automationsButton()}
                           </div>
                         </Show>
 
+                        <Show when={mobile() && platform.efpWeb}>{searchButton()}</Show>
                         <Show
                           when={!mobile()}
                           fallback={

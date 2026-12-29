@@ -113,6 +113,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
             version: OPENCODE_VERSION,
             channel: OPENCODE_CHANNEL,
+            requireVerifiedMediaRevert: process.env.EFP_REQUIRE_VERIFIED_MEDIA_REVERT === "1",
           },
           hostname,
           port,
@@ -142,7 +143,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
             ),
             file: process.env.OPENCODE_CONFIG,
-            content: desktopModel ? desktopProviderConfig(desktopModel) : process.env.OPENCODE_CONFIG_CONTENT,
+            content: desktopModel
+              ? desktopProviderConfig(desktopModel, process.env.EFP_SHARED_POLICY === "1" ? process.env.OPENCODE_CONFIG_CONTENT ?? "" : undefined)
+              : process.env.OPENCODE_CONFIG_CONTENT,
           },
           instructions: {
             claude: !(

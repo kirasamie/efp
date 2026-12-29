@@ -26,6 +26,7 @@ const result = await Bun.build({
     "#claude-agent-sdk",
     "#persistent-pty-binary",
     "#fff",
+    "#efp-project-image",
     "#photon-wasm",
     "#websocket-constructor",
     "#x25519",

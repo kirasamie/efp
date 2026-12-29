@@ -1,4 +1,5 @@
 import { Predicate, Struct } from "effect"
+import { efpDesktopVideoResumeCommand } from "@opencode/schema/efp-desktop-runtime"
 
 const read = new Set([
   "/api/info",
@@ -34,7 +35,12 @@ const read = new Set([
 ])
 
 /** Only expose client operations needed by the local editor and chat. */
-export function webRoute(method: string, path: string) {
+export function videoCommandRoute(method: string, path: string) {
+  return method === "POST" && /^\/api\/session\/ses_[\w-]+\/command$/.test(path)
+}
+
+export function webRoute(method: string, path: string, desktop = false) {
+  if (desktop && videoCommandRoute(method, path)) return true
   switch (method) {
     case "GET":
       return (
@@ -56,6 +62,8 @@ export function webRoute(method: string, path: string) {
         /^\/api\/experimental\/fs\/(?:create|update|watch)$/.test(path) ||
         /^\/api\/integration\/[\w.-]+\/connect\/key$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:prompt|agent|model|interrupt|view|compact)$/.test(path) ||
+        /^\/api\/experimental\/session\/ses_[\w-]+\/wait$/.test(path) ||
+        /^\/api\/session\/ses_[\w-]+\/revert\/(?:stage|commit)$/.test(path) ||
         /^\/api\/session\/global\/form\/frm_[\w-]+\/reply$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:permission|form)\/[\w-]+\/reply$/.test(path)
       )
@@ -64,6 +72,7 @@ export function webRoute(method: string, path: string) {
     case "DELETE":
       return (
         path === "/api/experimental/fs/watch" ||
+        /^\/api\/session\/ses_[\w-]+\/revert$/.test(path) ||
         /^\/api\/session\/global\/form\/frm_[\w-]+$/.test(path) ||
         /^\/api\/session\/ses_[\w-]+\/(?:inbox|form)\/[\w-]+$/.test(path)
       )
@@ -73,7 +82,11 @@ export function webRoute(method: string, path: string) {
 }
 
 /** These startup resources have no corresponding write capability in the browser. */
-export function webStartup(route: string, root: string) {
+export function webStartup(route: string, root: string, desktop = false) {
+  if (desktop && route === "/api/command") return {
+    location: { directory: root },
+    data: [{ name: efpDesktopVideoResumeCommand, description: "Retrieve a video already requested in this chat with Desktop confirmation." }],
+  }
   if (route === "/api/experimental/automation") return { data: [] }
   if (route === "/api/worktree") return []
   if (route === "/api/shell") return { location: { directory: root }, data: [] }

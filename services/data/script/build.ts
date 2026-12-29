@@ -41,11 +41,11 @@ const og = await resolve("../og.config")
 const sync = await resolve("../sync.config")
 
 await cleanBuildOutputDir(root)
-await writeRootConfig(
+await writeRootConfig({
   root,
-  { accountId: site.accountId, complianceRegion: site.complianceRegion },
-  { isPreview: false, mode },
-)
+  settings: { accountId: site.accountId, complianceRegion: site.complianceRegion },
+  buildContext: { isPreview: false, mode },
+})
 
 // The site: Nitro's server bundle and public directory.
 await writeAssets({ root, sourceDirectory: path.join(app, ".output", "public") })
