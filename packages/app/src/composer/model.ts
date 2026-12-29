@@ -354,7 +354,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       },
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
       videoSaved: (acknowledged) => showToast({
-        title: language.t(acknowledged ? "efp.video.resume.saved" : "efp.video.resume.delivery"),
+        title: language.t("efp.video.resume.title"),
+        description: language.t(acknowledged ? "efp.video.resume.saved" : "efp.video.resume.delivery"),
       }),
       failed: (kind, error) =>
         showToast({
@@ -616,7 +617,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
           // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
             if (isEfpVideoResume(draftText())) {
-              showToast({ title: language.t("efp.video.resume.queue") })
+              showToast({ title: language.t("prompt.toast.unqueueable.title"), description: language.t("efp.video.resume.queue") })
               return
             }
             queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue")

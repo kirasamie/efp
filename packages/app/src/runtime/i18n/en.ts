@@ -48,6 +48,7 @@ export const dict = {
   "efp.media.warning.animated-source": "The source contains animation.",
   "efp.media.warning.undo-unavailable": "The file was saved, but this change cannot be undone automatically.",
   "efp.media.warning.video-ack-unconfirmed": "The MP4 was saved. Desktop could not confirm delivery. Check the file before requesting another download.",
+  "efp.video.resume.title": "Video saved",
   "efp.video.resume.saved": "MP4 saved in assets/efp. Use #efp-image in this chat to reference the file.",
   "efp.video.resume.delivery": "The MP4 is in assets/efp. Desktop did not confirm delivery. Do not download it again.",
   "efp.video.resume.queue": "Keep the queued message and run /efp-video-resume separately after this task finishes.",

@@ -49,7 +49,7 @@ function resolveRoot(db: DatabaseSync, context: BudgetContext): string {
 }
 
 /** Native SQLite serializes the read, available-balance decision and durable reservation across brokers. */
-function transaction<A>(db: DatabaseSync, run: () => A) {
+export function withProviderTransaction<A>(db: DatabaseSync, run: () => A) {
   db.exec("BEGIN IMMEDIATE")
   try {
     const value = run()
@@ -120,7 +120,7 @@ export function budgetLedger(database: BudgetDatabase) {
     if (writeFailed) throw new BudgetBlock("budget-unavailable")
     if (!Number.isSafeInteger(ceiling) || ceiling < 0) throw new BudgetBlock("budget-pricing")
     const id = randomUUID()
-    use(db => transaction(db, () => {
+    use(db => withProviderTransaction(db, () => {
       const root = resolveRoot(db, context)
       const prior = summary(db, root, policy)
       if (prior && prior.currency !== policy.currency) throw new BudgetBlock("budget-history")
@@ -142,7 +142,7 @@ export function budgetLedger(database: BudgetDatabase) {
       const settled = charge && valid && charge.micros <= ceiling ? charge : undefined
       // If the write fails, this owner must not issue another reservation against stale state.
       try {
-        use(db => transaction(db, () => {
+        use(db => withProviderTransaction(db, () => {
           if (record && !settled) throw new BudgetBlock("budget-unknown")
           const updated = db.prepare(`UPDATE efp_budget_requests SET state=?, cost=?, input=?, output=?
             WHERE id=? AND owner=? AND state=?`).run(settled ? "settled" : "uncertain",

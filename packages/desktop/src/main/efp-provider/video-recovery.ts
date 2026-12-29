@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite"
 import { EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
 import { Option, Schema } from "effect"
 import type { MediaInput, VideoReceipt } from "./media"
+import { withProviderTransaction } from "./budget-ledger"
 
 export type VideoRecovery = ReturnType<typeof videoRecovery>
 export type VideoSettlement = (usd: number, record?: (db: DatabaseSync) => void) => void
@@ -111,9 +112,16 @@ export function videoRecovery(database: Database, vault: Vault) {
       if (result.changes !== 1) throw new Error("Video delivery not current")
     },
     received(receipt: VideoReceipt) {
-      return access(db => db.prepare(`DELETE FROM efp_video_recovery
-        WHERE scope=? AND issued=? AND checksum=? AND sealed IS NOT NULL`)
-        .run(scopeOf(receipt), receipt.job, receipt.received)).changes === 1
+      return access(db => withProviderTransaction(db, () => {
+        const row = db.prepare(`DELETE FROM efp_video_recovery
+          WHERE scope=? AND issued=? AND checksum=? AND sealed IS NOT NULL RETURNING job`)
+          .get(scopeOf(receipt), receipt.job, receipt.received)
+        if (!row) return false
+        if (typeof row.job !== "string" || db.prepare(
+          "UPDATE efp_media_jobs SET status='succeeded' WHERE job=? AND status IN ('running','video-pending','succeeded')",
+        ).run(row.job).changes !== 1) throw new Error("Missing video reservation")
+        return true
+      }))
     },
   }
 }

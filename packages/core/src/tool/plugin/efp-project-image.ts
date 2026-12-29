@@ -197,7 +197,7 @@ export const Plugin = {
           .pipe(Effect.orElseSucceed(() => false))
         if (!valid) return stop("invalid-input")
       }
-      if (!(yield* prepare())) return stop("invalid-input")
+      if (!resume && !(yield* prepare())) return stop("invalid-input")
 
       const requestScope = { project: root, session: sessionID, job }
       const save = Effect.fnUntraced(function* (bytes: Buffer, sha: string, asset: string) {
@@ -245,6 +245,7 @@ export const Plugin = {
       if (!output) return stop("unconfirmed")
       if (output.error !== undefined) return stop(output.error)
       if (resume && !(yield* manual(sessionID, true))) return stop("stale-profile")
+      if (resume && !(yield* prepare())) return stop("invalid-input")
       const asset = targets.find((file) => file.endsWith("." + output.ext))
       if (!asset) return stop("unconfirmed")
       const saved = yield* save(output.bytes, output.sha, asset)
