@@ -1,0 +1,12 @@
+# Optional local Web client rollouts. No Docker socket, checkout, CI credentials or server binaries.
+services:
+  web:
+    environment:
+      EFP_WEB_UPDATES: "1"
+    volumes:
+      - type: bind
+        source: ./dist/efp-web-compose
+        target: /run/efp-web-updates
+        read_only: true
+        bind:
+          create_host_path: false

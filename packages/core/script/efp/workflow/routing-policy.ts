@@ -8,6 +8,8 @@ type Planned = Extract<WorkflowRoutingDecision, { kind: "planned" }>
 type Intent = Planned["intent"]
 type Step = Planned["steps"][number]
 type AutoSelection = Extract<WorkflowRoutingPreview["selection"], { mode: "auto" }>
+type Assignment = WorkflowRoutingProfile["auto"]["standard"][number]
+type CatalogItem = WorkflowRoutingProfile["models"][number]
 
 const localGreetings = new Set([
   "hi",
@@ -92,10 +94,35 @@ export function isWorkflowCodeTask(input: string) {
   return classify(task) === "code-change" && !clauses.some((clause) => publication.test(clause) || mediaRequest.test(clause))
 }
 
-/** Previews the exact route against a profile snapshot without invoking a model, tool, or publication. */
+/** A batch adds a larger delegation step. Even a single edit needs the final audit. */
+export const codeOutputLimits = { decision: 512, batchDecision: 1024, developer: 6_000, reviewer: 512 } as const
+
+/** Only an explicitly authorized, no-more-expensive substitute may replace an unavailable text model before dispatch. */
+function fallbackModel(profile: WorkflowRoutingProfile, primary: CatalogItem, assignment: Assignment,
+  eligible: (model: CatalogItem) => boolean) {
+  const price = primary.pricing
+  const context = primary.contextTokens
+  const output = primary.maxOutputTokens
+  if (!price || !context || !output || primary.roleClasses[assignment.role] !== assignment.modelClass) return
+  for (const id of assignment.fallbacks ?? []) {
+    const candidate = profile.models.find((m) => m.providerId === primary.providerId && m.modelId === id)
+    if (!candidate || !eligible(candidate) || candidate.roleClasses[assignment.role] !== assignment.modelClass ||
+        !candidate.pricing || candidate.pricing.currency !== price.currency ||
+        !candidate.contextTokens || candidate.contextTokens < context ||
+        !candidate.maxOutputTokens || candidate.maxOutputTokens < output ||
+        candidate.pricing.outputPerMillion > price.outputPerMillion ||
+        candidate.pricing.inputPerMillion * candidate.contextTokens > price.inputPerMillion * context) continue
+    return candidate
+  }
+}
+
+/** Skip only roles already pinned by the server, never a browser-supplied omission. */
 export function previewWorkflowRouting(
   input: WorkflowRoutingPreview,
   profile?: WorkflowRoutingProfile,
+  pinned: readonly string[] = [],
+  manualOnly: ReadonlySet<string> = new Set(),
+  batch = false,
 ): WorkflowRoutingDecision {
   const { selection } = input
   const normalized = input.task.trim().toLowerCase().replace(/\s+/gu, " ")
@@ -123,6 +150,7 @@ export function previewWorkflowRouting(
   const reasoning = selection.mode === "manual" ? selection.reasoning : undefined
   const steps: Step[] = []
   for (const role of routeRoles(intent, effort)) {
+    if (pinned.includes(role)) continue
     if (role === "tests") {
       steps.push({ role, model: null })
       continue
@@ -132,7 +160,14 @@ export function previewWorkflowRouting(
     const ref = selection.mode === "manual" ? selection.model : assignment?.model
     if (!ref) return { kind: "blocked", reason: "model-unavailable", role }
 
-    const model = profile.models.find((item) => item.providerId === ref.providerId && item.modelId === ref.modelId)
+    const primary = profile.models.find((item) => item.providerId === ref.providerId && item.modelId === ref.modelId)
+    // Auto must skip an ineligible candidate before selecting it. The manual path never substitutes.
+    const required = intent !== "code-change" || role === "researcher" ? undefined
+      : role === "decision" && batch ? codeOutputLimits.batchDecision : codeOutputLimits[role]
+    const eligible = (model: CatalogItem) => model.available && (required === undefined ||
+      (!manualOnly.has(model.modelId) && (model.maxOutputTokens === undefined || model.maxOutputTokens >= required) &&
+       (model.contextTokens === undefined || model.contextTokens > required)))
+    const model = primary && assignment && !eligible(primary) ? fallbackModel(profile, primary, assignment, eligible) : primary
     if (!model?.available) return { kind: "blocked", reason: "model-unavailable", role }
     if (assignment && model.roleClasses[role] !== assignment.modelClass) {
       return { kind: "blocked", reason: "model-class-mismatch", role }
@@ -141,7 +176,8 @@ export function previewWorkflowRouting(
       return { kind: "blocked", reason: "reasoning-unsupported", role }
     }
 
-    const step = { role, model: { providerId: ref.providerId, modelId: ref.modelId } }
+    const step = { role, model: { providerId: model.providerId, modelId: model.modelId },
+      ...(model !== primary && { fallback: true as const }) }
     steps.push(reasoning ? { ...step, reasoning } : step)
   }
 

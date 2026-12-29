@@ -230,7 +230,9 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       const download = () =>
         serverSDK.api.file.read(request, { signal }).then((data) => fileContentFromBytes(file, data))
 
-      const url = streamedKinds.has(artifactKind(file))
+      // A raw <img> or <video> request cannot include the proof bound to this Web tab.
+      // Use the authenticated read directly, without probing a stream the gateway must refuse.
+      const url = !platform.efpWeb && streamedKinds.has(artifactKind(file))
         ? fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory })
         : undefined
 

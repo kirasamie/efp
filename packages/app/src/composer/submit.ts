@@ -1,4 +1,6 @@
 import { SessionMessage } from "@opencode/schema/session-message"
+import { efpDesktopVideoResumeCommand, efpVideoResumeErrors } from "@opencode/schema/efp-desktop-runtime"
+import { formatServerError } from "@/runtime/server/errors"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
@@ -108,6 +110,7 @@ type ComposerSubmitInput = {
   notify: {
     missingSelection: (reason?: "changed" | "timeout") => void
     unqueueable: () => void
+    videoSaved?: (acknowledged: boolean) => void
     // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejected send is opaque; the notifier formats it
     failed: (kind: "shell" | "command" | "prompt", error: unknown) => void
   }
@@ -552,14 +555,25 @@ function clearSubmission(
       failSubmission(input, effect.session, "shell", error, restore),
     )
 
-  if (effect.kind.type === "command")
+  if (effect.kind.type === "command") {
+    const recovery = effect.kind.command.command === efpDesktopVideoResumeCommand
     void sendCommand(
       effect.session,
       effect.value,
       effect.kind.command,
       input.adapter.controls().model.selection.trackSessionCommit,
       gate,
-    ).catch((error) => failSubmission(input, effect.session, "command", error, restore, effect.value.id))
+    ).then(() => {
+      if (recovery) input.notify.videoSaved?.(true)
+    }, (error) => {
+      // The file is already on disk. Do not restore a command which would download another copy.
+      if (recovery && formatServerError(error) === efpVideoResumeErrors.delivery) {
+        input.notify.videoSaved?.(false)
+        return
+      }
+      failSubmission(input, effect.session, "command", error, restore, effect.value.id)
+    })
+  }
 }
 
 // Returns the cleared composer, which a failed send restores only while it is unchanged, and any follow-up already

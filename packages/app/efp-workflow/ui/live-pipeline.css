@@ -19,4 +19,10 @@
   padding: 8px;
   font-family: var(--mono);
 }
+.workflow-review-command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.workflow-review-command > span { white-space: nowrap; }
 .live-pipeline .badge.changes-requested { color: var(--v2-text-text-base); border-color: var(--v2-border-border-focus); }

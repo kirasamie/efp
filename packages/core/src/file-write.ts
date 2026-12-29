@@ -10,6 +10,7 @@ import { FileMutation } from "./file-mutation.js"
 import { Formatter } from "./formatter.js"
 import { Permission } from "./permission.js"
 import type { SessionErrors } from "./session/error.js"
+import type { Capture } from "./session/efp-media-undo-journal.js"
 import { fileDiff } from "./tool/plugin/file-diff.js"
 
 export interface WriteInput {
@@ -44,6 +45,7 @@ export interface Interface {
   readonly write: (
     input: WriteInput,
     context: FileAccess.Invocation,
+    capture?: Capture,
   ) => Effect.Effect<
     Written,
     | Environment.NotFound
@@ -94,7 +96,7 @@ const layer = Layer.effect(
       } satisfies Written
     })
 
-    const write = Effect.fn("FileWrite.write")(function* (input: WriteInput, context: FileAccess.Invocation) {
+    const write = Effect.fn("FileWrite.write")(function* (input: WriteInput, context: FileAccess.Invocation, capture?: Capture) {
       const resolved = yield* target(input.path, context)
       return yield* Effect.gen(function* () {
         const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
@@ -103,7 +105,11 @@ const layer = Layer.effect(
           context,
           fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
         )
-        return yield* commit(resolved, input.content, current?.revision ?? null)
+        const expected = current?.revision ?? null
+        const finish = capture && (yield* capture(context, [{ target: resolved, expected }]))
+        const written: Written = yield* commit(resolved, input.content, expected)
+        if (finish) yield* finish(() => Bom.join(input.content, written.bom))
+        return written
       }).pipe(fileMutation.withLock([resolved]))
     })
 

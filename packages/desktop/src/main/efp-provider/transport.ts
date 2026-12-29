@@ -19,6 +19,9 @@ const maxCatalogBytes = 4 * 1024 * 1024
 const CatalogEntry = Schema.Struct({
   id: Schema.String,
   type: Schema.optionalKey(Schema.Unknown),
+  model_spec: Schema.optionalKey(Schema.Unknown),
+  uncensored: Schema.optionalKey(Schema.Unknown),
+  offline: Schema.optionalKey(Schema.Unknown),
   architecture: Schema.optionalKey(Schema.Unknown),
   top_provider: Schema.optionalKey(Schema.Unknown),
   pricing: Schema.optionalKey(Schema.Unknown),
@@ -170,11 +173,25 @@ function catalogValues<T, A>(items: Option.Option<readonly T[]>, decode: (item: 
   return recognized.length ? recognized : undefined
 }
 
+/** Venice quotes input and output in USD per million, unlike per-token OpenAI-compatible catalogs. */
+function venicePrice(spec: Record<string, unknown> | undefined): ProviderModel["textPrice"] {
+  const prices = Option.getOrUndefined(decodeRecord(spec?.pricing))
+  const input = Option.getOrUndefined(decodeRecord(prices?.input))?.usd
+  const output = Option.getOrUndefined(decodeRecord(prices?.output))?.usd
+  if (typeof input !== "number" || typeof output !== "number" ||
+    !Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) return
+  return { currency: "USD", inputPerMillion: input, outputPerMillion: output }
+}
+
 /** Normalizes capability facts from nested and parameter-list catalog representations. */
 function catalogFacts(item: typeof CatalogEntry.Type): ProviderModel {
+  const spec = item.type === "text" ? Option.getOrUndefined(decodeRecord(item.model_spec)) : undefined
+  const capabilities = Option.getOrUndefined(decodeRecord(spec?.capabilities))
   const architecture = Option.getOrUndefined(decodeRecord(item.architecture))
-  const inputModalities = catalogValues(decodeArray(architecture?.input_modalities), decodeModality)
-  const outputModalities = catalogValues(decodeArray(architecture?.output_modalities), decodeModality)
+  const inputModalities = catalogValues(decodeArray(architecture?.input_modalities), decodeModality) ??
+    (spec && architecture?.input_modalities === undefined ? ["text" as const] : undefined)
+  const outputModalities = catalogValues(decodeArray(architecture?.output_modalities), decodeModality) ??
+    (spec && architecture?.output_modalities === undefined ? ["text" as const] : undefined)
   const provider = Option.getOrUndefined(decodeRecord(item.top_provider))
   const facts = Option.getOrUndefined(decodeRecord(provider?.capabilities))
 
@@ -184,8 +201,9 @@ function catalogFacts(item: typeof CatalogEntry.Type): ProviderModel {
 
   const parameterTools = Array.isArray(item.supported_parameters) && item.supported_parameters.includes("tools")
   // An explicit capability status takes priority over a broader list of accepted parameters.
-  const tools = declaredTools ?? (facts?.tools === undefined && parameterTools ? "supported" : undefined)
-  const declaredType = Option.getOrUndefined(decodeType(item.type))
+  const tools = capabilities?.supportsFunctionCalling === false ? "rejected" : declaredTools ??
+    (facts?.tools === undefined && (parameterTools || capabilities?.supportsFunctionCalling === true) ? "supported" : undefined)
+  const declaredType = spec ? "chat" : Option.getOrUndefined(decodeType(item.type))
 
   const type = declaredType ?? (
     item.type === undefined && parameterTools && inputModalities?.includes("text") && outputModalities?.includes("text")
@@ -203,15 +221,21 @@ function catalogFacts(item: typeof CatalogEntry.Type): ProviderModel {
   const reasoningEffortValues =
     reasoningEffort === "supported" ? catalogValues(decodeArray(reasoning?.values), decodeReasoningEffort) : undefined
 
-  const price = textPrice(item)
+  const price = venicePrice(spec) ?? textPrice(item)
 
   const contextLength = Option.getOrUndefined(decodeLimit(provider?.context_length)) ??
-    Option.getOrUndefined(decodeLimit(item.context_length))
+    Option.getOrUndefined(decodeLimit(item.context_length)) ??
+    Option.getOrUndefined(decodeLimit(spec?.availableContextTokens))
 
   const maxCompletionTokens = Option.getOrUndefined(decodeLimit(provider?.max_completion_tokens)) ??
-    Option.getOrUndefined(decodeLimit(item.max_completion_tokens))
+    Option.getOrUndefined(decodeLimit(item.max_completion_tokens)) ??
+    Option.getOrUndefined(decodeLimit(spec?.maxCompletionTokens))
 
   const model: Types.Mutable<ProviderModel> = { id: item.id }
+  const flags = [spec?.uncensored, item.uncensored].filter(flag => flag !== undefined)
+  if (flags.length) model.uncensored = flags.every(flag => flag === true)
+  if (spec?.offline !== undefined || item.offline !== undefined)
+    model.offline = [spec?.offline, item.offline].some(flag => flag !== undefined && flag !== false)
 
   if (type) model.type = type
 

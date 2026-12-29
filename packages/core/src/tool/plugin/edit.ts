@@ -13,6 +13,8 @@ import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
+import { Bom } from "@opencode/util/bom"
+import { makeCodeRecorder } from "../../session/efp-media-undo.js"
 import { Permission } from "../../permission.js"
 import { fileDiff } from "./file-diff.js"
 
@@ -258,6 +260,7 @@ export const Plugin = {
   effect: Effect.fn("EditTool.Plugin")(function* (ctx: Context) {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
+    const capture = yield* makeCodeRecorder(ctx, name)
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
 
@@ -353,11 +356,13 @@ export const Plugin = {
                     : `No changes to apply: the edit leaves ${input.path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.`,
                 })
               }
+              const finish = capture && (yield* capture(context, [{ target, expected: original.revision }]))
               const result = yield* fileWrite.commit(target, replaced, original.revision).pipe(
                 Effect.mapError((error) =>
                   error instanceof FileMutation.ApprovalConflict ? new ToolFailure({ message: error.message }) : error,
                 ),
               )
+              if (finish) yield* finish(() => Bom.join(replaced, result.bom))
               const formatted =
                 result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
               return {

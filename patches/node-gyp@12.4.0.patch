@@ -1,0 +1,19 @@
+diff --git a/lib/install.js b/lib/install.js
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -233,8 +233,9 @@
+               }),
+-              tar.extract({
+-                strip: 1,
+-                cwd: tarExtractDir,
+-                filter: isValid,
+-                onwarn
+-              })
++              async input => tar.extract({
++                input,
++                strip: 1,
++                cwd: tarExtractDir,
++                filter: isValid,
++                onwarn
++              })
+             )

@@ -80,7 +80,9 @@ export function ProviderAttempts(props: {
       <Show when={failure()}>
         {(error) => (
           <p role="alert" class="report-note">
-            {error().code === "provider-unconfigured"
+            {error().code === "budget-unavailable"
+              ? "Проверка API не поддерживает резерв в пределах лимита задачи. Запрос не отправлен."
+              : error().code === "provider-unconfigured"
               ? "Провайдер пока не настроен. Укажи его в локальном env-файле сервиса."
               : error().code === "provider-in-progress"
                 ? "Проверка уже запущена. Обнови отчёт, чтобы увидеть результат."
