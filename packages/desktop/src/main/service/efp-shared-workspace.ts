@@ -11,7 +11,7 @@ import type { SharedSettings } from "../lifecycle/shared-settings"
 import { nativeT } from "../native/translations"
 import { isRendererUrl } from "../windows/scheme"
 import { closeLease } from "./efp-managed-sidecar"
-import { sharedWindow } from "./efp-web-window"
+import { restrictWebNetwork, sharedWindow } from "./efp-web-window"
 
 const code = Schema.String.check(Schema.isPattern(/^[\w-]{32}$/))
 const decodeCode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ code })), {
@@ -168,7 +168,7 @@ const shared = Effect.fnUntraced(function* (settings: SharedSettings) {
     if (Option.isNone(ready) || ready.value.code === ready.value.desktopCode)
       return yield* Effect.fail(new Error("Invalid workspace response"))
     yield* Effect.tryPromise(async () => {
-      await win.webContents.session.setProxy({ mode: "direct" })
+      await restrictWebNetwork(win)
       await win.loadURL(origin + "/efp/desktop", { extraHeaders: "X-Efp-Desktop: " + ready.value.desktopCode + "\r\n" })
       const current = new URL(win.webContents.getURL())
       if (current.origin !== origin || current.pathname.startsWith("/efp/")) throw new Error("Workspace pairing failed")

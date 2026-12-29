@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { createServer } from "node:net"
 import { efpLocalWebOrigin as origin, EfpWebLogin } from "@opencode/schema/efp-web"
 import { BrowserWindow, type Session } from "electron"
 import { Option, Schema } from "effect"
@@ -32,6 +33,10 @@ export function sharedWindow() {
   win.removeMenu()
   const contents = win.webContents
   const session = contents.session
+  contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp")
+  contents.on("render-process-gone", () => {
+    if (!win.isDestroyed()) win.destroy()
+  })
   session.setDevicePermissionHandler(() => false)
   session.setPermissionCheckHandler(() => false)
   session.setPermissionRequestHandler((_, __, callback) => callback(false))
@@ -48,6 +53,43 @@ export function sharedWindow() {
     if (!allowedPage(event.url)) event.preventDefault()
   })
   return win
+}
+
+/** Route speculative connections and proxied WebRTC to a local socket that never reads or forwards traffic. */
+export async function restrictWebNetwork(win: BrowserWindow) {
+  const session = win.webContents.session
+  const deny = createServer(socket => socket.destroy())
+  const closed = () => {
+    if (deny.listening) deny.close()
+  }
+  const unavailable = () => {
+    if (!win.isDestroyed()) win.destroy()
+  }
+  deny.on("error", unavailable)
+  win.once("closed", closed)
+  await new Promise<void>((resolve, reject) => {
+    deny.once("error", reject)
+    deny.listen(0, "127.0.0.1", () => {
+      deny.off("error", reject)
+      resolve()
+    })
+  })
+  const address = deny.address()
+  if (win.isDestroyed() || !address || typeof address === "string") {
+    closed()
+    throw new Error("Missing Web network guard")
+  }
+  deny.unref()
+  await session.setProxy({
+    mode: "fixed_servers",
+    proxyRules: "127.0.0.1:" + address.port,
+    proxyBypassRules: "<-loopback>;" + origin,
+  })
+  const rejected = "PROXY 127.0.0.1:" + address.port
+  if (await session.resolveProxy(origin) !== "DIRECT" ||
+    await session.resolveProxy("https://efp.invalid") !== rejected ||
+    await session.resolveProxy("http://127.0.0.1:1") !== rejected)
+    throw new Error("Unexpected Web route")
 }
 
 /** Check for an EFP pairing form with a bounded public request before showing the window. */
@@ -91,7 +133,7 @@ export function localWebClient() {
     signal.addEventListener("abort", close, { once: true })
     try {
       const { session } = win.webContents
-      await session.setProxy({ mode: "direct" })
+      await restrictWebNetwork(win)
       if (!await supportsPairing(session, signal)) throw new Error("Local pairing unavailable")
       await win.loadURL(origin + "/")
       signal.throwIfAborted()
