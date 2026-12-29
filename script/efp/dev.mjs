@@ -48,6 +48,7 @@ if (process.argv[2] === "server" && workspace !== repo) {
 const args = process.argv.slice(3)
 const caller = process.env.INIT_CWD || process.cwd()
 const modes = {
+  "dependency-audit": ["--no-env-file", "--no-install", "script/efp/dependencies.mjs", ...args],
   client: [
     ...(existsSync(envFile) ? [`--env-file=${envFile}`] : []),
     "script/efp/launch.ts",
