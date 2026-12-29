@@ -4,7 +4,7 @@ import { createInterface } from "node:readline"
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs"
 import { lstat, open, realpath } from "node:fs/promises"
-import { join, relative, resolve } from "node:path"
+import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
 import { createHash, randomUUID, randomBytes } from "node:crypto"
@@ -20,6 +20,18 @@ const upgradeArg = process.argv.find((arg) => arg.startsWith("--upgrade-from="))
 const previousCli = upgradeArg ? join(resolve(upgradeArg.slice("--upgrade-from=".length)), "resources", "opencode-cli.exe") : cli
 if (upgradeArg && (!packaged || !existsSync(previousCli)))
   throw Error("Pass --packaged and the previous unpacked Desktop release directory for an upgrade smoke.")
+if (upgradeArg && delegationOnly) throw Error("An upgrade requires the full Desktop sidecar scenario.")
+
+/** Desktop releases can share a display version while shipping different CLI builds. */
+function bundledVersion(executable) {
+  const version = readFileSync(join(dirname(executable), "opencode-cli.version"), "utf8").trim()
+  assert.ok(version, "Missing packaged CLI version")
+  return version
+}
+const previousVersion = upgradeArg && bundledVersion(previousCli)
+const currentVersion = upgradeArg && bundledVersion(cli)
+if (upgradeArg) assert.notEqual(currentVersion, previousVersion, "An upgrade requires two different CLI builds")
+
 // Hosted Windows runners can provide an 8.3 TEMP alias. The editor accepts only canonical roots.
 const home = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "efp-desktop-edit-")))
 const project = join(home, "project")
@@ -375,13 +387,21 @@ async function run() {
     })
     return { status: res.status, result: await res.text() }
   }
-  let info
-  for (let i = 0; i < 60; i++) {
-    info = await request("/api/info")
-    if (info.status === 200) break
-    await new Promise((resolve) => setTimeout(resolve, 300))
+  /** Check the live process against its own package before reading the shared fixture profile. */
+  async function ready(version) {
+    let info
+    for (let i = 0; i < 60; i++) {
+      info = await request("/api/info")
+      if (info.status === 200) break
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+    if (info.status !== 200) throw Error("App did not boot: " + info.status)
+    if (!version) return
+    const running = JSON.parse(info.result)
+    assert.equal(running.pid, proc.pid, "Unexpected sidecar process")
+    assert.equal(running.version, version, "Running CLI differs from the packaged version")
   }
-  if (info.status !== 200) throw Error("App did not boot: " + info.status)
+  await ready(previousVersion)
   // Probe the actual packaged server before asking a model to edit anything in the fixture.
   if (!delegationOnly && !upgradeArg) {
     const file = join(project, "workspace.ts")
@@ -524,6 +544,19 @@ async function run() {
     return JSON.parse(response.result).data
   }
 
+  /** Compare the actual user and assistant text, excluding tool output and trace metadata. */
+  function checkMessages(response, expected) {
+    assert.equal(response.status, 200)
+    const messages = JSON.parse(response.result).data
+    const users = messages.filter((message) => message.type === "user")
+    const replies = messages.flatMap((message) =>
+      message.type === "assistant" ? message.content.filter((part) => part.type === "text") : [],
+    )
+    assert.deepEqual(users.map((message) => message.text), [expected.text])
+    assert.deepEqual(replies.map((part) => part.text), [expected.reply])
+  }
+
+  let original
   if (!delegationOnly) {
     const created = await request("/api/session", {
       model,
@@ -538,10 +571,8 @@ async function run() {
     assert.equal(created.status, 200)
     const id = JSON.parse(created.result).data.id
     const session = "/api/session/" + id
-    const prompt = await request(session + "/prompt", {
-      text: "EFP coding fixture: choose the greeting, update the source, then run its unit test.",
-      efpModel: auto,
-    })
+    const text = "EFP coding fixture: choose the greeting, update the source, then run its unit test."
+    const prompt = await request(session + "/prompt", { text, efpModel: auto })
     assert.equal(prompt.status, 200)
     const form = await eventually("question", async () => {
       const response = await request(session + "/form")
@@ -574,12 +605,18 @@ async function run() {
     assert.match(before.result, /goodbye/)
     assert.match(before.result, /hello/)
     assert.match(readFileSync(join(project, "greeting.ts"), "utf8"), /hello/)
+    if (upgradeArg) {
+      original = { id, text, reply: "fixture ok", trace: complete }
+      checkMessages(await request(session + "/message"), original)
+    }
     await stop()
     await start(revision)
+    if (upgradeArg) await ready(currentVersion)
     await eventually("restart", async () => (await request(session)).status === 200)
     const recovered = await request(session + "/message")
     assert.equal(recovered.status, 200)
     assert.match(recovered.result, /fixture ok/)
+    if (upgradeArg) checkMessages(recovered, original)
     assert.deepEqual(await completedTrace(id), complete, "Restart must preserve the recorded edit and test evidence")
     await eventually("diff after restart", async () => (await diff()).result.includes("hello"))
     assert.deepEqual(codingCalls, Array(4).fill(alternate.id))
@@ -620,10 +657,8 @@ async function run() {
   const manualId = JSON.parse(manual.result).data.id
   const manualSession = "/api/session/" + manualId
   const beforeManual = calls.length
-  const manualPrompt = await request(manualSession + "/prompt", {
-    text: "Manual delegation fixture",
-    efpModel: alternate,
-  })
+  const manualText = "Manual delegation fixture"
+  const manualPrompt = await request(manualSession + "/prompt", { text: manualText, efpModel: alternate })
   assert.equal(manualPrompt.status, 200)
   assert.deepEqual(JSON.parse(manualPrompt.result).data.payload.efpModelPin, { ref: alternate, revision })
   await completedTrace(manualId)
@@ -637,6 +672,8 @@ async function run() {
   assert.equal(manualMessages.status, 200)
   assert.match(manualMessages.result, /Omit the model argument/)
   assert.match(manualMessages.result, /Manual handoff complete/)
+  const upgraded = { id: manualId, text: manualText, reply: "Manual handoff complete" }
+  if (upgradeArg) checkMessages(manualMessages, upgraded)
   assert.deepEqual(calls.slice(beforeManual), Array(4).fill(alternate.id))
 
   const greeting = await request("/api/session", {
@@ -730,6 +767,26 @@ async function run() {
     )
   })
   assert.deepEqual(calls.slice(priorCalls), [alternate.id])
+  if (upgradeArg) {
+    // Reopen the profile left by the newer CLI. Restoring a pre-upgrade copy would lose its session.
+    const beforeRollback = calls.length
+    await stop()
+    await start(revision, previousCli)
+    await ready(previousVersion)
+    assert.notEqual(original.id, upgraded.id)
+    for (const expected of [original, upgraded]) {
+      const session = "/api/session/" + expected.id
+      const reopened = await request(session)
+      assert.equal(reopened.status, 200)
+      assert.equal(JSON.parse(reopened.result).data.id, expected.id)
+      checkMessages(await request(session + "/message"), expected)
+    }
+    assert.deepEqual(await completedTrace(original.id), original.trace, "Rollback changed the edit and test evidence")
+    assert.equal(calls.length, beforeRollback, "Reopening sessions must not invoke a model")
+    console.log(
+      `PASS Desktop CLI ${previousVersion} → ${currentVersion} → ${previousVersion}: both sessions reopened with exact prompts and replies`,
+    )
+  }
   console.log(
     "PASS Desktop sidecar: Auto Standard, HITL, edit, test, reopened session, and fixed Decision → Worker → Decision route",
   )

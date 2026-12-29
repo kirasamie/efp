@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { EfpDesktopAutoModels } from "./efp-desktop-runtime.js"
+import { WorkflowModelPricing, WorkflowTaskBudget } from "./efp-workflow-budget.js"
 
 /** Only explicit HTTP loopback addresses can describe a connection without credentials. */
 export function isLocalProviderUrl(input: string) {
@@ -53,6 +54,41 @@ export const ProviderRouting = Schema.Struct({
 })
 export type ProviderRouting = typeof ProviderRouting.Type
 
+const TokenBound = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000_000 }))
+const Micros = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
+
+/** Approved upper bounds apply to one qualified physical model, never to a display label. */
+export const ProviderBudgetRate = Schema.Struct({
+  id: Schema.String.check(Schema.isBetweenLength(1, 256)),
+  contextTokens: TokenBound,
+  outputTokens: TokenBound,
+  pricing: WorkflowModelPricing,
+})
+export type ProviderBudgetRate = typeof ProviderBudgetRate.Type
+
+/** Optional per-root-session policy. Non-USD media requires an operator-supplied conversion ceiling. */
+export const ProviderBudget = Schema.Struct({
+  ...WorkflowTaskBudget.fields,
+  rates: Schema.Array(ProviderBudgetRate).check(Schema.isMaxLength(16)),
+  mediaUsdRate: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1_000_000))),
+})
+export type ProviderBudget = typeof ProviderBudget.Type
+
+/** The settings screen can show recent costs without loading messages, file paths or full session IDs. */
+export const ProviderSpending = Schema.Struct({
+  session: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,12}$/)),
+  currency: Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/)),
+  limitMicros: Micros,
+  calculatedMicros: Micros,
+  reservedMicros: Micros,
+  remainingMicros: Micros,
+  inputTokens: Micros,
+  outputTokens: Micros,
+  requests: Micros,
+  uncertain: Schema.Boolean,
+})
+export type ProviderSpending = typeof ProviderSpending.Type
+
 /** Public references for the trusted settings form. Only the broker resolves the physical model and key. */
 export const ProviderDirectory = Schema.Struct({
   profiles: Schema.Array(ProviderProfile).check(Schema.isMaxLength(4)),
@@ -64,12 +100,19 @@ export const ProviderDirectory = Schema.Struct({
   })).check(Schema.isMaxLength(64)),
   routing: ProviderRouting,
   defaults: ProviderRouting,
+  budget: Schema.optionalKey(ProviderBudget),
+  spending: Schema.optionalKey(Schema.Array(ProviderSpending).check(Schema.isMaxLength(8))),
   revision: Schema.String,
 })
 export type ProviderDirectory = typeof ProviderDirectory.Type
 
 /** Reject a routing edit from a window that no longer sees the current connections. */
-export const ProviderRoutingSave = Schema.Struct({ expectedRevision: Schema.String, routing: ProviderRouting })
+export const ProviderRoutingSave = Schema.Struct({
+  expectedRevision: Schema.String,
+  routing: ProviderRouting,
+  /** Omission preserves a saved policy. Only an explicit null turns it off. */
+  budget: Schema.optionalKey(Schema.NullOr(ProviderBudget)),
+})
 export type ProviderRoutingSave = typeof ProviderRoutingSave.Type
 
 /** Null keeps a same-endpoint key or opens a new keyless loopback connection. */

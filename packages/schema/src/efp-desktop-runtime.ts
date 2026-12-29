@@ -56,5 +56,7 @@ export interface EfpDesktopModel {
   readonly autoWorkerModels?: EfpDesktopAutoModels
   readonly autoReviewModels?: EfpDesktopAutoModels
   readonly media?: EfpDesktopMedia
+  /** The managed client binds the session outside project-controlled provider hooks. */
+  readonly fetchForSession?: (modelID: string, id: string, parentID?: string, rootID?: string) => typeof globalThis.fetch
   readonly fetch: typeof globalThis.fetch
 }

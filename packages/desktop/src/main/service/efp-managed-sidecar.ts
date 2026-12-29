@@ -117,7 +117,7 @@ function readReady(
 }
 
 /** Lets the CLI release its database on EOF and bounds the shutdown of an unresponsive process. */
-function closeLease(child: ChildProcessWithoutNullStreams) {
+export function closeLease(child: ChildProcessWithoutNullStreams) {
   return new Promise<void>((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve()
     const finish = () => {

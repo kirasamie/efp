@@ -26,6 +26,8 @@ import { protectCompletionResponse } from "./broker-response"
 import { normalizeBaseUrl, resolveDesktopAutoProfile, type DesktopAutoPolicy } from "./model-policy"
 import { catalogSuccess, refreshCatalogSnapshot } from "./catalog-refresh"
 import type { MediaAdapter, MediaFailure, MediaOperation } from "./media"
+import { BudgetBlock, type BudgetContext } from "./budget-ledger"
+import type { CompletionFailure } from "./budget"
 
 const StoredCredential = Schema.fromJsonString(
   Schema.Struct({
@@ -113,7 +115,9 @@ export class Service extends Context.Service<
       modelId: string,
       body: string,
       signal: AbortSignal,
-    ) => Effect.Effect<Response, ProviderFailure>
+      context?: BudgetContext,
+      admit?: () => void,
+    ) => Effect.Effect<Response, CompletionFailure>
   }
 >()("EFP/DesktopProvider") {}
 
@@ -496,7 +500,7 @@ export const make = Effect.gen(function* () {
 
     return Service.of({
       ...(deps.media && { mediaOrigin: deps.media.origin }),
-      media: (revision, input, signal) => Effect.gen(function* () {
+      media: (revision, input, signal, confirm) => Effect.gen(function* () {
         const adapter = deps.media
 
         if (!adapter) return yield* Effect.fail<MediaFailure>("not-configured")
@@ -507,7 +511,7 @@ export const make = Effect.gen(function* () {
 
         if (!auth.key || auth.revision !== revision) return yield* Effect.fail<MediaFailure>("stale-profile")
 
-        return yield* adapter.run(input, auth.key, deps.fetch, signal)
+        return yield* adapter.run(input, auth.key, deps.fetch, signal, confirm)
       }),
       verify: (revision) => configured(revision).pipe(Effect.flatMap(credential), Effect.asVoid),
       read: () => writes.withPermit(readProfile),
@@ -618,6 +622,8 @@ export const make = Effect.gen(function* () {
         modelId: string,
         body: string,
         requestSignal: AbortSignal,
+        _context?: BudgetContext,
+        admit?: () => void,
       ) {
         const current = yield* configured(revision)
         const revoked = current.profile.assignmentMode === "automatic" && revocation(current.profile.baseUrl)
@@ -639,18 +645,21 @@ export const make = Effect.gen(function* () {
         return yield* Effect.tryPromise({
           try: async (signal) => {
             const key = auth.key && Redacted.value(auth.key)
-
+            // No await between the balance decision and dispatch, including on asynchronous vaults.
+            const outgoing = AbortSignal.any([signal, requestSignal])
+            outgoing.throwIfAborted()
+            admit?.()
             const response = await deps.fetch(current.profile.baseUrl + "/chat/completions", {
               method: "POST",
               redirect: "error",
-              signal: AbortSignal.any([signal, requestSignal]),
+              signal: outgoing,
               headers: completionHeaders(key),
               body,
             })
 
             return protectCompletionResponse(response, key)
           },
-          catch: (): ProviderFailure => "request-failed",
+          catch: (error): CompletionFailure => error instanceof BudgetBlock ? error.code : "request-failed",
         })
       }),
     })

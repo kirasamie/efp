@@ -1,4 +1,6 @@
 import type { EfpDesktopEffort, EfpDesktopMedia } from "@opencode/schema/efp-desktop-runtime"
+import { imageFrame, validateVideo } from "@opencode/util/efp-media-format"
+import { inspectImage } from "./efp-image-info.js"
 import { digest, format, imageLimit, videoLimit } from "./efp-media-files.js"
 
 const errors = new Set([
@@ -6,6 +8,7 @@ const errors = new Set([
   "not-configured",
   "stale-profile",
   "already-requested",
+  "budget-blocked",
   "invalid-input",
   "unavailable",
   "unconfirmed",
@@ -74,5 +77,10 @@ export async function exchange(media: EfpDesktopMedia, request: Request, signal:
   const ext = format(bytes)
   if (!ext || (video ? ext !== "mp4" : mime !== "image/" + (ext === "jpg" ? "jpeg" : ext)) || digest(bytes) !== sha)
     return { error: "unconfirmed" }
-  return { bytes, sha, ext, model, estimatedUsd: Number(price) }
+  const result = { bytes, sha, ext, model, estimatedUsd: Number(price) }
+  if (video) return validateVideo(bytes) ? { ...result, image: undefined } : { error: "unconfirmed" }
+  const frame = imageFrame(bytes, mime)
+  // The image endpoint promises a still. An animation requires a separate integration path.
+  if (!frame || frame.png?.animated) return { error: "unconfirmed" }
+  return { ...result, image: (await inspectImage(frame, bytes)).image }
 }

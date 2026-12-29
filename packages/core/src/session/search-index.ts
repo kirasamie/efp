@@ -408,10 +408,14 @@ const unlink = Effect.fnUntraced(function* (db: DatabaseService) {
   yield* db.run("DROP VIEW IF EXISTS session_search_source")
 })
 
+/** Share the exact view and trigger definitions with offline readers without opening or rebuilding the index. */
+export function linkStatements(layout: Layout) {
+  const triggers = { ...Layouts[layout].triggers, ...sourceTriggers(layout) }
+  return [SourceView, ...Object.entries(triggers).map(([name, body]) => `CREATE TRIGGER ${name} ${body}`)]
+}
+
 const link = Effect.fnUntraced(function* (db: DatabaseService, layout: Layout) {
-  yield* db.run(SourceView)
-  for (const [name, body] of Object.entries({ ...Layouts[layout].triggers, ...sourceTriggers(layout) }))
-    yield* db.run(`CREATE TRIGGER ${name} ${body}`)
+  for (const statement of linkStatements(layout)) yield* db.run(statement)
 })
 
 const total = (db: DatabaseService) =>

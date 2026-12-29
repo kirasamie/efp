@@ -1,6 +1,6 @@
 import path from "node:path"
 import { EfpDesktopEffort } from "@opencode/schema/efp-desktop-runtime"
-import { validateImage } from "@opencode/util/efp-media-format"
+import { brokerFrame } from "@opencode/util/efp-media-format"
 import { type Effect, Option, type Redacted, Schema } from "effect"
 
 /** Private sidecar message. No destination, model ID, credentials or arbitrary provider options. */
@@ -19,7 +19,7 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Input), { onExce
 
 export type MediaInput = typeof Input.Type
 
-export type MediaFailure = "cancelled" | "not-configured" | "stale-profile" | "already-requested" |
+export type MediaFailure = "cancelled" | "not-configured" | "stale-profile" | "already-requested" | "budget-blocked" |
   "invalid-input" | "unavailable" | "unconfirmed" | "busy" | "rate-limited" | "rejected"
 
 export type MediaResult = {
@@ -37,6 +37,7 @@ export interface MediaAdapter {
     key: Redacted.Redacted<string>,
     fetch: MediaFetch,
     signal: AbortSignal,
+    confirm?: MediaHost["confirm"],
   ) => Effect.Effect<MediaResult, MediaFailure>
 }
 
@@ -46,6 +47,7 @@ export type MediaOperation = (
   revision: string,
   input: MediaInput,
   signal: AbortSignal,
+  confirm?: MediaHost["confirm"],
 ) => Effect.Effect<MediaResult, MediaFailure>
 
 /** No caller-provided absolute paths or invisible overrides in the consent dialog. */
@@ -75,9 +77,7 @@ export function decodeMediaRequest(value: string) {
   const bytes = Buffer.from(input.image, "base64")
 
   if (bytes.length > 10_000_000 || bytes.toString("base64") !== input.image) return
-  const mime = /\.png$/i.test(input.path) ? "image/png" : "image/jpeg"
-
-  return validateImage(bytes, mime) ? input : undefined
+  return brokerFrame(bytes) ? input : undefined
 }
 
 /** Consent is local. The adapter sends only the displayed instruction and optional frame. */

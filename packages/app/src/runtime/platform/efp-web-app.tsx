@@ -85,7 +85,7 @@ export function EfpWebApp(props: { platform: Platform; locale: Locale }) {
         const platform: Platform = {
           ...props.platform,
           draftStore: createBrowserDraftStore("efp-web-" + workspace.scope),
-          efpWeb: { ...workspace, track: link.track },
+          efpWeb: { ...workspace, track: link.track, logout: link.logout, activity: link.activity },
           fetch: link.fetch,
         }
 

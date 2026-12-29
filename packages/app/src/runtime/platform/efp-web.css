@@ -85,12 +85,14 @@
   color: var(--v2-text-text-critical, var(--v2-text-text-base));
 }
 
+.efp-web-login,
 .efp-web-panel form {
   margin-top: 20px;
   display: grid;
   gap: 14px;
 }
 
+.efp-web-login button,
 .efp-web-panel form button {
   justify-content: center;
 }

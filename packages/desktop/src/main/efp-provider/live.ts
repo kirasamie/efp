@@ -11,6 +11,7 @@ import { readDesktopAutoPolicy } from "./model-policy"
 import { readCatalogSnapshot, replaceCatalogSnapshot } from "./catalog-store"
 import { mediaHost } from "./media-live"
 import { veniceMediaAdapter } from "./media-venice"
+import { budgetLedger } from "./budget-ledger"
 
 /** Decodes the one stored profile without including the ciphertext in diagnostics. */
 const ProfileJson = Schema.fromJsonString(ProviderProfile)
@@ -82,7 +83,8 @@ async function requireVault() {
 }
 
 const policies = readDesktopAutoPolicy(process.env.EFP_DESKTOP_AUTO_POLICY)
-const media = veniceMediaAdapter(mediaHost(use => withDatabase(0, use)))
+const mediaControls = mediaHost(use => withDatabase(0, use))
+const media = veniceMediaAdapter(mediaControls)
 
 /** Reuse the original provider and credential verification boundary independently per slot. */
 const dependencies = (slot: number) => DesktopProvider.Dependencies.of({
@@ -138,5 +140,8 @@ function routingStore(vault: DesktopProvider.Dependencies["Service"]): RoutingSt
 export const DesktopProviderLive = Layer.effect(DesktopProvider.Service, Effect.gen(function* () {
   const slots = yield* Effect.forEach([0, 1, 2, 3], slot =>
     DesktopProvider.make.pipe(Effect.provideService(DesktopProvider.Dependencies, dependencies(slot))))
-  return yield* makePool(slots, routingStore(dependencies(0)))
+  return yield* makePool(slots, routingStore(dependencies(0)), {
+    ledger: budgetLedger(use => withDatabase(0, use)),
+    confirm: mediaControls.confirm,
+  })
 }))
