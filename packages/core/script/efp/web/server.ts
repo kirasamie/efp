@@ -129,6 +129,16 @@ function responseHeaders(response: Response) {
   return response
 }
 
+/** Give active feeds a bounded opportunity to deliver EOF before closing stalled connections. */
+async function closeGateway(server: Bun.Server<undefined>) {
+  const timer = setTimeout(() => void server.stop(true), 500)
+  try {
+    await server.stop(false)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function start() {
   const input = options()
   const operator = input.container
@@ -304,7 +314,7 @@ async function start() {
     process.off("SIGTERM", stop)
     terminal?.close()
     try {
-      await Promise.all([control?.stop(true), gateway?.stop(true)])
+      await Promise.all([control?.stop(true), gateway && closeGateway(gateway)])
     } finally {
       await Promise.all([cli.close(), feed?.dispose()]).finally(() => managed?.close())
     }

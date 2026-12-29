@@ -36,6 +36,23 @@ function inspect(home: string, ready = false) {
   return { file, marker, binding }
 }
 
+/** The ledger is append-only. A missing row must not refund part of a chat that still has other charges. */
+function verifyAdmissions(db: DatabaseSync) {
+  const trigger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='_efp_budget_record'").get()
+  const columns = db.prepare("PRAGMA table_info(_efp_budget_identity)").all().map(row => row.name)
+  // The first operator preview had only the profile ID. Adopt its checked history once, before serving.
+  if (columns.join(",") === "version,id" && !trigger) {
+    db.exec(`ALTER TABLE _efp_budget_identity ADD COLUMN admitted INTEGER NOT NULL DEFAULT 0;
+      UPDATE _efp_budget_identity SET admitted = (SELECT COUNT(*) FROM _efp_budget_requests);
+      CREATE TRIGGER _efp_budget_record AFTER INSERT ON _efp_budget_requests BEGIN
+        UPDATE _efp_budget_identity SET admitted = admitted + 1 WHERE version = 1;
+      END`)
+    return
+  }
+  if (!trigger || !db.prepare(`SELECT 1 FROM _efp_budget_identity
+      WHERE version=1 AND admitted=(SELECT COUNT(*) FROM _efp_budget_requests)`).get()) invalid()
+}
+
 /** The budget follows the history in the same SQLite snapshot, even after the browser marker is renewed. */
 function openLedger(home: string) {
   const { file, marker, binding } = inspect(home, true)
@@ -53,6 +70,7 @@ function openLedger(home: string) {
         ledger.prepare()
         db.exec("CREATE TABLE _efp_budget_identity (version INTEGER PRIMARY KEY CHECK(version=1), id TEXT NOT NULL)")
         db.prepare("INSERT INTO _efp_budget_identity VALUES (1, ?)").run(id)
+        verifyAdmissions(db)
         // No paid call is admitted until the marker and the transaction are both durable.
         writeFileSync(marker, id, { flag: "wx", mode: 0o600, flush: true })
         return
@@ -69,6 +87,7 @@ function openLedger(home: string) {
           db.prepare(`SELECT 1 FROM _efp_budget_sessions s
             WHERE NOT EXISTS (SELECT 1 FROM _efp_budget_requests r WHERE r.root=s.root)
                OR (s.parent IS NULL AND s.id<>s.root) LIMIT 1`).get()) invalid()
+      verifyAdmissions(db)
     })
     return { ledger, close: () => db.close() }
   } catch {

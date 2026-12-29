@@ -33,6 +33,30 @@ function failure(status: number, message = "EFP Web request unavailable") {
   return Response.json({ message }, { status, headers: commonHeaders })
 }
 
+/** End the event feed on revocation or shutdown. An unrelated upstream failure still breaks the stream. */
+function eventFeed(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = body.getReader()
+  let cancelled = false
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const result = await reader.read()
+        if (cancelled) return
+        if (result.done || signal.aborted) controller.close()
+        else controller.enqueue(result.value)
+      } catch (error) {
+        if (cancelled) return
+        if (signal.aborted) controller.close()
+        else controller.error(error)
+      }
+    },
+    cancel(reason) {
+      cancelled = true
+      return reader.cancel(reason).catch(() => undefined)
+    },
+  })
+}
+
 /** Bound actual bytes, including requests without Content-Length. Never buffer files or the event feed. */
 async function boundedJSON(body: ReadableStream<Uint8Array>) {
   const reader = body.getReader()
@@ -183,7 +207,8 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     outgoing.set("content-disposition", upstream.headers.get("content-disposition") ?? "attachment")
     outgoing.set("content-security-policy", "default-src 'none'; sandbox")
   }
-  return new Response(upstream.body, { status: upstream.status, headers: outgoing })
+  const stream = event && upstream.body ? eventFeed(upstream.body, signal) : upstream.body
+  return new Response(stream, { status: upstream.status, headers: outgoing })
 })
 
 /** Build the workspace handler behind EFP's same-origin and browser-session checks. */
