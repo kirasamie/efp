@@ -8,7 +8,7 @@ try {
     throw new Error()
   const { docker } = localEngine(root)
   const sha = checkout()
-  const pinned = target(docker, "workflow", project, true)
+  const pinned = target(docker, "workflow", project, { preview: true })
   if (docker("exec", pinned.id, "/usr/bin/cat", "/opt/efp/.revision") !== sha) throw new Error()
   const evidence = docker(
     "exec",
@@ -21,7 +21,7 @@ try {
     "--container-evidence",
   )
   if (
-    JSON.stringify(target(docker, "workflow", project, true)) !== JSON.stringify(pinned) ||
+    JSON.stringify(target(docker, "workflow", project, { preview: true })) !== JSON.stringify(pinned) ||
     checkout() !== sha ||
     evidence.length > 1024 ||
     !/^\[[\x20-\x7e]+\]$/.test(evidence)

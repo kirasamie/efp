@@ -41,6 +41,8 @@ export function checkout() {
       "--porcelain",
       "--",
       "compose.yaml",
+      "compose.web-https.yaml",
+      "packages/app/src/runtime/platform/efp-web-origin.ts",
       "script/efp/dev.mjs",
       "script/efp/docker",
       "packages/core/script/efp",
@@ -51,7 +53,7 @@ export function checkout() {
 }
 
 /** docker exec inherits the container environment. Reject loader options and custom command overrides. */
-function verifyEnvironment(service, original, actual, preview) {
+function verifyEnvironment(service, original, actual, preview, origin) {
   const ordinary = preview && service === "workflow" && actual.includes("EFP_OPERATOR_INPUT=0")
   const expected = new Set([...original, ordinary ? "EFP_OPERATOR_INPUT=0" : "EFP_OPERATOR_INPUT=1"])
   if (service === "workflow") {
@@ -66,13 +68,16 @@ function verifyEnvironment(service, original, actual, preview) {
     expected.add(
       'EFP_WORKFLOW_TEST_COMMANDS_JSON=[{"label":"Staged syntax and Bun test bindings","command":"node","args":["/opt/efp/script/efp/verify-staged.mjs"]}]',
     )
-  } else if (actual.includes("EFP_WEB_UPDATES=1")) expected.add("EFP_WEB_UPDATES=1")
+  } else {
+    if (origin) expected.add("EFP_WEB_HTTPS_ORIGIN=" + origin)
+    if (actual.includes("EFP_WEB_UPDATES=1")) expected.add("EFP_WEB_UPDATES=1")
+  }
   for (const pair of actual) if (!expected.delete(pair)) throw new Error()
   if (expected.size) throw new Error()
 }
 
 /** Pin the exact running service, image and boot before reading credentials, then recheck before sending. */
-export function target(docker, service, project, preview = false) {
+export function target(docker, service, project, { preview = false, origin } = {}) {
   if (!projectName.test(project) || !["web", "workflow"].includes(service)) throw new Error()
   const port = service === "web" ? "4319" : "4176"
   const id = docker(
@@ -146,7 +151,7 @@ export function target(docker, service, project, preview = false) {
   )
     throw new Error()
   const original = JSON.parse(docker("image", "inspect", "--format", "{{json .Config.Env}}", image))
-  verifyEnvironment(service, original, variables, preview)
+  verifyEnvironment(service, original, variables, preview, origin)
   for (const mount of mounts) {
     if (mount.Type === "tmpfs" && mount.Destination === "/tmp") continue
     if (service === "web" && mount.Destination === "/run/efp-web-updates" && mount.Type === "bind" && !mount.RW)

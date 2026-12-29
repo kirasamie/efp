@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 
 /** Disable the TCP listener until the local operator has supplied one complete, service-specific input. */
-export async function containerAccess<A>(service: "web" | "workflow", decode: (body: string) => A) {
+export async function containerAccess<A>(service: "web" | "workflow", decode: (body: string) => A, origin?: string) {
   const mode = process.env.EFP_OPERATOR_INPUT ?? "0"
   if (mode === "0") return
   const revision = process.env.EFP_REVISION
@@ -26,7 +26,7 @@ export async function containerAccess<A>(service: "web" | "workflow", decode: (b
     async fetch(request, listener) {
       if (!accepting) return new Response(null, { status: 409 })
       const path = new URL(request.url).pathname
-      if (request.method === "GET" && path === "/ready") return Response.json({ service, revision, boot })
+      if (request.method === "GET" && path === "/ready") return Response.json({ service, revision, boot, origin })
       if (
         request.method !== "POST" ||
         path !== "/input/" + boot ||

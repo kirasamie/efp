@@ -49,9 +49,14 @@ async function submit() {
     if (text.length > 512) throw new Error()
   }
   const reply = JSON.parse(text)
-  if (reply.service !== service || !/^[a-f0-9]{40}$/.test(reply.revision) || !/^[a-f0-9-]{36}$/.test(reply.boot))
+  if (
+    reply.service !== service ||
+    reply.origin !== process.env.EFP_WEB_HTTPS_ORIGIN ||
+    !/^[a-f0-9]{40}$/.test(reply.revision) ||
+    !/^[a-f0-9-]{36}$/.test(reply.boot)
+  )
     throw new Error()
-  return reply.revision + " " + reply.boot
+  return [reply.revision, reply.boot, ...(reply.origin ? [reply.origin] : [])].join(" ")
 }
 
 try {

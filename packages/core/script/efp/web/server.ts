@@ -39,15 +39,18 @@ function options() {
   if (positionals.length !== 1 || !isAbsolute(positionals[0]))
     throw new Error("Specify a single absolute project directory.")
   if (!/^(?:0|[1-9]\d{0,4})$/.test(values.port) || Number(values.port) > 65535) throw new Error("Invalid Web port.")
-  const remote = values.origin !== undefined ? webOrigin(values.origin) : undefined
-  if (values.origin !== undefined && !remote?.startsWith("https://"))
+  const container = values.container === true
+  const address = container ? process.env.EFP_WEB_HTTPS_ORIGIN : values.origin
+  const remote = address !== undefined ? webOrigin(address) : undefined
+  if (address !== undefined && !remote?.startsWith("https://"))
     throw new Error("Use a canonical HTTPS origin behind a trusted reverse proxy.")
   const baseURL = values["model-url"]
   const desktop = values["desktop-stdio"] === true
-  const container = values.container === true
   if (
     container &&
-    (process.platform !== "linux" || !existsSync("/.dockerenv") || desktop || remote || values.port !== "4319")
+    (process.platform !== "linux" || !existsSync("/.dockerenv") || desktop || values.origin !== undefined ||
+      values.port !== "4319" || (address !== undefined &&
+        (address !== remote || address.length > 300 || process.env.EFP_OPERATOR_INPUT !== "1")))
   )
     throw new Error("Invalid Web container settings.")
   if (desktop && (remote || baseURL || values.model || values.tools || process.stdin.isTTY))
@@ -125,7 +128,11 @@ function responseHeaders(response: Response) {
 
 async function start() {
   const input = options()
-  const operator = input.container ? await containerAccess("web", readWebAccess) : undefined
+  const operator = input.container
+    ? await containerAccess("web", (body) => readWebAccess(body, input.remote), input.remote)
+    : undefined
+  if (input.container && input.remote && !operator?.length)
+    throw new Error("HTTPS in Compose requires an owner registration.")
   const saved = operator ? {} : await savedClients(new URL(input.remote ?? "http://127.0.0.1:" + input.port))
   const shutdown = new AbortController()
   const stop = () => shutdown.abort()
@@ -221,14 +228,14 @@ async function start() {
         fetch(request) {
           if (request.method !== "POST" || request.body) return new Response(null, { status: 403 })
           const path = new URL(request.url).pathname
-          if (path === "/pair") return new Response(access.issue())
+          if (path === "/pair") return pairing ? new Response(access.issue()) : new Response(null, { status: 403 })
           if (path !== "/revoke") return new Response(null, { status: 404 })
           access.revokeAll()
           oauth.cancel()
           return new Response("Revoked")
         },
       })
-      console.info("EFP Web", origin.origin, "· docker compose exec web efp-pair")
+      console.info("EFP Web", origin.origin, pairing ? "· docker compose exec web efp-pair" : "· owner login only")
     } else if (input.desktop) {
       console.info(JSON.stringify({ origin: origin.origin, code: access.issue(), desktopCode: access.desktopCode() }))
       terminal = createInterface({ input: process.stdin, terminal: false })

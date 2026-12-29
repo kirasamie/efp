@@ -12,5 +12,9 @@ const response = await fetch("http://localhost/" + action, {
   redirect: "error",
   signal: AbortSignal.timeout(5000),
 })
+if (action === "pair" && response.status === 403) {
+  console.error("Pairing is disabled for this Web origin. Use the configured owner login.")
+  process.exit(1)
+}
 if (!response.ok) throw new Error("EFP Web control unavailable")
 console.log(await response.text())

@@ -12,8 +12,8 @@ const decode = Schema.decodeUnknownSync(
   { onExcessProperty: "error" },
 )
 
-/** Accept only explicit local registrations. Provider secrets must never occur in a public OAuth client ID. */
-export function readWebAccess(input: string) {
+/** Only the operator-approved origin selects the callback. A credentials document cannot redirect it. */
+export function readWebAccess(input: string, origin = localOrigin) {
   const saved = decode(input)
   const entries = Object.values(saved)
   if (
@@ -21,5 +21,5 @@ export function readWebAccess(input: string) {
     entries.some(({ secret }) => secret.length < 8 || entries.some(({ client }) => client.includes(secret)))
   )
     throw new Error("Invalid Web registration.")
-  return oauthClients(new URL(localOrigin), saved, {})
+  return oauthClients(new URL(origin), saved, {})
 }

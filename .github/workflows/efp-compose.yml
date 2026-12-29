@@ -9,6 +9,7 @@ on:
       - script/efp/docker-verify.mjs
       - .github/workflows/efp-compose.yml
       - .github/scripts/efp-*.mjs
+      - packages/app/src/runtime/platform/efp-web-origin.ts
       - script/efp/dev.mjs
       - packages/core/script/efp/workflow-pr.ts
       - packages/core/script/efp/workflow-container.ts
@@ -102,12 +103,16 @@ jobs:
           export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
           export EFP_WEB_OPERATOR_INPUT=1 EFP_WORKFLOW_OPERATOR_INPUT=1
           node script/efp/docker-verify.mjs access
+      - name: Verify the owner-only HTTPS origin on loopback
+        run: |
+          export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}-restored"
+          node .github/scripts/efp-compose-https.mjs
       - name: Service diagnostics
         if: failure()
         run: |
+          # A failed credential-isolation check must never echo the offending log line.
           for project in "$COMPOSE_PROJECT_NAME" "${COMPOSE_PROJECT_NAME}-restored"; do
             docker compose -p "$project" ps --all
-            docker compose -p "$project" logs --tail 35 --no-color
           done
       - name: Remove only this runner's disposable project
         if: always()
