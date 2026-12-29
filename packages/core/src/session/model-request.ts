@@ -88,7 +88,7 @@ export interface Input {
   /** Taken from the trusted selection for this step, before applying extension hooks. */
   readonly efpAuto?: boolean
   /** Original text for static examples. Excludes extension messages and explicit reviews. */
-  readonly efpTask?: string
+  readonly efpTask?: EfpVerification.Turn
   readonly session: SessionSchema.Info
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
@@ -378,7 +378,10 @@ export const layer = Layer.effect(
         ),
       )
       const auto = managed && input.efpAuto && kind === "primary"
-      const task = auto && input.efpTask ? EfpVerification.prepare(input.efpTask, messages) : undefined
+      const turn = auto ? input.efpTask : undefined
+      const task = turn ? EfpVerification.prepare(turn.text, messages) : undefined
+      const system = task ? [...shaped.system, SystemPart.make(EfpVerification.instructions)] : shaped.system
+      if (turn?.stalled) system.push(SystemPart.make(EfpVerification.stalledInstructions))
       const base = ai.request({
         model: model.model,
         http: {
@@ -398,10 +401,10 @@ export const layer = Layer.effect(
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
-        system: task ? [...shaped.system, SystemPart.make(EfpVerification.instructions)] : shaped.system,
+        system,
         messages: auto ? compactRepeatedReads(messages) : messages,
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
+        toolChoice: turn?.stalled ? "none" : input.toolChoice,
         ...generation,
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
       })

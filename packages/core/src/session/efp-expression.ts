@@ -103,4 +103,12 @@ export function expressionEvidence(signature: string, line: string, task: string
     )
   }
   if (evidence.length) return "Static return expression only. " + evidence.join(". ")
+  // The delegating model may omit examples. Inspect references only; never present a synthetic value as a test.
+  const parsed = calculate(expression, new Map(params.map((v, i) => [v, i + 1])))
+  if (!parsed) return
+  const missing = params.flatMap((v, i) => (parsed.used.has(v) ? [] : [i + 1]))
+  return (
+    "Static return expression only. " +
+    (missing.length ? "Review unused argument positions " + missing.join(",") : "All arguments referenced")
+  )
 }

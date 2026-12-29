@@ -8,11 +8,15 @@ import { isEfpReviewRequest } from "./efp-review.js"
 
 /** Auto checks are evidence for the next ordinary step, never authority to run tools. */
 export const instructions = [
-  "EFP Auto verification. Before delegating, preserve exact constraints, units and changed assumptions. Include relevant example calls. For formulas, share the signature and the exact changed line if permitted.",
-  "Check every change against the user's actual requirements before finishing. Verify independently with the smallest permitted check and an edge case. Check scale, overlap and omitted inputs.",
-  "If wrong, correct the specific issue within the existing permissions and recheck. Stop after two failed corrections and report what is unresolved. Never bypass a denial, run forbidden commands or repeat an uncertain write.",
-  "Use the measured values for the corresponding versions. Do not copy previous claims. Respect the requested response format.",
+  "EFP Auto verification. On delegation include exact requirements, changed assumptions, units and relevant example calls. Ask for the function signature and changed line when permitted.",
+  "Check the actual change and an edge case before finishing. Count overlapping inputs only once. Check scale by converting quantities to the stated units before multiplication.",
+  "A successful write is already applied. If correct, finish now. Never use an edit to confirm a write or replace text with itself.",
+  "If incorrect, fix only the discrepancy within permissions and recheck. Stop after two failed corrections and report what is unresolved. Never bypass a denial, run forbidden commands or repeat an uncertain write.",
+  "Use the measured values for each version, not past claims. Respect the requested response format.",
 ].join(" ")
+
+export const stalledInstructions =
+  "Two identical empty edits failed. Tools are now disabled. Report the last confirmed result and any unresolved issues. Do not claim the rejected edits changed a file."
 
 type Task = { readonly examples: string; readonly signatures: ReadonlySet<string> }
 
@@ -21,6 +25,46 @@ export const Current = Context.Reference<Task | undefined>("@opencode/EfpVerific
   defaultValue: () => undefined,
 })
 
+export type Turn = { readonly text: string; readonly stalled: boolean }
+
+function emptyEdit(tool: SessionMessage.AssistantTool) {
+  if (tool.executed || tool.name !== "edit" || tool.state.status !== "error") return
+  const { path, oldString, newString } = tool.state.input
+  if (typeof path !== "string" || typeof oldString !== "string" || !oldString || oldString !== newString) return
+  if (
+    tool.state.error.type !== "tool.execution" ||
+    tool.state.error.message !== "No changes to apply: oldString and newString are identical."
+  )
+    return
+  return { path, text: oldString }
+}
+
+/** Only the current turn. A different edit, another tool or a fresh instruction resets the pair. */
+function repeatedEmptyEdit(messages: readonly SessionMessage.Info[]) {
+  let first: ReturnType<typeof emptyEdit>
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.type !== "assistant") break
+    for (let j = message.content.length - 1; j >= 0; j--) {
+      const part = message.content[j]
+      if (part.type !== "tool") continue
+      if (
+        first &&
+        !part.executed &&
+        part.name === "read" &&
+        part.state.status === "completed" &&
+        part.state.input.path === first.path
+      )
+        continue
+      const edit = emptyEdit(part)
+      if (!edit) return false
+      if (first) return edit.path === first.path && edit.text === first.text
+      first = edit
+    }
+  }
+  return false
+}
+
 /** A steer without its own pin cannot re-enable corrections on a review. Unmarked legacy workers abstain. */
 export function taskFor(messages: readonly SessionMessage.Info[]) {
   const request = messages.findLast((message) => message.type === "user")
@@ -28,7 +72,7 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
   const role = request.metadata?.efpAutoReview
   if (role === true || (request.efpModelPin.autoWorker && role !== false)) return
   if (isEfpReviewRequest(request.text, request.metadata?.displayText) || isEfpReviewRequest(request.text)) return
-  return request.text
+  return { text: request.text, stalled: repeatedEmptyEdit(messages) } satisfies Turn
 }
 
 /** A signature is usable only if the recipient already saw its exact name and parameter order. */
@@ -115,21 +159,26 @@ export function verifyWrite(
     name === "edit" && Predicate.isObject(input) && typeof input.newString === "string"
       ? inspect(result.metadata?.files, input.newString, task)
       : undefined
-  const check = proof ?? "Write completed. Validate the latest change against the task before reporting success."
+  const check = proof ?? "Saved. Check against the task. If correct, finish without editing again."
   return { ...result, content: [{ ...part, text: part.text + marker + check }] }
 }
 
 /** Summarize only recorded local outcomes. An assistant's assertion alone is not proof of a file change. */
 export function verifyWorker(messages: readonly SessionMessage.Info[], answer: string, task: Task) {
   const calls = messages.flatMap((message) =>
-    message.type === "assistant" ? message.content.filter((part) => part.type === "tool" && !part.executed) : [],
+    message.type === "assistant"
+      ? message.content.filter((part): part is SessionMessage.AssistantTool => part.type === "tool" && !part.executed)
+      : [],
   )
-  const writes = calls.filter((part) => part.type === "tool" && mutations.has(part.name))
+  const writes = calls.filter((part) => mutations.has(part.name))
   if (!writes.length) return answer
-  const completed = writes.filter((part) => part.type === "tool" && part.state.status === "completed")
-  const latest = writes.at(-1)
+  const completed = writes.filter((part) => part.state.status === "completed")
+  // The built-in edit rejects identical strings before touching the filesystem.
+  // Keep the rejection visible alongside the last substantive write, including any failure.
+  const latest = writes.findLast((part) => !emptyEdit(part))
   const summary = ["Worker writes completed " + completed.length + "/" + writes.length + "."]
-  if (latest?.type !== "tool" || latest.state.status !== "completed") {
+  if (latest !== writes.at(-1)) summary.push("Identical replacements rejected.")
+  if (latest?.state.status !== "completed") {
     summary.push("Last write unconfirmed. Verify state before retrying.")
   } else {
     const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, answer, task) : undefined
