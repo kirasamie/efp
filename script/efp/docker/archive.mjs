@@ -1,30 +1,38 @@
 import { execFileSync } from "node:child_process"
 import { randomBytes, subtle } from "node:crypto"
-import { lstat, open as openFile, readFile, writeFile } from "node:fs/promises"
+import { lstat, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 const limit = 4 * 1024 * 1024
 const version = "efp-compose-v1"
 const options = { flag: "wx", mode: 0o600 }
 
-/** Windows ignores POSIX mode bits. Restrict the newly created empty file before writing any secret. */
-function restrictKey(path) {
+/** Apply a private DACL at creation and hold the exclusive handle until the key is durable. */
+function writeWindowsKey(path, bytes) {
   const command = [
     "$ErrorActionPreference = 'Stop'",
     "$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User",
     "$acl = [Security.AccessControl.FileSecurity]::new()",
     "$acl.SetAccessRuleProtection($true, $false)",
     "$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))",
-    "[System.IO.File]::SetAccessControl($env:EFP_NEW_KEY, $acl)",
-    "$check = [System.IO.File]::GetAccessControl($env:EFP_NEW_KEY)",
+    "$out = [IO.FileStream]::new($env:EFP_NEW_KEY, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $acl)",
+    "try {",
+    "$check = $out.GetAccessControl()",
     "$rules = $check.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])",
     "if (!$check.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value) { exit 1 }",
+    "$reader = [IO.BinaryReader]::new([Console]::OpenStandardInput())",
+    "$key = $reader.ReadBytes(32)",
+    "if ($key.Length -ne 32) { exit 1 }",
+    "$out.Write($key, 0, 32)",
+    "$out.Flush($true)",
+    "} finally { $out.Dispose() }",
   ].join("\n")
   const shell = join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe")
   try {
     execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", command], {
       windowsHide: true,
-      stdio: "ignore",
+      input: bytes,
+      stdio: ["pipe", "ignore", "ignore"],
       timeout: 15000,
       env: { ...process.env, EFP_NEW_KEY: path },
     })
@@ -36,14 +44,8 @@ function restrictKey(path) {
 /** A new local key protects exactly one snapshot. Never accept it on the command line or in an environment variable. */
 export async function makeKey(path) {
   const bytes = randomBytes(32)
-  const file = await openFile(path, "wx", options.mode)
-  try {
-    if (process.platform === "win32") restrictKey(path)
-    await file.writeFile(bytes)
-    await file.sync()
-  } finally {
-    await file.close()
-  }
+  if (process.platform === "win32") writeWindowsKey(path, bytes)
+  else await writeFile(path, bytes, { ...options, flush: true })
   return subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt"])
 }
 
