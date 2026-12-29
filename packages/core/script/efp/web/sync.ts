@@ -1,10 +1,14 @@
-import { Effect } from "effect"
+import { WorkflowDeliveryRunId } from "@opencode/schema/efp-github"
+import { Effect, Schema } from "effect"
 import { rollbackComposeClient } from "./compose-feed"
 import { syncWeb } from "./delivery"
 import { githubDelivery } from "./github-delivery"
 import { rollbackRelease } from "./release"
 
 const messages = {
+  workflow: "Запустите локальный Workflow. Сверьте ID принятой задачи, репозиторий, сохранённый PR и успешную проверку его SHA.",
+  merge: "Для этого PR не подтверждено слияние в develop после успешной проверки.",
+  lineage: "В истории текущего main не подтверждены коммит задачи и коммит слияния в develop.",
   source: "Проверьте gh auth status и доступ к завершённому успешному запуску main и его артефактам.",
   changed: "Ревизия main или данные запуска изменились. Сначала проверьте новую поставку.",
   archive: "Не удалось подтвердить размер, SHA-256, распаковку или состав клиента.",
@@ -26,15 +30,21 @@ async function main(input: string[]) {
     if (outcome.retainedLock) console.warn("Откат выполнен. Проверьте оставшуюся блокировку .switch.")
     return 0
   }
-  const [mode, flag, repo, apply, revision] = args
+  const [mode, flag, repo] = args
+  const workflow = args[3] === "--workflow"
+  const runId = args[4]
+  const port = process.env.EFP_WORKFLOW_PORT ?? (compose ? "4176" : "4318")
+  const rest = args.slice(workflow ? 5 : 3)
+  const [apply, revision] = rest
   if (mode !== "sync" || flag !== "--repo" || !repo ||
-    !(args.length === 3 || (args.length === 5 && apply === "--apply" && /^(?:main|[a-f0-9]{40})$/.test(revision)))) {
-    console.error("npm run sync:efp:web -- --repo OWNER/REPO [--apply <SHA|main>] [--compose]")
+    (workflow && (!Schema.is(WorkflowDeliveryRunId)(runId) || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)) ||
+    !(rest.length === 0 || (rest.length === 2 && apply === "--apply" && /^(?:main|[a-f0-9]{40})$/.test(revision)))) {
+    console.error("npm run sync:efp:web -- --repo OWNER/REPO [--workflow RUN_ID] [--apply <SHA|main>] [--compose]")
     console.error("npm run rollback:efp:web -- [--compose]")
     return 1
   }
   const run = syncWeb(revision, compose).pipe(
-    Effect.provide(githubDelivery(repo)),
+    Effect.provide(githubDelivery(repo, workflow ? { runId, port: Number(port) } : undefined)),
     Effect.match({
       onFailure: error => {
         console.error(messages[error.reason])

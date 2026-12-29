@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { WorkflowRunId } from "@opencode/schema/efp-workflow"
 import { WorkflowCodeBudget } from "@opencode/schema/efp-workflow-budget"
 import { CodeAllocation, type CodeCharge } from "./code-budget"
-import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
+import { WorkflowGithubPublication } from "@opencode/schema/efp-github"
 import { isCodeSourcePath, isNewCodeSourcePath } from "./code-source-path"
 
 /** Identifies the active model step of a running code execution. */
@@ -229,10 +229,7 @@ export const CodeReceipt = Schema.Struct({
   worktree: Schema.optionalKey(Schema.String),
   revision: Schema.optionalKey(Schema.String),
   tree: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/))),
-  publication: Schema.optionalKey(Schema.Struct({
-    ...WorkflowGithubPrRequest.fields,
-    snapshot: WorkflowGithubPrSnapshot,
-  })),
+  publication: Schema.optionalKey(WorkflowGithubPublication),
   check: Schema.optionalKey(Schema.Literal("passed")),
   review: Schema.optionalKey(Schema.Literal("accepted")),
   diff: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxCodeReviewDiffBytes))),

@@ -13,17 +13,27 @@ export interface ReleaseArchive {
   readonly sha256: string
 }
 
+/** Only public commit identities and the local run reference may cross the admission boundary. */
+export interface WebWorkflowProof {
+  readonly runId: string
+  readonly pull: number
+  readonly head: string
+  readonly merge: string
+  readonly checkedAt: number
+}
+
 export interface WebCandidate {
   readonly revision: string
   readonly run: number
   readonly attempt: number
   readonly client: ReleaseArchive
   readonly report?: ReleaseArchive
+  readonly workflow?: WebWorkflowProof
 }
 
 /** Report only a bounded reason. Provider output, redirect URLs and local paths never reach the terminal. */
 export class DeliveryError extends Data.TaggedError("DeliveryError")<{
-  readonly reason: "source" | "changed" | "archive" | "security" | "switch" | "storage"
+  readonly reason: "source" | "changed" | "archive" | "security" | "switch" | "storage" | "workflow" | "merge" | "lineage"
 }> {}
 
 /** A trusted source resolves the current release and reads only artifacts identified by that resolution. */
@@ -110,6 +120,7 @@ export const syncWeb = Effect.fn("Web.sync")(function* (apply?: string, compose 
       }
       const result = {
         target: compose ? "compose" : "local",
+        ...(candidate.workflow && { workflow: candidate.workflow }),
         revision: candidate.revision, run: candidate.run, files: Object.keys(build.files).length,
         security: candidate.report ? "passed" : "missing",
       }

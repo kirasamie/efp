@@ -124,7 +124,7 @@ function runWeb(mode) {
   if (mode === "web-sync" || mode === "web-rollback") {
     if (mode === "web-sync") {
       for (const [key, value] of Object.entries(env))
-        if (/^(?:appdata|xdg_config_home|gh_config_dir)$/i.test(key)) child[key] = value
+        if (/^(?:appdata|xdg_config_home|gh_config_dir|efp_workflow_port|gh_token)$/i.test(key)) child[key] = value
     }
     return runBun([...flags, directory + "sync.ts", mode === "web-sync" ? "sync" : "rollback", ...args], child)
   }

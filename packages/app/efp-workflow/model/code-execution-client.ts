@@ -1,4 +1,4 @@
-import { WorkflowGithubPrRequest, WorkflowGithubPrSnapshot } from "@opencode/schema/efp-github"
+import { WorkflowGithubPublication } from "@opencode/schema/efp-github"
 import { WorkflowRun, WorkflowRunId } from "@opencode/schema/efp-workflow"
 import { WorkflowCodeBudget } from "@opencode/schema/efp-workflow-budget"
 import { Context, Effect, Layer, Schema } from "effect"
@@ -137,12 +137,6 @@ const Repair = Schema.Struct({
 
 export type RepairReason = Exclude<typeof Repair.Type.reason, "ci">
 
-/** Only a persisted inspection is evidence for the accepted tree, independently of its base commit. */
-const Publication = Schema.Struct({
-  ...WorkflowGithubPrRequest.fields,
-  snapshot: WorkflowGithubPrSnapshot,
-})
-
 /** Result of the server-side coding workflow, separate from run intake. */
 const CodeExecution = Schema.Struct({
   budgetRequired: Schema.optionalKey(Schema.Boolean),
@@ -156,7 +150,7 @@ const CodeExecution = Schema.Struct({
   batch: Schema.optionalKey(Batch),
   reviewFeedback: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   repair: Schema.optionalKey(Repair),
-  publication: Schema.optionalKey(Publication),
+  publication: Schema.optionalKey(WorkflowGithubPublication),
   subtasks: Schema.optionalKey(Subtasks),
   roleProviders: Schema.optionalKey(RoleModels),
   substitutions: Schema.optionalKey(Schema.Array(CodeSession.fields.role).check(Schema.isMaxLength(3))),

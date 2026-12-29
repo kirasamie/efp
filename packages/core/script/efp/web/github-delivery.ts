@@ -1,7 +1,9 @@
+import { WorkflowGithubRepository } from "@opencode/schema/efp-github"
 import { execFile } from "node:child_process"
 import { homedir } from "node:os"
 import { Effect, Layer, Schema } from "effect"
 import { DeliveryError, WebBuildSource, type ReleaseArchive, type WebCandidate } from "./delivery"
+import { verifyWorkflowDelivery, type WorkflowSelection } from "./workflow-delivery"
 
 const id = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))
@@ -26,12 +28,12 @@ const artifacts = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   })),
 })))
 
-/** The transport uses the operator's GitHub CLI login. No token, repository configuration or shell is loaded by EFP. */
+/** Only the host's read-only GitHub CLI command inherits an optional GH_TOKEN. No token is sent to Workflow. */
 function api(path: string, limit = 2_097_152) {
   const file = Bun.which("gh")
   if (!file) throw new Error("Missing GitHub CLI")
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(?:path|pathext|systemroot|windir|comspec|systemdrive|tmp|temp|tmpdir|homedrive|homepath|userprofile|home|appdata|localappdata|xdg_config_home|gh_config_dir)$/i.test(key),
+    /^(?:path|pathext|systemroot|windir|comspec|systemdrive|tmp|temp|tmpdir|homedrive|homepath|userprofile|home|appdata|localappdata|xdg_config_home|gh_config_dir|gh_token)$/i.test(key),
   ))
   return new Promise<Buffer>((resolve, reject) => {
     const child = execFile(file, ["api", "--hostname", "github.com", "--method", "GET", path], {
@@ -42,7 +44,7 @@ function api(path: string, limit = 2_097_152) {
   })
 }
 
-async function resolveLatest(repository: string): Promise<WebCandidate> {
+async function resolveLatest(repository: string, selection?: WorkflowSelection): Promise<WebCandidate> {
   const root = "repos/" + repository
   const get = async (path: string) => (await api(root + path)).toString("utf8")
   const revision = branch(await get("/git/ref/heads/main")).object.sha
@@ -52,6 +54,7 @@ async function resolveLatest(repository: string): Promise<WebCandidate> {
   if (!run || matches.length !== 1 || run.head_sha !== revision || run.repository.id !== run.head_repository.id ||
     [run.repository, run.head_repository].some(item => item.full_name.toLowerCase() !== repository.toLowerCase()))
     throw new Error("Untrusted run")
+  const workflow = selection && await verifyWorkflowDelivery(selection, repository, run.repository.id, revision, get)
   const list = artifacts(await get("/actions/runs/" + run.id + "/artifacts?per_page=100"))
   if (list.total_count !== list.artifacts.length) throw new Error("Incomplete artifact list")
 
@@ -69,19 +72,18 @@ async function resolveLatest(repository: string): Promise<WebCandidate> {
   const client = select("EFP-Web-" + revision, 128 * 1024 * 1024)
   if (!client) throw new Error("Missing Web build")
   const report = select("EFP-Dependencies-" + revision, 32 * 1024 * 1024)
-  return { revision, run: run.id, attempt: run.run_attempt, client, ...(report && { report }) }
+  return { revision, run: run.id, attempt: run.run_attempt, client, ...(report && { report }), ...(workflow && { workflow }) }
 }
 
 /** Accept only a literal operator-selected repository, the main push workflow and artifacts of that same run. */
-export function githubDelivery(repository: string) {
-  if (!/^[a-z\d][a-z\d-]{0,38}\/(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i.test(repository))
-    throw new Error("Expected owner/repository")
-  const unavailable = () => new DeliveryError({ reason: "source" })
+export function githubDelivery(repository: string, selection?: WorkflowSelection) {
+  if (!Schema.is(WorkflowGithubRepository)(repository)) throw new Error("Expected owner/repository")
+  const unavailable = (error: unknown) => error instanceof DeliveryError ? error : new DeliveryError({ reason: "source" })
   return Layer.succeed(WebBuildSource, WebBuildSource.of({
-    latest: Effect.tryPromise({ try: () => resolveLatest(repository), catch: unavailable }),
+    latest: Effect.tryPromise({ try: () => resolveLatest(repository, selection), catch: unavailable }),
     current: async expected => {
       try {
-        const latest = await resolveLatest(repository)
+        const latest = await resolveLatest(repository, selection)
         if (JSON.stringify(latest) !== JSON.stringify(expected)) return false
         const head = await api("repos/" + repository + "/git/ref/heads/main")
         return branch(head.toString("utf8")).object.sha === expected.revision

@@ -4,7 +4,7 @@ import { codeUsage } from "./code-usage"
 import {
   closeCodeBudget, meterCodeCall, prepareCodeBudget, releaseWorkers, type CodeAdmission, type CodeCharge,
 } from "./code-budget"
-import { reviewedCommit } from "./code-publication"
+import { recordPublication, reviewedCommit } from "./code-publication"
 import { createDesktopTraceStore } from "./desktop-trace-store"
 import { createResearchStore, interruptResearch, researchDeadline } from "./research-store"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
@@ -921,7 +921,7 @@ const storeLayer = Layer.effect(
           if (!old && (snapshot.headSha !== headSha || !snapshot.pullUrl?.endsWith("/pull/" + pullNumber))) return
           if (old && (old.pullNumber !== pullNumber || old.headSha !== headSha ||
               old.snapshot.checkedAt > snapshot.checkedAt)) return
-          yield* saveCode(run.runId, { ...previous, publication })
+          yield* saveCode(run.runId, { ...previous, publication: recordPublication(publication, old) })
         })).pipe(Effect.mapError(storeError)),
         audit: (run, providerId, admission, result, charge) => sql.withTransaction(Effect.gen(function* () {
           const current = yield* get(run.repoId, run.runId)
