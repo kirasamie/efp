@@ -37,6 +37,7 @@ export interface MediaAdapter {
     key: Redacted.Redacted<string>,
     fetch: MediaFetch,
     signal: AbortSignal,
+    confirm?: MediaHost["confirm"],
   ) => Effect.Effect<MediaResult, MediaFailure>
 }
 
@@ -46,6 +47,7 @@ export type MediaOperation = (
   revision: string,
   input: MediaInput,
   signal: AbortSignal,
+  confirm?: MediaHost["confirm"],
 ) => Effect.Effect<MediaResult, MediaFailure>
 
 /** No caller-provided absolute paths or invisible overrides in the consent dialog. */

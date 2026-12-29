@@ -1,4 +1,6 @@
 import { Schema } from "effect"
+import { optional } from "./schema.js"
+import { WorkflowModelPricing, WorkflowTaskBudget } from "./efp-workflow-budget.js"
 
 const Token = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._-]{1,128}$/))
 const ModelId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._:/@+\-]{0,255}$/))
@@ -23,16 +25,24 @@ const CatalogModel = Schema.Struct({
     reviewer: Schema.optionalKey(ModelClass),
   }),
   available: Schema.Boolean,
+  contextTokens: optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_000_000 }))),
+  maxOutputTokens: optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_000_000 }))),
+  pricing: optional(WorkflowModelPricing),
   reasoningEfforts: Schema.Array(ReasoningEffort).check(Schema.isMaxLength(3)),
 })
 
 /** Pins the exact model and expected class of an Auto role. */
-const AutoAssignment = Schema.Struct({ role: ModelRole, model: ModelRef, modelClass: ModelClass })
+const AutoAssignment = Schema.Struct({
+  role: ModelRole, model: ModelRef, modelClass: ModelClass,
+  /** Same-provider alternatives explicitly authorized by the operator before any call. */
+  fallbacks: optional(Schema.Array(ModelId).check(Schema.isMaxLength(4))),
+})
 const EffortAssignments = Schema.Array(AutoAssignment).check(Schema.isMaxLength(4))
 
 /** Server-owned model snapshot and declared Auto assignments by Effort. */
 export const WorkflowRoutingProfile = Schema.Struct({
   version: Token,
+  taskBudget: optional(WorkflowTaskBudget),
   models: Schema.Array(CatalogModel).check(Schema.isMaxLength(64)),
   auto: Schema.Struct({ low: EffortAssignments, standard: EffortAssignments, high: EffortAssignments }),
 })
@@ -42,6 +52,7 @@ export type WorkflowRoutingProfile = typeof WorkflowRoutingProfile.Type
 /** Exposes safe catalog fields and the local profile's readiness. */
 export const WorkflowRoutingCatalog = Schema.Struct({
   status: Schema.Literals(["ready", "unconfigured", "invalid"]),
+  taskBudget: optional(WorkflowTaskBudget),
   profileVersion: Schema.NullOr(Token),
   models: Schema.Array(CatalogModel).check(Schema.isMaxLength(64)),
 })
@@ -71,6 +82,7 @@ export type WorkflowRoutingPreview = typeof WorkflowRoutingPreview.Type
 const PlanStep = Schema.Struct({
   role: Schema.Literals(["decision", "developer", "researcher", "reviewer", "tests"]),
   model: Schema.NullOr(ModelRef),
+  fallback: optional(Schema.Literal(true)),
   reasoning: Schema.optionalKey(ReasoningEffort),
 })
 

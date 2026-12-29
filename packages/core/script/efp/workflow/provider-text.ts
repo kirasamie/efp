@@ -36,11 +36,11 @@ const Completion = Schema.fromJsonString(
         Schema.Struct({
           prompt_tokens: Schema.Natural,
           completion_tokens: Schema.Natural,
-          total_tokens: Schema.Natural,
-          prompt_tokens_details: Schema.optionalKey(Schema.Unknown),
+          total_tokens: Schema.Natural.check(Schema.isLessThanOrEqualTo(Math.floor(Number.MAX_SAFE_INTEGER / 8))),
+          prompt_tokens_details: Schema.optionalKey(Schema.NullOr(Schema.Struct({ cached_tokens: Schema.optionalKey(Schema.Natural) }))),
           cost: Schema.optionalKey(Schema.Unknown),
           cost_rub: Schema.optionalKey(Schema.Unknown),
-        }),
+        }).check(Schema.makeFilter((usage) => usage.prompt_tokens + usage.completion_tokens === usage.total_tokens)),
       ),
     ),
   }),
@@ -161,17 +161,16 @@ export function readProviderTextConfig(
   return { ...connection, model }
 }
 
-const hasCached = Schema.is(Schema.Struct({ cached_tokens: Schema.Natural }))
 const validCost = Schema.is(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
 
 /** Ignore unsupported optional measurements. Only the explicit ruble field carries its own unit. */
 function measurements(usage: NonNullable<typeof Completion.Type["usage"]>, currency?: string) {
-  const details = usage.prompt_tokens_details
+  const cachedTokens = usage.prompt_tokens_details?.cached_tokens
   const price = validCost(usage.cost_rub) ? { cost: usage.cost_rub, currency: "RUB" }
     : currency && validCost(usage.cost) ? { cost: usage.cost, currency } : undefined
   return {
     inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens, totalTokens: usage.total_tokens,
-    ...(hasCached(details) && details.cached_tokens <= usage.prompt_tokens && { cachedTokens: details.cached_tokens }),
+    ...(cachedTokens !== undefined && { cachedTokens }),
     ...price,
   }
 }
@@ -259,6 +258,8 @@ export function makeProviderText(config?: ProviderTextConfig, options: ProviderT
     if (!text?.trim() || text.includes(key)) return yield* new ProviderTextError({ code: "provider-invalid-response" })
 
     const usage = completion.usage
+    if (usage && (usage.prompt_tokens_details?.cached_tokens ?? 0) > usage.prompt_tokens)
+      return yield* new ProviderTextError({ code: "provider-invalid-response" })
     return {
       text,
       usage: usage ? measurements(usage, config.currency) : null,

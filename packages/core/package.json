@@ -115,7 +115,7 @@
     "@types/which": "3.0.4",
     "drizzle-kit": "catalog:",
     "fast-check": "catalog:",
-    "miniflare": "4.20260708.1"
+    "miniflare": "5.20261217.1"
   },
   "dependencies": {
     "@ai-sdk/provider": "3.0.19",
@@ -146,7 +146,7 @@
     "fuzzysort": "3.1.0",
     "gitlab-ai-provider": "6.24.0",
     "gray-matter": "4.0.3",
-    "htmlparser2": "8.0.2",
+    "htmlparser2": "12.0.0",
     "http-proxy-agent": "7.0.2",
     "https-proxy-agent": "7.0.6",
     "immer": "11.1.4",

@@ -22,7 +22,7 @@ function price(row: unknown, name: "prompt" | "completion") {
   const top = field(field(row, "top_provider"), "pricing")
   const perMillion = field(top, name + "_per_million")
   const value = perMillion ?? field(field(row, "pricing"), name)
-  if ((typeof value !== "string" && typeof value !== "number") || value === "") return undefined
+  if (typeof value !== "number" && (typeof value !== "string" || !/^(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value))) return undefined
   const amount = Number(value)
   return Number.isFinite(amount) && amount >= 0 ? amount / (perMillion === undefined ? 1 : 1_000_000) : undefined
 }
@@ -80,6 +80,10 @@ export const resolveCodeModel = Effect.fnUntraced(function* (
       typeof row.id !== "string" || !safeModel.test(row.id) || row.id.includes(Redacted.value(connection.key)) ||
       excluded.some((entry) => entry.id === row.id) ||
       (row.type !== "chat" && !(Array.isArray(outputs) && outputs.includes("text"))) ||
+      (row.type !== undefined && row.type !== "chat") ||
+      (outputs !== undefined && (!Array.isArray(outputs) || !outputs.includes("text"))) ||
+      (inputs !== undefined && (!Array.isArray(inputs) || !inputs.includes("text"))) ||
+      (maximum != null && (!Number.isSafeInteger(maximum) || Number(maximum) < 6_000)) ||
       inputPrice === undefined || outputPrice === undefined
     ) return []
     const strict = field(field(field(field(row, "top_provider"), "capabilities"), "json_schema_strict"), "status")
@@ -89,10 +93,6 @@ export const resolveCodeModel = Effect.fnUntraced(function* (
     const format = strict === "rejected" || strict === "ignored" ? -1 : structured ? 2 : jsonObject ? 1 : 0
     // A replacement must support the format pinned for all roles. Never reselect the failed ID.
     if (replacement && (row.id === replacement.current || format < 1 ||
-        (row.type !== undefined && row.type !== "chat") ||
-        (outputs !== undefined && (!Array.isArray(outputs) || !outputs.includes("text"))) ||
-        (inputs !== undefined && (!Array.isArray(inputs) || !inputs.includes("text"))) ||
-        (maximum != null && (!Number.isSafeInteger(maximum) || Number(maximum) < 6_000)) ||
         (replacement.format === "json_schema" && !structured) ||
         (replacement.format === "json_object" && !jsonObject))) return []
     return [{ id: row.id, format, predicted: inputPrice * 8_000 + outputPrice * 6_000 }]
@@ -195,7 +195,7 @@ export const replacementRoute = Effect.fnUntraced(function* (
 export const resolveCodeRoute = Effect.fnUntraced(function* (
   task: string, configured: ProviderTextConfig | undefined, connection: ProviderTextConnection | undefined,
   transport: ProviderTextOptions | undefined, allowed: ManualModels, manual: ModelSelection = {},
-  effort: CodeEffort = "standard", connections?: CodeConnections,
+  effort: CodeEffort = "standard", connections?: CodeConnections, batch?: CodeReceipt["batch"],
 ) {
   const source = configured ?? connection
   if (!source || (manual.developer && connections?.developer) || (manual.reviewer && connections?.reviewer) ||
@@ -204,6 +204,7 @@ export const resolveCodeRoute = Effect.fnUntraced(function* (
   const catalog = yield* routing.catalog()
   if (effort !== "standard" && catalog.status !== "ready") return
   const assignments: Record<string, string> = {}
+  const substitutions = new Set<keyof ModelSelection>()
   let responseFormat: ProviderTextConfig["responseFormat"]
   if (!manual.decision || !(manual.developer || connections?.developer) || !(manual.reviewer || connections?.reviewer)) {
     if (catalog.status === "unconfigured") {
@@ -212,14 +213,24 @@ export const resolveCodeRoute = Effect.fnUntraced(function* (
       for (const role of roles) assignments[role] = auto.model
       responseFormat = auto.responseFormat
     } else {
-      const plan = yield* routing.preview({ task, selection: { mode: "auto", effort } })
+      const fixed = roles.filter((role) => {
+        if (role === "developer" && effort === "low" && !manual.decision) return false
+        return manual[role] || (role !== "decision" && connections?.[role])
+      })
+      const plan = yield* routing.preview({ task, selection: { mode: "auto", effort } }, fixed,
+        { manualOnly: allowed.map(({ id }) => id), batch: !!batch })
       if (plan.kind !== "planned") return
-      for (const { role, model } of plan.steps) {
+      for (const { role, model, fallback } of plan.steps) {
         if (model && model.providerId === source.provider && safeModel.test(model.modelId) &&
           !allowed.some((row) => row.id === model.modelId)) assignments[role] = model.modelId
+        if (fallback && (role === "decision" || role === "developer" || role === "reviewer")) substitutions.add(role)
       }
       // Low has no separate planning allocation. Keep the two admission steps on its developer model.
-      if (effort === "low") assignments.decision = assignments.developer
+      if (effort === "low") {
+        assignments.decision = assignments.developer
+        if (substitutions.has("developer") && !manual.decision) substitutions.add("decision")
+        if (manual.developer || connections?.developer) substitutions.delete("developer")
+      }
     }
   }
   const models = {
@@ -231,6 +242,7 @@ export const resolveCodeRoute = Effect.fnUntraced(function* (
   if (!pinned) return
   const route: CodeRoute = {
     providerId: source.provider, modelId: models.decision, models, manual, effort, responseFormat, ...pinned,
+    ...(substitutions.size && { substitutions: [...substitutions] }),
   }
   return { config: { ...source, model: models.decision, responseFormat }, route }
 })

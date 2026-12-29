@@ -10,6 +10,7 @@ import { isJsonRequest, isWorkflowClient, localHeaders, readJsonBody } from "./h
 import { ProviderObservation } from "./provider-observation"
 import { ProviderText, type ProviderTextConfig } from "./provider-text"
 import { RunService, startFailure } from "./run-service"
+import { RoutingService } from "./routing-service"
 
 const decodeRunId = Schema.decodeUnknownEffect(WorkflowRunId)
 const decodeInput = Schema.decodeUnknownEffect(StartWorkflowProviderAttempt, { onExcessProperty: "error" })
@@ -21,7 +22,7 @@ export function providerAttemptHttp(
   rawId: string,
   webOrigin: string,
   config: ProviderTextConfig | undefined,
-): Effect.Effect<Response, WorkflowFailure, RunService | ProviderText | ProviderObservation> {
+): Effect.Effect<Response, WorkflowFailure, RunService | ProviderText | ProviderObservation | RoutingService> {
   if (request.method !== "POST") return Effect.succeed(new Response(null, { status: 405, headers: { Allow: "POST" } }))
   if (!isWorkflowClient(request) || request.headers.get("origin") !== webOrigin) {
     return Effect.fail({ code: "invalid-origin" })
@@ -33,6 +34,10 @@ export function providerAttemptHttp(
     const runId = yield* decodeRunId(rawId).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
     const body = yield* readJsonBody(request)
     const input = yield* decodeInput(body).pipe(Effect.mapError(() => ({ code: "invalid-input" }) as const))
+    const routing = yield* RoutingService
+    const catalog = yield* routing.catalog()
+    if (catalog.taskBudget || catalog.status === "invalid")
+      return yield* Effect.fail({ code: "budget-unavailable" } satisfies WorkflowFailure)
     const runs = yield* RunService
     const provider = yield* ProviderText
     const observations = yield* ProviderObservation
