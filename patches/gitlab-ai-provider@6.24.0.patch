@@ -1,0 +1,26 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -298,3 +298,3 @@
+     init_gitlab_direct_access_cache_prune();
+-    tokenSchema = import_zod.z.object({ token: import_zod.z.string().min(1), headers: import_zod.z.record(import_zod.z.string()) });
++    tokenSchema = import_zod.z.object({ token: import_zod.z.string().min(1), headers: import_zod.z.record(import_zod.z.string(), import_zod.z.string()) });
+     entrySchema = import_zod.z.object({ expiresAt: import_zod.z.number(), value: tokenSchema });
+@@ -976,3 +976,3 @@
+ var directAccessTokenSchema = import_zod2.z.object({
+-  headers: import_zod2.z.record(import_zod2.z.string()),
++  headers: import_zod2.z.record(import_zod2.z.string(), import_zod2.z.string()),
+   token: import_zod2.z.string()
+diff --git a/dist/index.mjs b/dist/index.mjs
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -277,3 +277,3 @@
+     init_gitlab_direct_access_cache_prune();
+-    tokenSchema = z.object({ token: z.string().min(1), headers: z.record(z.string()) });
++    tokenSchema = z.object({ token: z.string().min(1), headers: z.record(z.string(), z.string()) });
+     entrySchema = z.object({ expiresAt: z.number(), value: tokenSchema });
+@@ -904,3 +904,3 @@
+ var directAccessTokenSchema = z2.object({
+-  headers: z2.record(z2.string()),
++  headers: z2.record(z2.string(), z2.string()),
+   token: z2.string()

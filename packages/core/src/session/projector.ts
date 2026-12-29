@@ -9,6 +9,7 @@ import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { isStagedMediaRevert } from "@opencode/schema/session-revert"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
 import { SessionEvent } from "./event.js"
@@ -18,6 +19,7 @@ import { SessionInbox } from "./inbox.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
 import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable, type SessionPartData } from "./sql.js"
+import * as MediaUndoJournal from "./efp-media-undo-journal.js"
 import { SessionStored } from "./stored.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core/query-builders/update"
@@ -71,6 +73,12 @@ function setSession(
 ) {
   return db.update(SessionTable).set(values).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
 }
+
+// A model/agent preference stays selectable during a protected undo. Do not append a message behind
+// its boundary. Derive this from projected state so replay still agrees after the local backup expires.
+const stagedMedia = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+  db.select({ revert: SessionTable.revert }).from(SessionTable).where(eq(SessionTable.id, sessionID))
+    .get().pipe(Effect.orDie, Effect.map((row) => isStagedMediaRevert(row?.revert)))
 
 function applyUsage(db: DatabaseService, sessionID: SessionSchema.ID, value: Usage, timeUpdated?: number) {
   return setSession(db, sessionID, {
@@ -994,16 +1002,17 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        yield* MediaUndoJournal.forget(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
       })
     case SessionEvent.AgentSelected.type:
       return Effect.gen(function* () {
-        yield* run(db, event)
+        if (!(yield* stagedMedia(db, event.data.sessionID))) yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { agent: event.data.agent, time_updated: event.created })
       })
     case SessionEvent.ModelSelected.type:
       return Effect.gen(function* () {
-        yield* run(db, event)
+        if (!(yield* stagedMedia(db, event.data.sessionID))) yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
       })
     case SessionEvent.Renamed.type:
@@ -1162,6 +1171,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
+        yield* MediaUndoJournal.forget(db, event.data.sessionID)
       })
     case SessionEvent.EfpProcess.type:
       return Effect.void

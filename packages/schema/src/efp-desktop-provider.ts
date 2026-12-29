@@ -1,5 +1,6 @@
 import { Schema } from "effect"
-import { EfpDesktopAutoModels } from "./efp-desktop-runtime.js"
+import { EfpDesktopAutoModels, EfpDesktopEffort } from "./efp-desktop-runtime.js"
+import { WorkflowModelPricing, WorkflowTaskBudget } from "./efp-workflow-budget.js"
 
 /** Only explicit HTTP loopback addresses can describe a connection without credentials. */
 export function isLocalProviderUrl(input: string) {
@@ -53,6 +54,41 @@ export const ProviderRouting = Schema.Struct({
 })
 export type ProviderRouting = typeof ProviderRouting.Type
 
+const TokenBound = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000_000 }))
+const Micros = Schema.Natural.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
+
+/** Approved upper bounds apply to one qualified physical model, never to a display label. */
+export const ProviderBudgetRate = Schema.Struct({
+  id: Schema.String.check(Schema.isBetweenLength(1, 256)),
+  contextTokens: TokenBound,
+  outputTokens: TokenBound,
+  pricing: WorkflowModelPricing,
+})
+export type ProviderBudgetRate = typeof ProviderBudgetRate.Type
+
+/** Optional per-root-session policy. Non-USD media requires an operator-supplied conversion ceiling. */
+export const ProviderBudget = Schema.Struct({
+  ...WorkflowTaskBudget.fields,
+  rates: Schema.Array(ProviderBudgetRate).check(Schema.isMaxLength(16)),
+  mediaUsdRate: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1_000_000))),
+})
+export type ProviderBudget = typeof ProviderBudget.Type
+
+/** The settings screen can show recent costs without loading messages, file paths or full session IDs. */
+export const ProviderSpending = Schema.Struct({
+  session: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,12}$/)),
+  currency: Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/)),
+  limitMicros: Micros,
+  calculatedMicros: Micros,
+  reservedMicros: Micros,
+  remainingMicros: Micros,
+  inputTokens: Micros,
+  outputTokens: Micros,
+  requests: Micros,
+  uncertain: Schema.Boolean,
+})
+export type ProviderSpending = typeof ProviderSpending.Type
+
 /** Public references for the trusted settings form. Only the broker resolves the physical model and key. */
 export const ProviderDirectory = Schema.Struct({
   profiles: Schema.Array(ProviderProfile).check(Schema.isMaxLength(4)),
@@ -64,12 +100,74 @@ export const ProviderDirectory = Schema.Struct({
   })).check(Schema.isMaxLength(64)),
   routing: ProviderRouting,
   defaults: ProviderRouting,
+  budget: Schema.optionalKey(ProviderBudget),
+  spending: Schema.optionalKey(Schema.Array(ProviderSpending).check(Schema.isMaxLength(8))),
   revision: Schema.String,
 })
 export type ProviderDirectory = typeof ProviderDirectory.Type
 
+/** User-facing profile labels, shared by the Windows store and the settings input. */
+export function validAgentProfileName(name: string) {
+  return name.length <= 48 && name === name.trim() && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,47}$/u.test(name) &&
+    !/(?:\bbearer\s|(?:sk-|vapi_|ghp_|github_pat_)[a-z0-9_-]{8,})/i.test(name.normalize("NFKC"))
+}
+
+export const agentProfileKey = (name: string) => name.normalize("NFKC").toLowerCase()
+
+/** Saved agent profiles contain one effort and its checks. Credentials and spending limits stay separate. */
+export const ProviderAgentRules = Schema.Struct({
+  minContext: Schema.Natural.check(Schema.isLessThanOrEqualTo(100_000_000)),
+  uncensoredOnly: Schema.Boolean,
+  requireWorker: Schema.Boolean,
+  independentReview: Schema.Boolean,
+})
+export type ProviderAgentRules = typeof ProviderAgentRules.Type
+export const ProviderAgentCheck = Schema.Struct({ effort: EfpDesktopEffort, rules: ProviderAgentRules })
+export type ProviderAgentCheck = typeof ProviderAgentCheck.Type
+export const ProviderAgentApproval = Schema.Struct({
+  ...ProviderAgentCheck.fields,
+  proof: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+})
+export type ProviderAgentApproval = typeof ProviderAgentApproval.Type
+const AgentName = Schema.String.check(Schema.isBetweenLength(1, 48))
+const AgentVersion = Schema.String.check(Schema.isMaxLength(64))
+const agentRequest = { expectedRevision: Schema.String }
+export const ProviderAgentRequest = Schema.Union([
+  Schema.Struct({ ...agentRequest, action: Schema.Literal("list") }),
+  Schema.Struct({ ...agentRequest, action: Schema.Literal("recommend"), ...ProviderAgentCheck.fields }),
+  Schema.Struct({ ...agentRequest, action: Schema.Literal("save"), ...ProviderAgentCheck.fields,
+    version: AgentVersion, name: AgentName, routing: ProviderRouting }),
+  Schema.Struct({ ...agentRequest, action: Schema.Literals(["load", "remove"]), version: AgentVersion, name: AgentName }),
+])
+export type ProviderAgentRequest = typeof ProviderAgentRequest.Type
+export const ProviderAgentLibrary = Schema.Struct({
+  version: AgentVersion,
+  items: Schema.Array(Schema.Struct({ name: AgentName, effort: EfpDesktopEffort })).check(Schema.isMaxLength(8)),
+  issue: Schema.optionalKey(Schema.Literals(["catalog", "no-match", "name", "full", "unavailable", "budget", "changed"])),
+  proposal: Schema.optionalKey(Schema.Struct({
+    ...ProviderAgentApproval.fields,
+    decision: Schema.String,
+    worker: Schema.optionalKey(Schema.String),
+    review: Schema.optionalKey(Schema.String),
+    facts: Schema.Array(Schema.Struct({
+      id: Schema.String,
+      uncensored: Schema.Boolean,
+      contextLength: Schema.optionalKey(TokenBound),
+      pricing: Schema.optionalKey(WorkflowModelPricing),
+    })).check(Schema.isMaxLength(3)),
+  })),
+})
+export type ProviderAgentLibrary = typeof ProviderAgentLibrary.Type
+
 /** Reject a routing edit from a window that no longer sees the current connections. */
-export const ProviderRoutingSave = Schema.Struct({ expectedRevision: Schema.String, routing: ProviderRouting })
+export const ProviderRoutingSave = Schema.Struct({
+  expectedRevision: Schema.String,
+  routing: ProviderRouting,
+  /** Omission preserves a saved policy. Only an explicit null turns it off. */
+  budget: Schema.optionalKey(Schema.NullOr(ProviderBudget)),
+  /** Revalidate suggested assignments against current catalog snapshots at explicit apply. */
+  checks: Schema.optionalKey(Schema.Array(ProviderAgentApproval).check(Schema.isMaxLength(3))),
+})
 export type ProviderRoutingSave = typeof ProviderRoutingSave.Type
 
 /** Null keeps a same-endpoint key or opens a new keyless loopback connection. */
@@ -105,6 +203,9 @@ export const ProviderModelReasoningEffort = Schema.Literals(["low", "medium", "h
 /** A model ID with optional catalog facts, which do not authorize execution or prove key access. */
 export const ProviderModel = Schema.Struct({
   id: Schema.String,
+  /** Value explicitly reported by the provider. Unknown flags never match an opt-in filter. */
+  uncensored: Schema.optionalKey(Schema.Boolean),
+  offline: Schema.optionalKey(Schema.Boolean),
   /** Conflicting rows may be selected by exact ID but never qualify for automatic probes. */
   conflicting: Schema.optionalKey(Schema.Literal(true)),
   /** Advertised context window in tokens. */

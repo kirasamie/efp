@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { lstat, mkdtemp, open, readFile, readdir, realpath, rmdir } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rmdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
@@ -70,7 +70,22 @@ export async function previousCodeSource(root: string, tree: string, path: strin
   return contents
 }
 
-/** Checks a real run-owned temporary worktree against the retained patch before and after tests. */
+/** Keep linked checkouts in the same backup as runs.sqlite. Only Compose has this fixed layout. */
+async function checkoutParent(root: string) {
+  const parent = process.env.EFP_WORKFLOW_WORKTREES
+  if (parent === undefined) return realpath(tmpdir())
+  if (process.platform !== "linux" || root !== "/workspace" || parent !== "/data/worktrees" ||
+      process.env.EFP_WORKFLOW_DB !== "/data/runs.sqlite" || await realpath("/data") !== "/data")
+    throw new Error("Invalid Workflow storage layout")
+
+  await mkdir(parent, { recursive: true, mode: 0o700 })
+  const info = await lstat(parent)
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || await realpath(parent) !== parent)
+    throw new Error("Invalid Workflow checkout storage")
+  return parent
+}
+
+/** Checks a real run-owned worktree against the retained patch before and after tests. */
 export async function verifySavedCodeWorkspace(
   repoRoot: string,
   run: WorkflowRun,
@@ -84,8 +99,9 @@ export async function verifySavedCodeWorkspace(
     throw new Error("Missing verified patch evidence")
   }
 
-  const [directory, temporary, root] = await Promise.all([realpath(receipt.worktree), realpath(tmpdir()), realpath(repoRoot)])
-  if (directory !== receipt.worktree || dirname(directory) !== temporary || !basename(directory).startsWith(worktreePrefix(run.runId)) ||
+  const [directory, root] = await Promise.all([realpath(receipt.worktree), realpath(repoRoot)])
+  const parent = await checkoutParent(root)
+  if (directory !== receipt.worktree || dirname(directory) !== parent || !basename(directory).startsWith(worktreePrefix(run.runId)) ||
       !(await lstat(receipt.worktree)).isDirectory()) throw new Error("Invalid retained worktree")
 
   const git = (path: string, args: readonly string[], maxBuffer?: number) => runGit(path, args, signal, maxBuffer)
@@ -128,13 +144,13 @@ export async function withCodeWorkspace<A>(
     throw new Error("Git repository config enables an external checkout filter")
   const branch = reservedBranch ?? branchFor(runId)
   const branchRef = "refs/heads/" + branch
-  const temporary = await realpath(tmpdir())
+  const parent = await checkoutParent(root)
   // An abrupt process exit can leave a clean linked checkout. Never remove modified or unrelated files.
   if (recoveryDirectory && await lstat(recoveryDirectory).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error
   })) {
     const path = await realpath(recoveryDirectory)
-    if (path !== recoveryDirectory || dirname(path) !== temporary || !basename(path).startsWith(worktreePrefix(runId)) ||
+    if (path !== recoveryDirectory || dirname(path) !== parent || !basename(path).startsWith(worktreePrefix(runId)) ||
         path === root || (await git(path, ["symbolic-ref", "HEAD"])).trim() !== branchRef ||
         (await git(path, ["rev-parse", "--verify", "HEAD"])).trim() !== baseRevision ||
         (await git(path, ["status", "--porcelain", "--ignored", "--untracked-files=all"])).length)
@@ -142,7 +158,8 @@ export async function withCodeWorkspace<A>(
     await git(root, ["worktree", "remove", path])
     if (reservedBranch === undefined) await git(root, ["update-ref", "-d", branchRef, baseRevision])
   }
-  const directory = await realpath(await mkdtemp(join(temporary, worktreePrefix(runId))))
+  const directory = await mkdtemp(join(parent, worktreePrefix(runId)))
+  if (await realpath(directory) !== directory) throw new Error("Invalid checkout location")
   let created = false
   let registering = false
   let preparing = true

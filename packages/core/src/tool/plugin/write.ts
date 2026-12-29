@@ -10,6 +10,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FileMutation } from "../../file-mutation.js"
+import { makeCodeRecorder } from "../../session/efp-media-undo.js"
 import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 
@@ -35,6 +36,7 @@ export const Plugin = {
   id: "opencode.tool.write",
   effect: Effect.fn("WriteTool.Plugin")(function* (ctx: Context) {
     const fileWrite = yield* FileWrite.Service
+    const capture = yield* makeCodeRecorder(ctx, name)
     const flags = yield* Flag.Service
 
     yield* ctx.tool
@@ -56,7 +58,7 @@ export const Plugin = {
           input: Input,
           output: Output,
           execute: (input, context) =>
-            fileWrite.write(input, context).pipe(
+            fileWrite.write(input, context, capture).pipe(
               Effect.map((written) => ({
                 output: `${written.existed ? "Wrote" : "Created"} file successfully: ${written.resource}`,
               })),

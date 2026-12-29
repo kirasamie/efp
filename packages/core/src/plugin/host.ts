@@ -3,6 +3,7 @@ export * as PluginHost from "./host.js"
 import { Plugin } from "@opencode/plugin/effect"
 import type { IntegrationMethodRegistration } from "@opencode/plugin/effect/integration"
 import { EventManifest } from "@opencode/schema/event-manifest"
+import { efpDesktopVideoResumeCommand } from "@opencode/schema/efp-desktop-runtime"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
@@ -264,7 +265,14 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
     command: {
       list: () => response(commands.list()),
       reload: commands.reload,
-      transform: commands.transform,
+      transform: (callback) => commands.transform((editor) => callback({
+        add: definition => {
+          // A project command template must never turn this local recovery action into a paid prompt.
+          if (app.channel === "efp" && definition.name === efpDesktopVideoResumeCommand &&
+            pluginID !== "opencode.tool.efp-project-image") return
+          editor.add(definition)
+        },
+      })),
     },
     credential: {
       activate: (input) => integration.connection.activate(input.credentialID),

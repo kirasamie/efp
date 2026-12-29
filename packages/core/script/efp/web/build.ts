@@ -43,13 +43,13 @@ async function build(stageOnly: boolean) {
       if (existsSync(stage)) await rm(stage, { recursive: true, force: true })
     }
   }
-  if (!stageOnly) await activateRelease(revision)
+  if (!stageOnly && (await activateRelease(revision)).retainedLock) console.warn("EFP Web switched but .switch requires cleanup")
   console.info("EFP Web", stageOnly ? "staged" : "active", revision)
 }
 
 const [command, arg, ...extra] = process.argv.slice(2)
 if (command === "build" && (arg === undefined || arg === "--stage") && !extra.length) await build(!!arg)
 else if (command === "activate" && arg && !extra.length) {
-  await activateRelease(arg)
+  if ((await activateRelease(arg)).retainedLock) console.warn("EFP Web switched but .switch requires cleanup")
   console.info("EFP Web active", arg)
 } else throw new Error("Expected build [--stage] or activate <commit SHA>.")

@@ -1,5 +1,6 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
 import { Option, Predicate, Schema } from "effect"
+import { EFP_PROJECT_IMAGE } from "../tools/efp-media"
 import type { ToolProps } from "../tools/tool-renderer"
 
 const decodeInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject))
@@ -36,6 +37,9 @@ export function currentToolOutput(tool: SessionMessageAssistantTool) {
  * screenshot, a generated image. A read of an image previews it from its path in its own row instead.
  */
 export function currentToolImages(tool: SessionMessageAssistantTool) {
+  // The EFP tool returns only a receipt. Never load attachments injected into a saved call.
+  if (tool.name === EFP_PROJECT_IMAGE) return []
+
   if (!("content" in tool.state) || !tool.state.content) return []
 
   const metadata = currentToolMetadata(tool)
@@ -165,6 +169,8 @@ export function currentContentDefaultOpen(
 
   // Errored tools render the error card, which starts collapsed.
   if (content.state.status === "error") return false
+
+  if (content.name === EFP_PROJECT_IMAGE && content.state.status === "completed") return true
 
   if (content.name === "shell" || content.name === "execute") return shellExpanded
 

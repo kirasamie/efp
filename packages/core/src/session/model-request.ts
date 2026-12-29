@@ -31,7 +31,7 @@ import type {
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
-import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
@@ -44,6 +44,7 @@ import { SessionAffinity } from "./affinity.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
+import { SessionStore } from "./store.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
@@ -263,17 +264,36 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionModelRequest") {}
 
+/** A command may delegate before the parent has paid for its first request. Resolve its trusted scope from Core. */
+const billingRoot = Effect.fnUntraced(function* (store: SessionStore.Interface | undefined, session: SessionSchema.Info) {
+  if (!store || !session.parentID) return
+  const seen = new Set([session.id])
+  let id = session.parentID
+  while (!seen.has(id) && seen.size <= 64) {
+    seen.add(id)
+    const parent = yield* store.get(id)
+    if (!parent || parent.projectID !== session.projectID) return
+    if (!parent.parentID) return parent.id
+    id = parent.parentID
+  }
+})
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const store = Option.getOrUndefined(yield* Effect.serviceOption(SessionStore.Service))
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
       const session = input.session
       const model = input.model
+      // Bind the resolved physical model and billing scope before mutable provider and HTTP hooks run.
+      const fetch = model.fetchForSession
+        ? model.fetchForSession(model.ref.id, session.id, session.parentID, yield* billingRoot(store, session))
+        : model.fetch
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
       const tools = input.tools ?? {
         definitions: [],
@@ -321,7 +341,7 @@ export const layer = Layer.effect(
       const base = ai.request({
         model: model.model,
         http: {
-          fetch: model.fetch,
+          fetch,
           headers: {
             "x-opencode-session-id": session.id,
             ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
@@ -474,5 +494,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, SessionStore.node],
 })

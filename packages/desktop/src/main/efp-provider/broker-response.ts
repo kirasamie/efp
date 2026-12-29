@@ -71,8 +71,15 @@ function inspectCompletion(text: string, type: string, secret: string | undefine
     }
   }
 
+  for (const data of completionFrames(text, type)) {
+    if (data !== "[DONE]") inspect(JSON.parse(data), "", 0)
+  }
+}
+
+/** Credential filtering and accounting must agree on every frame, including multiline SSE data. */
+export function* completionFrames(text: string, type: string) {
   if (type === "application/json") {
-    inspect(JSON.parse(text), "", 0)
+    yield text
     return
   }
   for (const frame of text.replace(/\r\n?/g, "\n").split("\n\n")) {
@@ -80,7 +87,7 @@ function inspectCompletion(text: string, type: string, secret: string | undefine
       .split("\n")
       .flatMap((line) => (line === "data" ? [""] : line.startsWith("data:") ? [line.slice(5).replace(/^ /, "")] : []))
       .join("\n")
-    if (data && data !== "[DONE]") inspect(JSON.parse(data), "", 0)
+    if (data) yield data
   }
 }
 
