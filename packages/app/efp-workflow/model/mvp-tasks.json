@@ -357,8 +357,8 @@
   {
     "id": "docker",
     "title": "W21 · Ручной Docker Compose",
-    "detail": "Оба клиента запущены на Linux в GitHub Actions. Файл, сессия Web, задача Workflow и её Git-ветка сохранились после удаления и пересоздания контейнеров. Публикация образов и удалённая установка отложены.",
-    "status": "done",
+    "detail": "В GitHub Actions подтверждены оба клиента, файл, сессия Web, задача Workflow и её ветка после пересоздания контейнеров. Повторно открыто для проверки подготовленных изменений и штатной проверки TypeScript после восстановления в новый проект.",
+    "status": "in-progress",
     "evidence": "https://github.com/kirasamie/efp/actions/runs/52436289954",
     "scope": "later"
   },

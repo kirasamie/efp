@@ -9,6 +9,8 @@ on:
       - script/efp/docker-verify.mjs
       - .github/workflows/efp-compose.yml
       - packages/core/script/efp/workflow-container.ts
+      - packages/core/script/efp/workflow/code-workspace.ts
+      - script/efp/verify-staged.mjs
       - packages/core/script/efp/web/**
   workflow_dispatch:
 
@@ -38,7 +40,16 @@ jobs:
         run: docker compose up -d --build --wait --wait-timeout 180
       - name: Recreate with read-only Web updates and keep project data
         run: |
+          docker compose exec -T workflow sh -ec '
+            cd /workspace
+            test ! -e banner.ts
+            echo "export const title = 0" > banner.ts
+            git add -- banner.ts
+            git -c user.email=efp@localhost -c user.name=EFP commit -qm "Add isolated TypeScript input"'
           node script/efp/docker-verify.mjs before
+          docker compose stop --timeout 30 workflow
+          run_id="$(node -p 'require(process.env.RUNNER_TEMP + "/efp-compose-state.json").runId')"
+          docker compose run --rm --no-deps -T --entrypoint bun workflow --no-env-file --no-install script/efp/docker/verify-patch.mjs "$run_id"
           docker compose down --timeout 30
           export COMPOSE_FILE=compose.yaml:compose.web-updates.yaml
           docker compose config --quiet

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
 // CI runs this against fresh demo volumes, then recreates both containers without removing the volumes.
 const phase = process.argv[2]
@@ -12,6 +13,7 @@ const web = "http://127.0.0.1:4319"
 const workflow = "http://127.0.0.1:4176"
 const location = new URLSearchParams({ "location[directory]": "/workspace" })
 const client = { "x-efp-client": "workflow" }
+const task = (marker) => "Change title in banner.ts to 1 and create footer.ts with footer 2. Reference " + marker
 
 function compose(...args) {
   return execFileSync("docker", ["compose", ...args], { encoding: "utf8", timeout: 20_000 }).trim()
@@ -91,13 +93,48 @@ async function create(headers, repository) {
         requestId: marker,
         repoId: repository.repoId,
         expectedBaseRevision: repository.baseRevision,
-        task: marker,
+        task: task(marker),
       },
     })
   ).json()
   assert.equal(run.status, "accepted")
   assert.match(run.branch, /^feature\/workflow_[a-f0-9]{64}$/)
   return { marker, sessionId: session.id, runId: run.runId, branch: run.branch, base: repository.baseRevision }
+}
+
+// The staged index lives in the repository volume. Its matching files must survive in Workflow data.
+async function verifyPatch(state) {
+  const path = "/api/efp/runs/" + state.runId + "/code-execution"
+  const current = async () => (await request(workflow, path, { headers: client })).json()
+  const patch = await current()
+  assert.equal(patch.status, "succeeded")
+  assert.equal(patch.branch, state.branch)
+  assert.equal(patch.revision, state.base)
+  assert.deepEqual(patch.changedPaths, ["banner.ts", "footer.ts"])
+  assert.equal(patch.sessions.length, 4)
+  assert.equal(patch.verificationConfigured, true)
+  assert.ok(patch.worktree.startsWith("/data/worktrees/efp-code-" + state.runId + "-"))
+  assert.equal(compose("exec", "-T", "workflow", "cat", patch.worktree + "/banner.ts"), "export const title = 1")
+  assert.equal(compose("exec", "-T", "workflow", "cat", patch.worktree + "/footer.ts"), "export const footer = 2")
+  const git = (...args) => compose("exec", "-T", "workflow", "git", "-C", patch.worktree, ...args)
+  assert.equal(git("diff", "--cached", "--name-only"), "banner.ts\nfooter.ts")
+  assert.equal(git("write-tree"), patch.tree)
+  assert.equal(git("show", ":banner.ts"), "export const title = 1")
+  assert.equal(git("show", ":footer.ts"), "export const footer = 2")
+  assert.equal(compose("exec", "-T", "workflow", "git", "-C", "/workspace", "status", "--porcelain"), "")
+  assert.equal(compose("exec", "-T", "workflow", "cat", "/workspace/banner.ts"), "export const title = 0")
+  assert.equal(patch.verification, undefined)
+  if (phase === "restored") {
+    let result = await (await request(workflow, path, { method: "POST", headers: client, body: { action: "test" } })).json()
+    for (let attempt = 0; result.verification?.status === "running" && attempt < 120; attempt++) {
+      await delay(250)
+      result = await current()
+    }
+    assert.equal(result.verification?.status, "passed", result.verification?.failure)
+    assert.equal(result.diff, patch.diff)
+    assert.equal(result.tree, patch.tree)
+    console.log("Restored Workflow accepted the retained patch and checked its staged TypeScript")
+  }
 }
 
 async function verify() {
@@ -125,7 +162,7 @@ async function verify() {
   const file = await request(web, `/api/fs/read/compose-${state.marker}.txt?${location}`, { headers })
   assert.equal(await file.text(), state.marker)
   const run = await (await request(workflow, "/api/efp/runs/" + state.runId, { headers: client })).json()
-  assert.equal(run.task, state.marker)
+  assert.equal(run.task, task(state.marker))
   assert.equal(run.branch, state.branch)
   const revision = compose(
     "exec",
@@ -138,6 +175,7 @@ async function verify() {
     "refs/heads/" + state.branch,
   )
   assert.equal(revision, state.base)
+  if (phase !== "before") await verifyPatch(state)
   if (phase === "before") await writeFile(stateFile, JSON.stringify({ ...state, containers, scope }), { flag: "wx" })
   console.log(`Compose ${phase}: both clients, pairing, session, file, Workflow run and Git branch verified`)
 }

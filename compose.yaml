@@ -50,6 +50,8 @@ services:
     environment:
       EFP_WORKFLOW_REPO: /workspace
       EFP_WORKFLOW_DB: /data/runs.sqlite
+      EFP_WORKFLOW_WORKTREES: /data/worktrees
+      EFP_WORKFLOW_TEST_COMMANDS_JSON: '[{"label":"Staged syntax and Bun test bindings","command":"node","args":["/opt/efp/script/efp/verify-staged.mjs"]}]'
       EFP_WORKFLOW_WEB_ORIGIN: http://127.0.0.1:4176
     healthcheck:
       <<: *health
