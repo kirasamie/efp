@@ -121,6 +121,12 @@ function runWeb(mode) {
   ))
   const flags = ["--no-env-file", "--no-install"]
   const directory = "packages/core/script/efp/web/"
+  if (mode === "web-migrate") {
+    // Windows environment names become case-sensitive after copying process.env.
+    const appData = Object.keys(env).find((key) => key.toUpperCase() === "APPDATA")
+    if (appData && env[appData]) child.APPDATA = env[appData]
+    return runBun([...flags, directory + "migrate.ts", ...args], child)
+  }
   const credentials = Object.entries(env).flatMap(([name, value]) => {
     const key = process.platform === "win32" ? name.toUpperCase() : name
     return /^EFP_(GITHUB|GOOGLE)_(CLIENT_ID|CLIENT_SECRET|OWNER_ID)$/.test(key) ? [[key, value]] : []
@@ -262,7 +268,7 @@ if (mode === "desktop" || mode === "desktop-demo" || mode === "desktop-build") c
 if (mode === "desktop") process.exitCode = runDesktop()
 else if (mode === "desktop-demo") process.exitCode = runDesktopDemo()
 else if (mode === "desktop-build") process.exitCode = buildDesktop()
-else if (mode === "web" || mode === "web-build" || mode === "web-activate" || mode === "web-oauth") process.exitCode = runWeb(mode)
+else if (["web", "web-build", "web-activate", "web-oauth", "web-migrate"].includes(mode)) process.exitCode = runWeb(mode)
 else if (mode === "workflow-task" || mode === "workflow-pr") process.exitCode = runWorkflowCli(mode)
 else {
   const cmd = modes[mode]

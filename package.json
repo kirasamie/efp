@@ -18,6 +18,7 @@
     "build:workflow": "node script/efp/dev.mjs workflow-build",
     "start:efp:web": "node script/efp/dev.mjs web",
     "setup:efp:oauth": "node script/efp/dev.mjs web-oauth",
+    "migrate:efp:profile": "node script/efp/dev.mjs web-migrate",
     "audit:efp": "node script/efp/dev.mjs dependency-audit",
     "build:efp:web": "node script/efp/dev.mjs web-build",
     "activate:efp:web": "node script/efp/dev.mjs web-activate",

@@ -1,7 +1,6 @@
-import { createHash, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
-import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
@@ -11,6 +10,7 @@ import { createOAuth } from "./oauth"
 import { oauthClients } from "./oauth-identity"
 import { savedClients } from "./oauth-store"
 import { desktopFrame } from "./desktop"
+import { webProfile } from "./migration/profile"
 import { createWorkspaceProxy } from "./proxy"
 import { openWebChannel, webChannel } from "./release"
 import { startWebSidecar } from "./sidecar"
@@ -81,9 +81,7 @@ async function workspace(directory: string, container: boolean) {
     throw new Error("Select the project outside the Web deployment directory. Use a separate checkout to edit EFP.")
   if (!(await stat(root)).isDirectory() || root === resolve(root, ".."))
     throw new Error("Select the project directory, not the disk root.")
-  const base = process.env.XDG_DATA_HOME || process.env.LOCALAPPDATA || join(homedir(), ".local/share")
-  const scope = createHash("sha256").update(root).digest("hex").slice(0, 32)
-  const target = resolve(base, "EFP", "web", scope)
+  const { scope, home: target } = webProfile(root)
   if (inside(root, target) || inside(target, root)) throw new Error("The project overlaps its private Web profile.")
   await mkdir(target, { recursive: true, mode: 0o700 })
   const home = await realpath(target)
