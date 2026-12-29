@@ -1,9 +1,10 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
+import { link, lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { parseArgs } from "node:util"
+import type { EfpWebHistory } from "@opencode/schema/efp-web"
 import { webOrigin } from "../../../../app/src/runtime/platform/efp-web-origin"
 import { createWebAccess } from "./access"
 import { composeWebChannel } from "./compose-channel"
@@ -67,10 +68,23 @@ function inside(parent: string, child: string) {
   return !isAbsolute(path) && !/^\.\.(?:[\\/]|$)/.test(path)
 }
 
-/** Independent Compose projects reuse /workspace and the same browser origin. Bind drafts to the profile volume. */
-async function volumeScope(home: string) {
+/** Bind the history label to this private profile, even when two servers use the same project path. */
+async function profileMarker(home: string) {
   const file = join(home, "browser-scope")
-  if (!existsSync(file)) await writeFile(file, randomBytes(16).toString("hex"), { flag: "wx", mode: 0o600 })
+  if (!existsSync(file)) {
+    // Publish a complete marker without overwriting a concurrent first launch.
+    const staged = join(home, ".browser-" + randomBytes(16).toString("hex"))
+    await writeFile(staged, randomBytes(16).toString("hex"), { flag: "wx", mode: 0o600 })
+    try {
+      await link(staged, file)
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error
+    } finally {
+      await unlink(staged)
+    }
+  }
+  const info = await lstat(file)
+  if (!info.isFile() || info.size !== 32) throw new Error("Web profile scope is invalid.")
   const scope = await readFile(file, "utf8")
   if (!/^[0-9a-f]{32}$/.test(scope)) throw new Error("Web profile scope is invalid.")
   return scope
@@ -83,12 +97,18 @@ async function workspace(directory: string, container: boolean) {
     throw new Error("Select the project outside the Web deployment directory. Use a separate checkout to edit EFP.")
   if (!(await stat(root)).isDirectory() || root === resolve(root, ".."))
     throw new Error("Select the project directory, not the disk root.")
-  const { scope, home: target } = webProfile(root)
+  const { home: target } = webProfile(root)
   if (inside(root, target) || inside(target, root)) throw new Error("The project overlaps its private Web profile.")
   await mkdir(target, { recursive: true, mode: 0o700 })
   const home = await realpath(target)
   if (inside(root, home) || inside(home, root)) throw new Error("Web profile and project must stay separate.")
-  return { root, home, scope: container ? await volumeScope(home) : scope }
+  const marker = await profileMarker(home)
+  const history: EfpWebHistory = {
+    id: createHash("sha256").update("efp-web-history-v1\0" + marker).digest("hex").slice(0, 32),
+    storage: container ? "web-data" : "profile",
+  }
+  // The canonical path still selects SQLite. Only browser storage follows the private profile marker.
+  return { root, home, scope: marker, history }
 }
 
 function responseHeaders(response: Response) {
@@ -110,7 +130,7 @@ async function start() {
   const bundled = await openWebChannel().catch(() => {
     throw new Error("Build the EFP Web client first with npm run build:efp:web in the checkout.")
   })
-  const { root, home, scope } = await workspace(input.directory, input.container)
+  const { root, home, scope, history } = await workspace(input.directory, input.container)
   shutdown.signal.throwIfAborted()
   const cli = await startWebSidecar({ root, home, model: input.model, broker })
   const feed = input.container && process.env.EFP_WEB_UPDATES === "1"
@@ -168,6 +188,7 @@ async function start() {
                 origin: origin.origin,
                 directory: root,
                 scope,
+                history,
                 shared: input.desktop,
                 managed: !!broker,
                 revision,

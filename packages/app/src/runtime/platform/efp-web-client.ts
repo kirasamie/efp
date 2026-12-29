@@ -1,3 +1,4 @@
+import { EfpWebHistory } from "@opencode/schema/efp-web"
 import { Context, Effect, Layer, Schema } from "effect"
 import { createSignal } from "solid-js"
 import type { Platform } from "./platform"
@@ -8,6 +9,7 @@ const Session = Schema.Struct({
   origin: Schema.String,
   directory: Schema.String.check(Schema.isMinLength(1)),
   scope: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)),
+  history: Schema.optionalKey(EfpWebHistory),
   revision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   protocol: Schema.Literal(1),
   shared: Schema.optionalKey(Schema.Boolean),
@@ -28,6 +30,13 @@ const tabKey = "efp.web.pairing.v1"
 
 /** Only the paired gateway supplies a workspace. Paths are never accepted from a browser URL. */
 export type WebSession = typeof Session.Type
+
+/** Never reattach open buffers to another profile or silently change the source of model credentials. */
+function sameWorkspace(current: WebSession, next: WebSession) {
+  return current.scope === next.scope && current.directory === next.directory &&
+    current.history?.id === next.history?.id && current.history?.storage === next.history?.storage &&
+    !!current.shared === !!next.shared && !!current.managed === !!next.managed
+}
 
 /** The UI can request pairing or read release metadata, without access to the private CLI credential. */
 export class WebGateway extends Context.Service<
@@ -182,10 +191,7 @@ export function createWebLink(expired: () => void) {
           if (!response.ok) throw new Error("offline")
           const session = await decodeSession(await response.json())
 
-          if (
-            session.origin !== origin ||
-            (paired && (paired.scope !== session.scope || paired.directory !== session.directory))
-          ) {
+          if (session.origin !== origin || (paired && !sameWorkspace(paired, session))) {
             forget()
             throw new Error("changed")
           }

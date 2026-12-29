@@ -1,7 +1,6 @@
 import { Component, Show, createMemo } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Select } from "@opencode/ui/select"
-import { Button } from "@opencode/ui/button"
 import { Switch } from "@opencode/ui/switch"
 import { Icon } from "@opencode/ui/icon"
 import { TimelineDetailControl } from "@/settings/timeline-detail"
@@ -23,6 +22,7 @@ import { SettingsRow } from "@/settings/row"
 import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
 import { InterfaceModeSetting } from "./interface-mode"
+import { WebHistorySetting } from "./web-history"
 import "@/settings/settings.css"
 
 const AutoApprovePermissionsSetting: Component = () => {
@@ -331,22 +331,7 @@ export const SettingsGeneral: Component = () => {
           </div>
         </SettingsRow>
 
-        <Show when={platform.efpWeb}>
-          {(web) => (
-            <SettingsRow
-              title={web().shared ? language.t("efp.web.shared") : web().origin}
-              description={web().managed ? language.t("efp.web.managed") : web().directory}
-            >
-              <Button variant="neutral" onClick={async () => {
-                const busy = web().activity?.()
-                if (busy?.dirty || busy?.writing) return window.alert(language.t("efp.web.unsaved"))
-                await web().logout?.().catch(() => window.alert(language.t("efp.web.offline")))
-              }}>
-                {language.t("efp.web.signout")}
-              </Button>
-            </SettingsRow>
-          )}
-        </Show>
+        <Show when={platform.efpWeb}>{(web) => <WebHistorySetting web={web()} />}</Show>
         <FollowUpBehaviorSetting />
 
         <QuestionSubmitKeySetting />

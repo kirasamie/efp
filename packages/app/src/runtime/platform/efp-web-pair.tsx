@@ -5,9 +5,46 @@ import { loginOptions, signIn } from "./efp-web-login"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { webOrigin } from "./efp-web-origin"
+import type { WebSession } from "./efp-web-client"
 import "./efp-web.css"
 
 const failureLabels = { pair: "efp.web.retry", changed: "efp.web.changed", offline: "efp.web.offline" } as const
+
+/** Never reveal prior draft text before the paired owner has explicitly chosen the destination. */
+export function WebDraftChoice(props: {
+  target: WebSession
+  busy: boolean
+  failed: boolean
+  unavailable: boolean
+  choose: (confirm: boolean) => void
+}) {
+  const language = useLanguage()
+  return (
+    <main class="efp-web-pair" aria-busy={props.busy}>
+      <section class="efp-web-panel" aria-labelledby="efp-drafts-heading">
+        <h1 id="efp-drafts-heading">{language.t("efp.web.drafts.title")}</h1>
+        <bdi class="efp-web-origin">{props.target.origin}</bdi>
+        <div class="efp-web-origin"><bdi>{props.target.directory}</bdi></div>
+        <div>{language.t("efp.web.history.id")} · <code dir="ltr">{props.target.history?.id.slice(0, 12)}</code></div>
+        <p>{language.t(props.unavailable ? "efp.web.drafts.lookupFailed" : "efp.web.drafts.explain")}</p>
+        <p>{language.t("efp.web.drafts.separateHint")}</p>
+        <Show when={props.failed}>
+          <p role="alert" class="efp-web-error">{language.t("efp.web.drafts.failed")}</p>
+        </Show>
+        <div class="efp-web-login">
+          <Button size="large" variant="neutral" disabled={props.busy} onClick={() => props.choose(false)}>
+            {language.t("efp.web.drafts.separate")}
+          </Button>
+          <Button size="large" variant="outline" disabled={props.busy} onClick={() => props.choose(true)}>
+            <Show when={props.unavailable} fallback={language.t(props.busy ? "efp.web.drafts.copying" : "efp.web.drafts.copy")}>
+              {language.t(props.busy ? "efp.web.drafts.searching" : "efp.web.drafts.retry")}
+            </Show>
+          </Button>
+        </div>
+      </section>
+    </main>
+  )
+}
 
 /** Pair a single tab without putting any credential in history, links or browser storage shared by other tabs. */
 export function WebPairing(props: {

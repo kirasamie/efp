@@ -1,5 +1,5 @@
 import { Effect, ManagedRuntime, Result } from "effect"
-import { Show, createSignal, onCleanup, onMount } from "solid-js"
+import { Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import { AppBaseProviders, AppInterface } from "@/app"
 import type { Locale } from "@/runtime/i18n/language"
@@ -8,12 +8,16 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { PlatformProvider, type Platform } from "./platform"
 import { KeyboardInsets } from "./keyboard"
 import { createWebLink, WebGateway, type WebSession } from "./efp-web-client"
-import { WebPairing } from "./efp-web-pair"
+import { copyBrowserDrafts, dismissDraftOffer, inspectBrowserDrafts } from "./efp-web-drafts"
+import { draftGateView, transitionDraftGate, type DraftGate } from "./efp-web-drafts-machine"
+import { WebDraftChoice, WebPairing } from "./efp-web-pair"
 import { WebUpdates } from "./efp-web-updates"
 
 /** Mount the shared app only after pairing. Expiry suspends access without destroying open editor buffers. */
 export function EfpWebApp(props: { platform: Platform; locale: Locale }) {
-  const [session, setSession] = createSignal<WebSession>()
+  const [gate, setGate] = createSignal<DraftGate>({ type: "pairing" })
+  const drafts = createMemo(() => draftGateView(gate()))
+  const session = () => drafts().session
 
   const [ui, set] = createStore<{
     busy: boolean
@@ -24,6 +28,14 @@ export function EfpWebApp(props: { platform: Platform; locale: Locale }) {
   const link = createWebLink(() => set("expired", true))
   const runtime = ManagedRuntime.make(link.layer)
   const controller = new AbortController()
+
+  /** A failed lookup leaves the profile closed until the user retries or explicitly starts separately. */
+  async function inspect(target: WebSession) {
+    const offer = await runtime.runPromise(inspectBrowserDrafts(target), { signal: controller.signal })
+      .catch(() => "unavailable" as const)
+    if (!controller.signal.aborted)
+      setGate((prior) => transitionDraftGate(prior, { type: "connected", session: target, offer }))
+  }
 
   async function connect(code?: string) {
     if (ui.busy) return
@@ -43,13 +55,31 @@ export function EfpWebApp(props: { platform: Platform; locale: Locale }) {
         return
       }
 
-      if (!session()) setSession(result.success)
+      if (!session()) await inspect(result.success)
+      if (controller.signal.aborted) return
       set("expired", false)
     } catch {
       if (!controller.signal.aborted) set("failure", "offline")
     } finally {
       if (!controller.signal.aborted) set("busy", false)
     }
+  }
+
+  /** Claim the choice before awaiting storage, keeping the paired client unmounted until completion. */
+  async function choose(confirm: boolean) {
+    const prior = gate()
+    const next = transitionDraftGate(prior, { type: confirm ? "confirm" : "separate" })
+    if (next === prior) return
+    const dismiss = draftGateView(prior).dismiss
+    if (!confirm && dismiss) dismissDraftOffer(dismiss)
+    setGate(next)
+    const retry = drafts().retry
+    if (retry) return inspect(retry)
+    const offer = drafts().copy
+    if (!offer) return
+    const result = await runtime.runPromise(copyBrowserDrafts(offer), { signal: controller.signal }).catch(() => undefined)
+    if (!controller.signal.aborted)
+      setGate((state) => transitionDraftGate(state, { type: result && Result.isSuccess(result) ? "copied" : "failed" }))
   }
 
   const latest = async () => {
@@ -74,7 +104,19 @@ export function EfpWebApp(props: { platform: Platform; locale: Locale }) {
       keyed
       fallback={
         <PlatformProvider value={props.platform}>
-          <AppBaseProviders locale={props.locale}>{pairing()}</AppBaseProviders>
+          <AppBaseProviders locale={props.locale}>
+            <Show when={drafts().pending} fallback={pairing()}>
+              {(target) => (
+                <WebDraftChoice
+                  target={target()}
+                  busy={drafts().busy}
+                  failed={drafts().failed}
+                  unavailable={drafts().unavailable}
+                  choose={choose}
+                />
+              )}
+            </Show>
+          </AppBaseProviders>
         </PlatformProvider>
       }
     >

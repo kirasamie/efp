@@ -10,6 +10,7 @@ import type {
   ProviderProfile,
   ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
+import type { EfpWebHistory } from "@opencode/schema/efp-web"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
@@ -48,6 +49,7 @@ export type FatalRendererErrorLog = {
 type PlatformBase = {
   /** Available only after the Web gateway has paired this browser with one server and project. */
   efpWeb?: {
+    history?: EfpWebHistory
     shared?: boolean
     managed?: boolean
     logout?: () => Promise<void>

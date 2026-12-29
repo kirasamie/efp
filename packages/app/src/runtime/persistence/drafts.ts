@@ -533,10 +533,7 @@ function split(text: string) {
 
 export function createBrowserDraftStore(database = "opencode-drafts"): DraftStore {
   const request = indexedDB.open(database, 1)
-  request.addEventListener("upgradeneeded", () => {
-    request.result.createObjectStore("documents")
-    request.result.createObjectStore("blobs")
-  })
+  request.addEventListener("upgradeneeded", () => initializeDraftDatabase(request.result))
 
   const db = new Promise<IDBDatabase>((resolve, reject) => {
     request.addEventListener("success", () => {
@@ -628,8 +625,14 @@ export function createBrowserDraftStore(database = "opencode-drafts"): DraftStor
   })
 }
 
-// Every blob id a serialized document (or array of documents) references.
-function referenced(json: string) {
+/** Initialize the same two stores for a new editor database or an explicit Web draft import. */
+export function initializeDraftDatabase(database: IDBDatabase) {
+  database.createObjectStore("documents")
+  database.createObjectStore("blobs")
+}
+
+/** Every blob id a serialized document (or array of documents) references. */
+export function referenced(json: string) {
   const ids = new Set<string>()
   JSON.parse(json, (_key, item) => {
     if (item?.blob && typeof item.blob.id === "string") ids.add(item.blob.id)
