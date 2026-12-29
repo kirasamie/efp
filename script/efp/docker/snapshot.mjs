@@ -1,18 +1,22 @@
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { mkdir, realpath } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { mkdir, realpath, stat } from "node:fs/promises"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath } from "node:url"
-import { finish, makeKey, pack, verify } from "./archive.mjs"
+import { finish, makeKey, pack, verify, SnapshotError } from "./archive.mjs"
 import { localEngine, projectName } from "./engine.mjs"
+import { sameSource, workspaceId } from "./workspace.mjs"
 
 const root = await realpath(fileURLToPath(new URL("../../../", import.meta.url)))
 const [operation, project, location, secret, ...extra] = process.argv.slice(2)
+const confirmLegacy = operation === "restore-data" && extra.length === 1 && extra[0] === "--confirm-legacy"
 const services = ["web", "workflow"]
 const mounts = { data: "/data", project: "/workspace" }
-const volumes = services.flatMap((service) => Object.keys(mounts).map((suffix) => service + "-" + suffix))
+const allVolumes = services.flatMap((service) => Object.keys(mounts).map((suffix) => service + "-" + suffix))
+const dataOnly = operation === "backup-data" || operation === "restore-data"
+const volumes = dataOnly ? services.map((service) => service + "-data") : allVolumes
 const volumeName = (volume) => project + "_" + volume
 let engine
 const docker = (...args) => engine.docker(...args)
@@ -36,15 +40,38 @@ const run = [
 
 function inside(base, path) {
   const part = relative(base, path)
-  return !isAbsolute(part) && !/^\.\.(?:[\\/]|$)/.test(part)
+  return !isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep)
 }
 
 /** Require caller-selected paths outside the checkout. Never write through a link in the final component. */
 async function external(input) {
   const path = resolve(input)
   if (path !== join(await realpath(dirname(path)), basename(path)) || inside(root, path))
-    throw new Error("Use a local path outside the repository without links.")
+    throw new SnapshotError("Use a local path outside the repository without links.")
   return path
+}
+
+/** Bind folders never enter the archive or the tar container. Only the operator can restore their contents. */
+async function projects(folder, keyPath) {
+  if (!dataOnly) return
+  const paths = {}
+  const ids = {}
+  try {
+    for (const service of services) {
+      const input = process.env["EFP_" + service.toUpperCase() + "_PROJECT"]
+      const path = await realpath(input)
+      if (!isAbsolute(input) || !sameSource(input, path) || !(await stat(path)).isDirectory()) throw new Error()
+      if (inside(path, folder) || inside(folder, path) || inside(path, keyPath) || inside(path, root)) throw new Error()
+      paths[service] = path
+      ids[service] = workspaceId(service, path)
+    }
+    if (inside(paths.web, paths.workflow) || inside(paths.workflow, paths.web)) throw new Error()
+    return { paths, ids }
+  } catch {
+    throw new SnapshotError(
+      "Set EFP_WEB_PROJECT and EFP_WORKFLOW_PROJECT to distinct original folders. Keep backups and keys outside them.",
+    )
+  }
 }
 
 function revision(image) {
@@ -56,8 +83,8 @@ function revision(image) {
     "-c",
     "test -d /snapshot && test -f script/efp/docker/snapshot.mjs && cat /opt/efp/.revision || echo unsupported",
   )
-  if (sha === "unsupported") throw new Error("Old EFP image. Back up the volumes manually before upgrading.")
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Invalid EFP image revision.")
+  if (sha === "unsupported") throw new SnapshotError("Old EFP image. Back up the volumes manually before upgrading.")
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new SnapshotError("Invalid EFP image revision.")
   return sha
 }
 
@@ -73,17 +100,51 @@ function checkVolume(volume, owner) {
     info.Labels?.["com.docker.compose.volume"] !== volume ||
     (owner && info.Labels?.["io.efp.restore"] !== owner)
   )
-    throw new Error("Unexpected volume ownership for " + volume)
+    throw new SnapshotError("Unexpected volume ownership for " + volume)
   if (docker("ps", "--quiet", "--filter", "volume=" + name))
-    throw new Error("Volume is in use. Stop all writers first.")
+    throw new SnapshotError("Volume is in use. Stop all writers first.")
+}
+
+/** A container may have stopped precisely because the wrong folder was mounted. Check the original data too. */
+function checkBinding(image, service, binding) {
+  const mount = "type=volume,source=" + volumeName(service + "-data") + ",target=/snapshot,readonly,volume-nocopy"
+  const answer = docker(
+    ...run,
+    "--mount",
+    mount,
+    "--entrypoint",
+    "sh",
+    image,
+    "-c",
+    [
+      "f=/snapshot/.efp-workspace-v1",
+      'if [ -L "$f" ]; then echo invalid',
+      'elif [ ! -e "$f" ]; then echo legacy',
+      'elif [ ! -f "$f" ] || [ ! -r "$f" ] || [ "$(stat -c %s "$f")" != 65 ]; then echo invalid',
+      'elif [ "$(head -c 64 "$f")" != "$1" ] || [ "$(wc -l < "$f")" != 1 ]; then echo mismatch',
+      'elif [ "$(stat -c %h "$f")" = 1 ]; then echo matched',
+      // Permit only the second name left by an interrupted atomic publish, just like workspace.mjs.
+      'elif [ "$(stat -c %h "$f")" = 2 ] && find /snapshot -maxdepth 1 -regextype posix-extended -type f -samefile "$f" -regex "/snapshot/[.]efp-workspace-v1-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}" -print -quit | grep -q "^/snapshot/"; then echo matched',
+      "else echo invalid",
+      "fi",
+    ].join("\n"),
+    "efp",
+    binding,
+  )
+  if (answer !== "matched" && answer !== "legacy")
+    throw new SnapshotError(
+      "The stopped " + service + " data volume belongs to a different workspace or has an invalid record.",
+    )
+  if (answer === "legacy") console.warn("Legacy " + service + " data. Confirm the original workspace separately.")
+  return answer === "matched" ? binding : null
 }
 
 /** Require stopped containers with the expected mounts. Recheck their identity and stop time after archiving. */
-function source() {
+function source(bind) {
   const state = []
   for (const service of services) {
     const id = docker("compose", "-f", "compose.yaml", "-p", project, "ps", "--all", "--quiet", service)
-    if (!/^[0-9a-f]{12,64}$/.test(id)) throw new Error("Expected one stopped container for " + service)
+    if (!/^[0-9a-f]{12,64}$/.test(id)) throw new SnapshotError("Expected one stopped container for " + service)
     const details = docker(
       "container",
       "inspect",
@@ -91,17 +152,25 @@ function source() {
       "{{.State.Status}} {{.State.FinishedAt}} {{.Image}} {{json .Mounts}}",
       id,
     )
-    if (!/^exited \S+ sha256:[0-9a-f]{64} /.test(details)) throw new Error("Run docker compose stop before backup.")
+    if (!/^exited \S+ sha256:[0-9a-f]{64} /.test(details))
+      throw new SnapshotError("Run docker compose stop before backup.")
     const [, stopped, image] = details.split(" ")
     const links = JSON.parse(details.slice(details.indexOf("[")))
     for (const [suffix, target] of Object.entries(mounts)) {
       const volume = service + "-" + suffix
       const link = links.find((item) => item.Destination === target)
+      if (bind && suffix === "project") {
+        if (link?.Type !== "bind" || !sameSource(bind.paths[service], link.Source))
+          throw new SnapshotError("The stopped " + service + " container does not match the expected bind folder.")
+        continue
+      }
       if (link?.Type !== "volume" || link.Name !== volumeName(volume))
-        throw new Error("This backup requires four named volumes. Back up bind-mounted projects separately.")
+        throw new SnapshotError(
+          "Unexpected volume for " + volume + ". Use backup-data only with two bind-mounted projects.",
+        )
       checkVolume(volume)
     }
-    state.push({ id, stopped, image })
+    state.push({ service, id, stopped, image })
   }
   return state
 }
@@ -134,7 +203,7 @@ async function transfer(image, volume, stream, consume) {
   const done = once(child, "close")
   try {
     const [result, [code]] = await Promise.all([stream ? pipeline(stream, child.stdin) : consume(child.stdout), done])
-    if (code !== 0) throw new Error("Volume transfer failed for " + volume)
+    if (code !== 0) throw new SnapshotError("Volume transfer failed for " + volume)
     return result
   } catch (error) {
     child.kill()
@@ -143,33 +212,43 @@ async function transfer(image, volume, stream, consume) {
   }
 }
 
-async function backup(folder, keyPath) {
-  const state = source()
+async function backup(folder, keyPath, bind) {
+  const state = source(bind)
   const sha = revision(state[0].image)
-  if (revision(state[1].image) !== sha) throw new Error("The Web and Workflow revisions differ.")
+  if (revision(state[1].image) !== sha) throw new SnapshotError("The Web and Workflow revisions differ.")
+  const bindings = {}
+  for (const { service, image } of state)
+    bindings[service] = checkBinding(image, service, bind ? bind.ids[service] : workspaceId(service))
   await mkdir(folder, { mode: 0o700 })
   const key = await makeKey(keyPath)
   const parts = {}
   for (const volume of volumes) {
     parts[volume] = await transfer(state[0].image, volume, undefined, (output) => pack(folder, key, volume, output))
   }
-  if (JSON.stringify(source()) !== JSON.stringify(state)) throw new Error("A container changed during backup.")
-  await finish(folder, key, sha, parts)
-  console.log("EFP backup complete. Four volumes at", sha, "Keep the key separately.")
+  if (JSON.stringify(source(await projects(folder, keyPath))) !== JSON.stringify(state))
+    throw new SnapshotError("A container changed during backup.")
+  await finish(folder, key, sha, parts, bind ? bindings : undefined)
+  console.log(
+    "EFP backup complete.",
+    bind ? "Two data volumes only. Save both project folders separately. Revision" : "Four volumes at",
+    sha,
+    "Keep the key separately.",
+  )
 }
 
 /** A target must be wholly new. A failed transfer never replaces or removes a previous project. */
-async function restore(folder, keyPath) {
-  const archive = await verify(folder, keyPath, volumes)
+async function restore(folder, keyPath, bind) {
+  const archive = await verify(folder, keyPath, volumes, bind?.ids, confirmLegacy)
   const existing = new Set(docker("volume", "ls", "--quiet").split(/\r?\n/))
   if (
-    volumes.some((volume) => existing.has(volumeName(volume))) ||
+    allVolumes.some((volume) => existing.has(volumeName(volume))) ||
     docker("ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project=" + project)
   )
-    throw new Error("Restore requires a new Compose project name. Existing volumes are never replaced.")
+    throw new SnapshotError("Restore requires a new Compose project name. Existing volumes are never replaced.")
   const images = services.map((service) => docker("image", "inspect", "--format", "{{.Id}}", project + "-" + service))
   for (const image of images) {
-    if (revision(image) !== archive.revision) throw new Error("Build both destination images at " + archive.revision)
+    if (revision(image) !== archive.revision)
+      throw new SnapshotError("Build both destination images at " + archive.revision)
   }
   const owner = randomUUID()
   for (const volume of volumes) {
@@ -187,6 +266,14 @@ async function restore(folder, keyPath) {
     checkVolume(volume, owner)
     await transfer(images[0], volume, archive.unpack(volume))
   }
+  if (bind) {
+    console.log(
+      "EFP restore complete. Two fresh data volumes at",
+      archive.revision,
+      "Verify both project folders and use compose.projects.yaml. No host files were restored.",
+    )
+    return
+  }
   console.log(
     "EFP restore complete. Four fresh volumes at",
     archive.revision,
@@ -198,24 +285,35 @@ async function restore(folder, keyPath) {
 
 async function main() {
   if (
-    !["backup", "restore"].includes(operation) ||
+    !["backup", "restore", "backup-data", "restore-data"].includes(operation) ||
     !project ||
     !projectName.test(project) ||
     !location ||
     !secret ||
-    extra.length
+    (extra.length && !confirmLegacy)
   )
-    throw new Error("Usage: node script/efp/docker/snapshot.mjs backup|restore PROJECT FOLDER KEY_FILE")
-  engine = localEngine(root)
+    throw new SnapshotError(
+      "Usage: node script/efp/docker/snapshot.mjs backup|restore|backup-data|restore-data PROJECT FOLDER KEY_FILE [--confirm-legacy]",
+    )
+  try {
+    engine = localEngine(root)
+  } catch {
+    throw new SnapshotError("EFP requires a local Docker Engine socket and a working Docker CLI.")
+  }
   const folder = await external(location)
   const keyPath = await external(secret)
-  if (inside(folder, keyPath)) throw new Error("Store the key separately from the snapshot.")
-  if (operation === "backup") return backup(folder, keyPath)
-  if ((await realpath(folder)) !== folder) throw new Error("Invalid snapshot directory.")
-  return restore(folder, keyPath)
+  if (inside(folder, keyPath)) throw new SnapshotError("Store the key separately from the snapshot.")
+  const bind = await projects(folder, keyPath)
+  if (operation === "backup" || operation === "backup-data") return backup(folder, keyPath, bind)
+  if ((await realpath(folder)) !== folder) throw new SnapshotError("Invalid snapshot directory.")
+  return restore(folder, keyPath, bind)
 }
 
 main().catch((error) => {
-  console.error(error.name === "OperationError" ? "Wrong key or damaged EFP snapshot." : error.message)
+  if (error instanceof SnapshotError) console.error(error.message)
+  else if (error.name === "OperationError") console.error("Wrong key or damaged EFP snapshot.")
+  else if (error.code === "ENOENT") console.error("Missing EFP snapshot, key, directory or executable.")
+  else if (error.code === "EEXIST") console.error("Choose a new snapshot directory and a new key file.")
+  else console.error("EFP snapshot failed. Check Docker, file permissions, inputs and free space.")
   process.exitCode = 1
 })

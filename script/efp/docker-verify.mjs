@@ -189,7 +189,7 @@ async function verify() {
 
 if (phase === "binding") {
   const { verifyBinding } = await import("./docker/verify-binding.mjs")
-  await verifyBinding({ compose, request, pair, web, location })
+  await verifyBinding({ compose, request, pair, create, web, workflow, client, location })
 } else if (phase === "access") {
   const { verifyAccess } = await import("./docker/verify-access.mjs")
   await verifyAccess({ compose, request, pair, workflow, web, client })

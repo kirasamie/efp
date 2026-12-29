@@ -140,6 +140,7 @@ jobs:
       - name: Remove only this runner's disposable project
         if: always()
         run: |
+          docker compose -p "${COMPOSE_PROJECT_NAME}-copy" down --volumes --timeout 30
           docker compose -p "${COMPOSE_PROJECT_NAME}-bound" down --volumes --timeout 30
           docker compose -p "${COMPOSE_PROJECT_NAME}-restored" down --volumes --timeout 30
           docker compose down --volumes --timeout 30

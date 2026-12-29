@@ -70,15 +70,19 @@ async function existing(path) {
   }
 }
 
-/** Run before either service opens its database, starts a project command or listens for operator input. */
-export async function bindWorkspace(root, service, source, adopt = false) {
-  if (!["web", "workflow"].includes(service) || !(await lstat(root)).isDirectory()) throw new Error()
+export function workspaceId(service, source) {
+  if (!["web", "workflow"].includes(service)) throw new Error()
   const kind = source === undefined ? ["volume"] : ["bind", sourcePath(source)]
   // The project name intentionally stays out of the identity so a four-volume backup remains portable.
-  const expected =
-    createHash("sha256")
-      .update(JSON.stringify(["efp-workspace", 1, service, ...kind]))
-      .digest("hex") + "\n"
+  return createHash("sha256")
+    .update(JSON.stringify(["efp-workspace", 1, service, ...kind]))
+    .digest("hex")
+}
+
+/** Run before either service opens its database, starts a project command or listens for operator input. */
+export async function bindWorkspace(root, service, source, adopt = false) {
+  if (!(await lstat(root)).isDirectory()) throw new Error()
+  const expected = workspaceId(service, source) + "\n"
   const path = join(root, marker)
   const prior = await existing(path)
   if (prior) return prior === expected ? "matched" : "mismatch"

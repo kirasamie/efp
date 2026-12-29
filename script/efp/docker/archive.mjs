@@ -7,6 +7,9 @@ const limit = 4 * 1024 * 1024
 const version = "efp-compose-v1"
 const options = { flag: "wx", mode: 0o600 }
 
+/** Only explicit operator messages may be printed by the CLI. System errors often contain private paths. */
+export class SnapshotError extends Error {}
+
 /** Apply a private DACL at creation and hold the exclusive handle until the key is durable. */
 function writeWindowsKey(path, bytes) {
   const command = [
@@ -37,7 +40,7 @@ function writeWindowsKey(path, bytes) {
       env: { ...process.env, EFP_NEW_KEY: path },
     })
   } catch {
-    throw new Error("Cannot secure the new key file. Select a private local NTFS directory.")
+    throw new SnapshotError("Cannot secure the new key file. Select a private local NTFS directory.")
   }
 }
 
@@ -52,7 +55,7 @@ export async function makeKey(path) {
 /** Reject links, devices and unexpected file sizes before loading any untrusted archive part. */
 async function read(path, min, max) {
   const info = await lstat(path)
-  if (!info.isFile() || info.size < min || info.size > max) throw new Error("Invalid EFP snapshot file.")
+  if (!info.isFile() || info.size < min || info.size > max) throw new SnapshotError("Invalid EFP snapshot file.")
   return readFile(path)
 }
 
@@ -71,7 +74,7 @@ async function open(folder, key, name, max) {
   return Buffer.from(await subtle.decrypt({ name: "AES-GCM", iv, additionalData }, key, bytes.subarray(12)))
 }
 
-/** Keep memory bounded even for large repositories. A manifest is written only after all four tar processes exit. */
+/** Keep memory bounded even for large repositories. A manifest is written only after all tar processes exit. */
 export async function pack(folder, key, volume, stream) {
   const part = Buffer.allocUnsafe(limit)
   let size = 0
@@ -89,29 +92,55 @@ export async function pack(folder, key, volume, stream) {
     }
   }
   if (size) await seal(folder, key, volume + "." + count++, part.subarray(0, size))
-  if (!count) throw new Error("Empty Docker archive stream.")
+  if (!count) throw new SnapshotError("Empty Docker archive stream.")
   return count
 }
 
 /** The authenticated manifest binds the image revision and the complete ordered part counts. */
-export function finish(folder, key, revision, parts) {
-  return seal(folder, key, "manifest", Buffer.from(JSON.stringify({ version, revision, parts })))
+export function finish(folder, key, revision, parts, bindings) {
+  return seal(folder, key, "manifest", Buffer.from(JSON.stringify({ version, revision, parts, bindings })))
 }
 
 /** Refuse corrupt or incomplete snapshots before allocating new volumes. Authenticate again while restoring. */
-export async function verify(folder, keyPath, volumes) {
+export async function verify(folder, keyPath, volumes, bindings, confirmLegacy = false) {
   const key = await subtle.importKey("raw", await read(keyPath, 32, 32), "AES-GCM", false, ["decrypt"])
   const manifest = JSON.parse((await open(folder, key, "manifest", 4096)).toString())
-  if (manifest.version !== version || !/^[0-9a-f]{40}$/.test(manifest.revision))
-    throw new Error("Unsupported EFP snapshot.")
+  if (
+    manifest.version !== version ||
+    typeof manifest.revision !== "string" ||
+    !/^[0-9a-f]{40}$/.test(manifest.revision)
+  )
+    throw new SnapshotError("Unsupported EFP snapshot.")
+  if (
+    (bindings
+      ? !manifest.bindings || Object.keys(manifest.bindings).length !== Object.keys(bindings).length
+      : manifest.bindings !== undefined) ||
+    !manifest.parts ||
+    Object.keys(manifest.parts).length !== volumes.length ||
+    volumes.some((volume) => !Object.hasOwn(manifest.parts, volume))
+  )
+    throw new SnapshotError("EFP snapshot does not match the requested volume set or original project paths.")
+  if (bindings) {
+    for (const [service, expected] of Object.entries(bindings)) {
+      const actual = manifest.bindings[service]
+      if (actual === null) {
+        if (!confirmLegacy)
+          throw new SnapshotError(
+            "Unconfirmed legacy workspace. Verify both original folders before using restore-data with --confirm-legacy.",
+          )
+      } else if (actual !== expected) {
+        throw new SnapshotError("EFP snapshot does not match the requested volume set or original project paths.")
+      }
+    }
+  }
   async function* unpack(volume) {
     const count = manifest.parts?.[volume]
-    if (!Number.isSafeInteger(count) || count < 1) throw new Error("Missing volume in the EFP snapshot.")
+    if (!Number.isSafeInteger(count) || count < 1) throw new SnapshotError("Missing volume in the EFP snapshot.")
     for (let i = 0; i < count; i++) yield await open(folder, key, volume + "." + i, limit)
   }
   for (const volume of volumes) {
     for await (const chunk of unpack(volume)) {
-      if (!chunk.length) throw new Error("Empty part in EFP snapshot.")
+      if (!chunk.length) throw new SnapshotError("Empty part in EFP snapshot.")
     }
   }
   return { revision: manifest.revision, unpack }
