@@ -1,5 +1,6 @@
 export * as SubagentCompletion from "./subagent-completion.js"
 
+import type { ToolCall } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { BackgroundResult } from "./background-result.js"
 import type { Job } from "../job.js"
@@ -16,18 +17,14 @@ export type RunningBackgroundItem = SessionBackground.OutstandingItem
 type PendingLine = {
   readonly request: string
   readonly ready: (messages: readonly SessionMessage.Info[]) => boolean
+  readonly prepare: (messages: readonly SessionMessage.Info[]) => ((call: ToolCall) => ToolCall) | undefined
 }
 const waiting = new Map<SessionSchema.ID, { parent: SessionSchema.ID; line?: PendingLine }>()
 
-/** Only the currently waiting parent may accept a result from this exact child turn. */
-export function acceptsLine(
-  child: SessionSchema.ID,
-  parent: SessionSchema.ID,
-  request: string,
-  messages: readonly SessionMessage.Info[],
-) {
+/** Bind preparation and handoff to the caller still awaiting this exact child turn. */
+export function pendingLine(child: SessionSchema.ID, parent: SessionSchema.ID, request: string) {
   const waiter = waiting.get(child)
-  return waiter?.parent === parent && waiter.line?.request === request && waiter.line.ready(messages)
+  if (waiter?.parent === parent && waiter.line?.request === request) return waiter.line
 }
 
 export function awaitAutoWorker<A, E, R>(

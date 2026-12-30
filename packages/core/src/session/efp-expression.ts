@@ -85,6 +85,39 @@ function calculate(source: string, values: ReadonlyMap<string, number>) {
   if (at === tokens.length && Number.isFinite(value)) return { value, used }
 }
 
+/** Inline only fresh local decimal aliases in one arithmetic return, preserving the original operator sequence. */
+export function inlineReturn(text: string, header: string, source: string) {
+  if (text.length > 1024 || !text.includes("\n") || /[\r\u2028\u2029]/.test(text)) return
+  const declarations = text.split("\n")
+  const tail = declarations.pop()?.trim()
+  if (!tail || !/^return[ \t]/.test(tail) || declarations.length > 8) return
+  const aliases = new Map<string, string>()
+  for (const statement of declarations) {
+    const found = /^const[ \t]+([^;]+);$/.exec(statement.trim())
+    if (!found) return
+    for (const binding of found[1].split(",")) {
+      const [name, value, ...more] = binding.split("=").map((part) => part.trim())
+      if (
+        more.length ||
+        !identifier.test(name) ||
+        !value ||
+        !decimal.test(value) ||
+        aliases.size >= 8 ||
+        aliases.has(name) ||
+        source.includes(name) ||
+        /^(?:this|eval|arguments|super|return|const|new|await|yield)$/.test(name)
+      )
+        return
+      aliases.set(name, value)
+    }
+  }
+  const tokens = tokenize(tail.slice(6).replace(/;$/, ""))
+  if (!tokens || !Array.from(aliases.keys()).every((name) => tokens.includes(name))) return
+  const line = tail.replace(/[\w$.]+/g, (token) => aliases.get(token) ?? token)
+  if (!expressionEvidence(header, line, line, "")) return
+  return (text.match(/^[ \t]*/)?.[0] ?? "") + line
+}
+
 /** Reject executable syntax even if a model attempts to add it in a corrective edit. */
 export function numericReplacement(value: string, expressionOnly: boolean) {
   if (value.length > 1024 || /[\r\n\u2028\u2029]/.test(value)) return false

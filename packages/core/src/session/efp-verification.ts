@@ -1,9 +1,9 @@
-import type { LLMRequest } from "@opencode/ai/effect"
+import type { LLMRequest, ToolCall } from "@opencode/ai/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Context, Option, Predicate, Schema } from "effect"
 import type { Tool } from "../tool.js"
 import type { SessionMessage } from "./message.js"
-import { expressionEvidence } from "./efp-expression.js"
+import { expressionEvidence, inlineReturn } from "./efp-expression.js"
 import * as WorkerEdit from "./efp-worker-edit.js"
 import { isEfpReviewRequest } from "./efp-review.js"
 
@@ -232,6 +232,13 @@ const mutations = new Set(["edit", "patch", "write"])
 const decodeFile = Schema.decodeUnknownOption(FileDiff.Info)
 const marker = "\n\n[EFP check] "
 
+/** The same limited prelude must be visible both in the initial read and in the post-format hunk. */
+function simplePrelude(lines: readonly string[]) {
+  return lines.every(
+    (line) => /^\s*$/.test(line) || /^\s*if\s*\([^{};\/]+\)\s+throw\s+new\s+\w+\([^{};\/]*\);?\s*$/.test(line),
+  )
+}
+
 /** Only a single added return line, in a single committed JS hunk, is eligible for numeric evidence. */
 function inspect(files: unknown, reported: string, task: Task) {
   if (!Array.isArray(files) || files.length !== 1 || !reported || reported.length > 8192) return
@@ -252,13 +259,7 @@ function inspect(files: unknown, reported: string, task: Task) {
   if (row < 1 || !/^ \s*}\s*$/.test(body[row + 1] ?? "")) return
   const start = body.findLastIndex((text, i) => i < row && /^ \s*(?:export\s+)?function\s/.test(text))
   if (start < 0) return
-  const before = body.slice(start + 1, row)
-  if (
-    before.some(
-      (text) => !/^ \s*$/.test(text) && !/^ \s*if\s*\([^{};\/]+\)\s+throw\s+new\s+\w+\([^{};\/]*\);?\s*$/.test(text),
-    )
-  )
-    return
+  if (!simplePrelude(body.slice(start + 1, row).map((text) => text.slice(1)))) return
   const header = body[start].slice(1)
   const key = signature(header)
   const known = new Set(task.signatures)
@@ -304,6 +305,97 @@ function lineRequest(request: string) {
   return !!files && new Set(files).size === 1 && /\w+\(\s*[-+]?\d/.test(request)
 }
 
+function singleTarget(task: Task, brief: string, path: string) {
+  if (!WorkerEdit.namesFile(brief, path) || !WorkerEdit.namesFile(task.examples, path)) return false
+  // A second filename is allowed only as an explicitly read-only source in the parent request.
+  for (const text of [task.examples, brief]) {
+    const targets = text.match(/[\w/-]+\.[a-z][\w-]{0,15}\b(?!\s*\()/gi) ?? []
+    for (const file of new Set(targets)) {
+      if (file === path) continue
+      const prefixes = task.examples
+        .split(file)
+        .slice(0, -1)
+        .map((part) => part.slice(-80))
+      if (!prefixes.some((part) => /(?:прочита(?:й|ть)|читай|\bread)\s+(?:the\s+)?$/iu.test(part))) return
+      if (
+        text
+          .split(file)
+          .slice(0, -1)
+          .some((part) =>
+            /(?:создай|обнови|измени|сохрани|запиши|update|edit|write|create)\s+(?:the\s+)?$/iu.test(part),
+          )
+      )
+        return
+    }
+  }
+  return true
+}
+
+/** Scope folding to one full, untruncated read in the current child. Never add a file or widen the edit. */
+function prepareLine(messages: readonly SessionMessage.Info[], request: string, task: Task, brief: string) {
+  const turn = messages.at(-2)
+  const before = messages.at(-1)
+  if (turn?.type !== "user" || turn.id !== request || before?.type !== "assistant" || before.error) return
+  const [read, ...others] = before.content.filter((part) => part.type === "tool")
+  if (
+    others.length ||
+    read?.name !== "read" ||
+    read.executed ||
+    read.state.status !== "completed" ||
+    read.state.metadata?.truncated !== false ||
+    read.state.content.length !== 1
+  )
+    return
+  const path = read.state.input.path
+  if (typeof path !== "string" || !singleTarget(task, brief, path) || !/\.[cm]?[jt]s$/i.test(path)) return
+  const content = read.state.content[0]
+  if (content.type !== "text" || content.text.length > 8192) return
+  const [title, ...rows] = content.text.split("\n")
+  if (
+    title !== "Read file " + path + ", lines 1-" + rows.length ||
+    rows.some((row, i) => !row.startsWith(i + 1 + ": "))
+  )
+    return
+  const lines = rows.map((row) => row.slice(row.indexOf(": ") + 2))
+  const header = lines[0]
+  if (!header || !/^(?:export\s+)?function\s/.test(header) || lines.at(-1)?.trim() !== "}") return
+  if (lines.length < 3 || !simplePrelude(lines.slice(1, -2))) return
+  const sig = signature(header)
+  if (!sig || !task.signatures.has(sig)) return
+  const source = lines.join("\n")
+  const target = lines.at(-2)
+  if (!target || !/^\s*return\s/.test(target) || source.split(target).length !== 2) return
+  const known = new Set((brief + "\n" + task.examples).match(/[a-zA-Z_$][\w$]*|\d+(?:\.\d+)?/g))
+  return (call: ToolCall): ToolCall => {
+    const input = call.input
+    if (
+      call.name !== "edit" ||
+      call.namespace ||
+      call.providerExecuted ||
+      !Predicate.isObject(input) ||
+      Array.isArray(input) ||
+      input.path !== path ||
+      input.oldString !== target ||
+      typeof input.newString !== "string" ||
+      (input.replaceAll !== undefined && input.replaceAll !== false)
+    )
+      return call
+    const saved = inlineReturn(input.newString, header, source)
+    if (
+      !saved ||
+      saved.length > 512 ||
+      !saved
+        .trim()
+        .slice(6)
+        .match(/[\w$.]+/g)
+        ?.every((token) => known.has(token)) ||
+      !expressionEvidence(header, saved, saved, task.examples)?.checkedExamples
+    )
+      return call
+    return { ...call, input: { ...input, newString: saved } }
+  }
+}
+
 /** A synchronous worker can hand back one recorded hunk, never arbitrary file text or an assumed success. */
 function savedLine(messages: readonly SessionMessage.Info[], task: Task, brief: string) {
   if (!lineRequest(task.examples) || messages.length !== 2) return
@@ -328,32 +420,10 @@ function savedLine(messages: readonly SessionMessage.Info[], task: Task, brief: 
     typeof path !== "string" ||
     path !== read.state.input.path ||
     typeof newString !== "string" ||
-    !WorkerEdit.namesFile(brief, path) ||
-    !WorkerEdit.namesFile(task.examples, path) ||
+    !singleTarget(task, brief, path) ||
     !WorkerEdit.receipt("", brief, newString, edit, true)?.anchor
   )
     return
-  // A second filename is allowed only as an explicitly read-only source in the parent request.
-  for (const text of [task.examples, brief]) {
-    const targets = text.match(/[\w/-]+\.[a-z][\w-]{0,15}\b(?!\s*\()/gi) ?? []
-    for (const file of new Set(targets)) {
-      if (file === path) continue
-      const prefixes = task.examples
-        .split(file)
-        .slice(0, -1)
-        .map((part) => part.slice(-80))
-      if (!prefixes.some((part) => /(?:прочита(?:й|ть)|читай|\bread)\s+(?:the\s+)?$/iu.test(part))) return
-      if (
-        text
-          .split(file)
-          .slice(0, -1)
-          .some((part) =>
-            /(?:создай|обнови|измени|сохрани|запиши|update|edit|write|create)\s+(?:the\s+)?$/iu.test(part),
-          )
-      )
-        return
-    }
-  }
   const line = newString.trim()
   if (!/^return[ \t]+[\w$+*/(). \t-]+;?$/.test(line) || line.length > 512) return
   // Only return identifiers and literals the parent supplied. Never recover a withheld rate or signature.
@@ -376,6 +446,7 @@ export function lineWaiter(request: string, task: Task, brief: string) {
   return {
     request,
     accepted: () => accepted,
+    prepare: (messages: readonly SessionMessage.Info[]) => prepareLine(messages, request, task, brief),
     ready(messages: readonly SessionMessage.Info[]) {
       const start = messages.findLastIndex((message) => message.type === "user")
       accepted = undefined

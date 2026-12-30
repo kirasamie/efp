@@ -21,7 +21,7 @@ import { SessionContext } from "../context.js"
 import { readEfpModelPin, sameEfpModelPin } from "../efp-model-pin.js"
 import { readEfpWorktree } from "../efp-worktree.js"
 import { taskFor, workerCanStop } from "../efp-verification.js"
-import { acceptsLine } from "../subagent-completion.js"
+import { pendingLine } from "../subagent-completion.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -286,9 +286,10 @@ const layer = Layer.effect(
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
         initial = undefined
         const efpTask = loaded.efpAuto ? taskFor(loaded.messages) : undefined
+        const parent = loaded.session.parentID
+        const line = parent && efpTask?.worker ? pendingLine(sessionID, parent, efpTask.requestID) : undefined
         if (efpTask?.worker) {
-          const parent = loaded.session.parentID
-          if (parent && acceptsLine(sessionID, parent, efpTask.requestID, loaded.messages)) return false
+          if (line?.ready(loaded.messages)) return false
           if (efpTask.stalled && workerCanStop(loaded.messages, efpTask)) return false
         }
         const estimate = SessionCompaction.estimatePrompt(loaded)
@@ -350,6 +351,7 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             handoffPrepared: pty.handoffPrepared,
+            prepareLine: line?.prepare(loaded.messages),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,

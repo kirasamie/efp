@@ -44,6 +44,8 @@ export const Outcome = Data.taggedEnum<Outcome>()
 
 interface Input {
   readonly isLocationClosed: () => boolean
+  /** Normalize a narrow worker proposal before publication and authorization, never after approval. */
+  readonly prepareLine?: (call: ToolCall) => ToolCall
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
   /** Whether this server is handing its process daemon over to the next one (see `PersistentPty.handoffPrepared`). */
@@ -230,11 +232,12 @@ export const make = Effect.gen(function* () {
                 return
             }
           }
-          yield* publisher.publish(event)
+          const current = event.type === "tool-call" && input.prepareLine ? input.prepareLine(event) : event
+          yield* publisher.publish(current)
           if (firstOutputAt === undefined && publisher.record().outputStarted)
             firstOutputAt = yield* Clock.currentTimeMillis
-          if (event.type !== "tool-call" || event.providerExecuted) return
-          yield* launch(event)
+          if (current.type !== "tool-call" || current.providerExecuted) return
+          yield* launch(current)
         }),
       ),
       Effect.tap(() =>
