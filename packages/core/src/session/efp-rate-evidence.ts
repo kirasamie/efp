@@ -10,6 +10,7 @@ export type Rates = {
   readonly part: number
   readonly scale: number
   readonly prices: readonly number[]
+  readonly candidate: string
 }
 
 const scales = new Map([
@@ -144,7 +145,13 @@ export function rateEvidence(
   const order = align(row, sources[0].path, signature, params, history, file, previous)
   if (!order) return null
   const prices = order.map((column) => row.values[column])
-  return { params, total, part, scale: row.scale, prices }
+  const terms = params.map((name, i) => {
+    const quantity = i === total ? "(" + name + " - " + params[part] + ")" : name
+    return quantity + " * " + prices[i]
+  })
+  const candidate = "(" + terms.join(" + ") + ") / " + row.scale
+  if (candidate.length > 512 || prices.some((v) => String(v).includes("e"))) return null
+  return { params, total, part, scale: row.scale, prices, candidate }
 }
 
 /** Hold the whole fixed while the included part ranges from empty to full. Check other inputs independently. */

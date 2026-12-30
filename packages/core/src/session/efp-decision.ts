@@ -125,7 +125,13 @@ export function protocol(
   const text = info.missing.length ? label + " Current expression ignores: " + info.missing.join(", ") + "." : label
   const rates = rateEvidence(request, info.signature, info.params, view.messages, view.history, receipt.file, previous)
   if (!rates) return { description: text, inputSchema, rates }
-  const { params, total, part, scale } = rates
+  const { params, total, part, scale, candidate } = rates
+  const expression = {
+    type: "string",
+    enum: [candidate, ""],
+    description:
+      "Review the proposed expression against the current source. For correct, explicitly approve it by returning it exactly. If unsupported or incorrect, decline with an empty string. No other expression can be applied.",
+  }
   const unitResults = {
     type: "array",
     items: { type: "number" },
@@ -143,10 +149,19 @@ export function protocol(
       ". These are the individual unit prices in signature order. Otherwise use [].",
   }
   return {
-    description: text + " Use only these parameter names. " + params[total] + " includes " + params[part] + ".",
+    description:
+      "Check one candidate for " +
+      info.signature +
+      " under the latest rule. " +
+      params[total] +
+      " includes " +
+      params[part] +
+      ". Proposed expression: " +
+      candidate +
+      ". Check the units independently. Only correct requests a write.",
     inputSchema: {
       ...inputSchema,
-      properties: { ...inputSchema.properties, unitResults },
+      properties: { ...inputSchema.properties, expression, unitResults },
       required: [...inputSchema.required, "unitResults"],
     },
     rates,
@@ -159,6 +174,11 @@ export type Binding = {
   readonly target?: ReturnType<typeof target>
   readonly rates?: Rates | null
   readonly confirmed: () => boolean
+}
+
+/** Preserve the original boundaries and terminator for both proposal binding and execution. */
+function replacement(before: NonNullable<ReturnType<typeof target>>, expression: string) {
+  return before.expressionOnly ? expression : "return " + expression + (before.oldString.endsWith(";") ? ";" : "")
 }
 
 /** Only an arithmetic expression comes from the model. The checked receipt supplies the rest. */
@@ -185,10 +205,10 @@ export function bind(binding: Binding, call: ToolCall): ToolCall {
     ...(x.exception === undefined ? {} : { exception: x.exception }),
   }
   if (x.decision !== "correct") return x.expression === "" ? { ...invalidCall, input: fields } : invalidCall
+  if (binding.rates && x.expression !== binding.rates.candidate) return invalidCall
   if (!binding.target || !numericReplacement(x.expression, true) || x.expression.includes(";")) return invalidCall
-  const { path, oldString, expressionOnly } = binding.target
-  const expression = x.expression.trim()
-  const newString = expressionOnly ? expression : "return " + expression + (oldString.endsWith(";") ? ";" : "")
+  const { path, oldString } = binding.target
+  const newString = replacement(binding.target, x.expression.trim())
   return { ...invalidCall, input: { ...fields, path, oldString, newString } }
 }
 
@@ -250,7 +270,7 @@ export function decide(
   const info = declaration(receipt, signatures)
   if (!info || rates === null) return { error: invalid }
   const boundaries = rates ? rateExamples(rates, x.unitResults) : undefined
-  if (rates && !boundaries) return { error: invalid }
+  if (rates && (!boundaries || newString !== replacement(before, rates.candidate))) return { error: invalid }
   const line = receipt.expressionOnly ? "return " + newString : newString
   const proof = expressionEvidence("function " + info.signature + " {", line, newString, request, boundaries)
   if (!proof?.checkedExamples || proof.needsReview) return { error: invalid }
