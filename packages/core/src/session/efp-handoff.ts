@@ -94,16 +94,25 @@ function instructions(text: string, file: string, table?: string) {
       )
     )
       return
-    if (/^(?:(?:сам |сначала )?проверь|в конце ответь|выведи|verify|finally answer|respond with)\s/iu.test(sentence)) {
+    const lead = /^(?:(?:сам |сначала )?проверь|в конце ответь|выведи|verify|finally answer|respond with)\s/iu.test(
+      sentence,
+    )
+    const lookup =
+      table &&
+      namesFile(sentence, table) &&
+      /(?:^|\s)(?:прочитай|читай|read|изменил[аи]?|обновил[аи]?)\s/iu.test(sentence)
+    if (lead || lookup) {
+      // A lookup or a verification sentence can also contain a constraint on the worker.
+      // Never discard mixed instructions along with the lead's part.
       if (
-        /(?:^|\s)(?:не\s+(?!открывая\s)|нельзя\s|только\s|only\s|never\s|unless\s|until\s|without\s)/iu.test(sentence)
+        job.includes(sentence) ||
+        /(?:^|[\s,;])(?:не\s+(?!открывая\s)|нельзя\s|только\s|запре|сохрани|обязател|долж|без\s+(?!разметки(?=$|[\s:,.]))|если\s|после\s|до\s|only\s|not\s|never\s|unless\s|until\s|without\s|must\s|preserve\s|keep\s|before\s|after\s|if\s)/iu.test(
+          sentence,
+        )
       )
         return
-      continue
-    }
-    if (table && namesFile(sentence, table)) {
       if (action.test(sentence) && !/^я\s+(?:также\s+)?(?:изменил[аи]?|обновил[аи]?)\s/iu.test(sentence)) return
-      if (/(?:^|\s)(?:прочитай|читай|read|изменил[аи]?|обновил[аи]?)\s/iu.test(sentence)) continue
+      continue
     }
     if (/[:;]/u.test(sentence) || sentence.length > 512) return
     if (
