@@ -326,6 +326,7 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               efpDecision: prepared.efpDecision,
+              efpUnverifiedWorker: prepared.efpUnverifiedWorker,
               options: prepared.options,
               mayHaveCharged: prepared.mayHaveCharged,
               retry: prepared.retry,
