@@ -408,8 +408,15 @@ export const layer = Layer.effect(
         ? [
             ...shaped.system,
             SystemPart.make(EfpVerification.instructions),
-            SystemPart.make(turn.worker ? EfpVerification.workerInstructions : EfpVerification.leadInstructions),
-            ...(task?.receipt?.needsReview ? [SystemPart.make(EfpVerification.reviewInstructions)] : []),
+            SystemPart.make(
+              decision
+                ? EfpVerification.reviewInstructions
+                : turn.answeredReview
+                  ? EfpVerification.answerInstructions
+                  : turn.worker
+                    ? EfpVerification.workerInstructions
+                    : EfpVerification.leadInstructions,
+            ),
             ...(turn.duplicate ? [SystemPart.make(duplicateInstructions)] : []),
             ...(turn.stalled ? [SystemPart.make(EfpVerification.stalledInstructions)] : []),
           ]
@@ -418,6 +425,8 @@ export const layer = Layer.effect(
         decision && turn
           ? Decision.independentView(messages, decision.request, turn.requestID, turn.reports)
           : undefined
+      const protocol =
+        decision && view ? Decision.protocol(decision.receipt, decision.request, decision.signatures, view) : undefined
       const lineFinal =
         !!turn?.answeredReview || (!!task && input.toolChoice === undefined && EfpVerification.lineDelivered(task))
       const base = ai.request({
@@ -441,12 +450,12 @@ export const layer = Layer.effect(
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
         messages: auto ? compactRepeatedReads(view?.messages ?? messages) : messages,
-        tools: decision
+        tools: protocol
           ? [
               {
                 name: Decision.wireName,
-                description: Decision.describe(decision.receipt, decision.signatures),
-                inputSchema: Decision.inputSchema,
+                description: protocol.description,
+                inputSchema: protocol.inputSchema,
               },
             ]
           : Array.from(hooked, ([name, t]) => ({
@@ -550,6 +559,7 @@ export const layer = Layer.effect(
         efpDecision: decision
           ? {
               target: view?.complete ? reviewTarget(decision.receipt, decision.request) : undefined,
+              rates: protocol?.rates,
               confirmed: () => confirmed,
             }
           : undefined,
@@ -565,8 +575,14 @@ export const layer = Layer.effect(
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           Effect.suspend(() => {
             if (!decision) return tools.execute({ ...call, definitions: available })
-            if (!view?.complete) return Effect.fail(new Tool.Error({ message: Decision.invalid }))
-            const resolved = Decision.decide(decision.receipt, decision.request, decision.signatures, call.call)
+            if (!view?.complete || !protocol) return Effect.fail(new Tool.Error({ message: Decision.invalid }))
+            const resolved = Decision.decide(
+              decision.receipt,
+              decision.request,
+              decision.signatures,
+              call.call,
+              protocol.rates,
+            )
             if (resolved.error !== undefined) {
               confirmed = resolved.kept === true
               return Effect.fail(new Tool.Error({ message: resolved.error }))

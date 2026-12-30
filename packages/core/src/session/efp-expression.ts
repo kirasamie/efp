@@ -39,11 +39,12 @@ function returnExpression(line: string, params: readonly string[]) {
 }
 
 /** A deliberately small numeric grammar. Refuse ambiguous syntax and non-finite intermediate results. */
-function calculate(source: string, values: ReadonlyMap<string, number>) {
+function calculate(source: string, values: ReadonlyMap<string, number>, affine = false) {
   const tokens = tokenize(source)
   if (!tokens) return
   const used = new Set<string>()
   let at = 0
+  let references = 0
 
   function atom(depth: number): number {
     if (depth > 16) return NaN
@@ -56,15 +57,20 @@ function calculate(source: string, values: ReadonlyMap<string, number>) {
       return tokens?.[at++] === ")" ? value : NaN
     }
     if (decimal.test(token)) return Number(token.replaceAll("_", ""))
+    references++
     used.add(token)
     return values.get(token) ?? NaN
   }
 
   function product(depth: number) {
+    const start = references
     let value = atom(depth)
     while (Number.isFinite(value) && (tokens?.[at] === "*" || tokens?.[at] === "/")) {
       const op = tokens[at++]
+      const before = references
       const right = atom(depth)
+      // A product of two variable terms or a variable divisor cannot be checked by basis vectors.
+      if (affine && references !== before && (op === "/" || before !== start)) return NaN
       if (!Number.isFinite(right)) return NaN
       value = op === "*" ? value * right : value / right
     }
@@ -83,6 +89,16 @@ function calculate(source: string, values: ReadonlyMap<string, number>) {
 
   const value = sum(0)
   if (at === tokens.length && Number.isFinite(value)) return { value, used }
+}
+
+/** Recover isolated values only from a visible, zero-based affine expression in the same parameters. */
+export function unitValues(line: string, params: readonly string[], scale: number) {
+  const expression = returnExpression(line, params)
+  if (!expression) return
+  const evaluate = (unit: number) =>
+    calculate(expression, new Map(params.map((p, i) => [p, i === unit ? scale : 0])), true)?.value
+  if (evaluate(-1) !== 0) return
+  return params.map((_, i) => evaluate(i))
 }
 
 /** Inline only fresh local decimal aliases in one arithmetic return, preserving the original operator sequence. */
@@ -158,7 +174,13 @@ function examples(text: string, name: string, size: number) {
  * Check only the arithmetic of a reported return line matched to a committed hunk.
  * The signature supplies argument order. No claim is made about guards or the surrounding program.
  */
-export function expressionEvidence(signature: string, line: string, reported: string, task: string | undefined) {
+export function expressionEvidence(
+  signature: string,
+  line: string,
+  reported: string,
+  task: string | undefined,
+  boundaries: readonly { args: readonly number[]; expected: number }[] = [],
+) {
   // Match normalized, visible tokens only. Neither the order nor the values of hidden arguments
   // may influence whether a match is reported.
   if (task === undefined) {
@@ -181,6 +203,12 @@ export function expressionEvidence(signature: string, line: string, reported: st
     !reported.split("\n").some((text) => returnExpression(text, params) === expression)
   )
     return
+  // Independent probes can only reject an edit. They never enter user-visible example results.
+  for (const { args, expected } of boundaries) {
+    if (args.length !== params.length) return
+    const result = calculate(expression, new Map(params.map((v, i) => [v, args[i]])), true)
+    if (!result || Math.abs(result.value - expected) > 1e-10 * Math.abs(expected)) return
+  }
   const evidence: string[] = []
   const named = new Set(task.match(/[a-zA-Z_$][\w$]*/g))
   let needsReview = false

@@ -1,6 +1,7 @@
 import { AssistantMessage, ToolMessage, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import { Predicate } from "effect"
 import { expressionEvidence, numericReplacement } from "./efp-expression.js"
+import { rateEvidence, rateExamples, type Rates } from "./efp-rate-evidence.js"
 import { matches, target, type Receipt } from "./efp-worker-edit.js"
 
 /** A wire name disambiguates this one request from ordinary edits in the history. */
@@ -56,7 +57,10 @@ export function independentView(
     }
     view.push(new ToolMessage({ ...message, content: results }))
   }
-  return { messages: view, complete: complete && !pending.size }
+  // Visible previous evidence can validate column identity locally. It is never sent with the proposal.
+  const history = messages.slice(0, Math.max(0, from))
+  const prior = history.findLastIndex((m) => m.role === "user" && (!m.id || !reports.has(m.id)))
+  return { messages: view, history: prior < 0 ? [] : history.slice(prior), complete: complete && !pending.size }
 }
 
 /** One conditional edit, with an explicit way to abstain. No new tool or file authority. */
@@ -104,21 +108,55 @@ function declaration(receipt: Receipt, signatures: ReadonlySet<string>) {
   if (params.length > 8 || !params.every((p) => /^[A-Za-z_$][\w$]{0,80}$/.test(p))) return
   const missing = match[1] ? match[1].split(",").map((n) => params[Number(n) - 1]) : []
   if (missing.some((v) => !v)) return
-  return { signature, missing }
+  return { signature, missing, params }
 }
 
-/** Carry forward only a previously visible signature, even for value-only discrepancies. */
-export function describe(receipt: Receipt, signatures: ReadonlySet<string>) {
+/** Scope independent boundary evidence to a visible signature and this turn's read pairs. */
+export function protocol(
+  receipt: Receipt,
+  request: string,
+  signatures: ReadonlySet<string>,
+  view: ReturnType<typeof independentView>,
+) {
   const info = declaration(receipt, signatures)
-  if (!info) return description
+  if (!info || !view.complete) return { description, inputSchema, rates: null }
   const label = description + " Visible signature: " + info.signature + "."
-  return info.missing.length ? label + " Current expression ignores: " + info.missing.join(", ") + "." : label
+  const text = info.missing.length ? label + " Current expression ignores: " + info.missing.join(", ") + "." : label
+  const rates = rateEvidence(request, info.signature, info.params, view.messages, view.history, receipt.file)
+  if (!rates) return { description: text, inputSchema, rates }
+  const { params, total, part, scale } = rates
+  const unitResults = {
+    type: "array",
+    items: { type: "number" },
+    description:
+      "For correct, give the current numeric results in parameter order (" +
+      params.join(", ") +
+      "). Set each parameter separately to " +
+      scale +
+      " with others zero, except that when testing " +
+      params[part] +
+      ", also set " +
+      params[total] +
+      " to " +
+      scale +
+      ". These are the individual unit prices in signature order. Otherwise use [].",
+  }
+  return {
+    description: text + " Use only these parameter names. " + params[total] + " includes " + params[part] + ".",
+    inputSchema: {
+      ...inputSchema,
+      properties: { ...inputSchema.properties, unitResults },
+      required: [...inputSchema.required, "unitResults"],
+    },
+    rates,
+  }
 }
 
 const reportedFields = new Set(["check", "decision", "exception", "path", "oldString", "newString"])
 
 export type Binding = {
   readonly target?: ReturnType<typeof target>
+  readonly rates?: Rates | null
   readonly confirmed: () => boolean
 }
 
@@ -132,7 +170,9 @@ export function bind(binding: Binding, call: ToolCall): ToolCall {
     call.providerExecuted ||
     !Predicate.isObject(x) ||
     Array.isArray(x) ||
-    Object.keys(x).some((key) => !Object.hasOwn(inputSchema.properties, key)) ||
+    Object.keys(x).some(
+      (key) => !Object.hasOwn(inputSchema.properties, key) && !(binding.rates && key === "unitResults"),
+    ) ||
     typeof x.expression !== "string" ||
     (x.exception !== undefined && typeof x.exception !== "string")
   )
@@ -140,6 +180,7 @@ export function bind(binding: Binding, call: ToolCall): ToolCall {
   const fields = {
     decision: x.decision,
     check: x.check,
+    ...(binding.rates ? { unitResults: x.unitResults } : {}),
     ...(x.exception === undefined ? {} : { exception: x.exception }),
   }
   if (x.decision !== "correct") return x.expression === "" ? { ...invalidCall, input: fields } : invalidCall
@@ -171,12 +212,19 @@ export function exception(receipt: Receipt, request: string, signatures: Readonl
   return !!instruction && instruction[1] === arg && request.split(/[.\r\n]+/).some((s) => s.trim() === quote.trim())
 }
 
-export function decide(receipt: Receipt, request: string, signatures: ReadonlySet<string>, call: ToolCall) {
+/** Validate the entire proposal before making the bound edit available to permission checks. */
+export function decide(
+  receipt: Receipt,
+  request: string,
+  signatures: ReadonlySet<string>,
+  call: ToolCall,
+  rates?: Rates | null,
+) {
   const x = call.input
   if (call.name !== "edit" || call.providerExecuted || call.namespace || !Predicate.isObject(x) || Array.isArray(x))
     return { error: invalid }
   if (
-    Object.keys(x).some((key) => !reportedFields.has(key)) ||
+    Object.keys(x).some((key) => !reportedFields.has(key) && !(rates && key === "unitResults")) ||
     typeof x.check !== "string" ||
     x.check.trim().length < 5 ||
     x.check.length > 1024
@@ -199,9 +247,11 @@ export function decide(receipt: Receipt, request: string, signatures: ReadonlySe
   const before = target(receipt, request)
   if (!before || path !== before.path || oldString !== before.oldString) return { error: invalid }
   const info = declaration(receipt, signatures)
-  if (!info) return { error: invalid }
+  if (!info || rates === null) return { error: invalid }
+  const boundaries = rates ? rateExamples(rates, x.unitResults) : undefined
+  if (rates && !boundaries) return { error: invalid }
   const line = receipt.expressionOnly ? "return " + newString : newString
-  const proof = expressionEvidence("function " + info.signature + " {", line, newString, request)
+  const proof = expressionEvidence("function " + info.signature + " {", line, newString, request, boundaries)
   if (!proof?.checkedExamples || proof.needsReview) return { error: invalid }
   // Capture primitive values before the hook can mutate its input.
   const allowed = (name: string, value: unknown) =>

@@ -1,7 +1,7 @@
 import { ToolMessage, type LLMRequest, type ToolResultPart } from "@opencode/ai/effect"
 
 /** Only complete numbered text reads can serve as references. Reject partial pages and extra annotations. */
-function snapshot(text: string) {
+export function snapshot(text: string) {
   const [header, ...lines] = text.split("\n")
   const match = /^Read file .+, lines 1-(\d+)$/.exec(header)
   if (!match || Number(match[1]) !== lines.length) return

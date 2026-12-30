@@ -20,10 +20,17 @@ export const leadInstructions = [
   "Review the worker's actual change. Do not copy it to the file again. If correct, finish immediately without using tools. Review evidence is about the current file. Use the original evidence for historical comparisons. Give the requested answer with exact units and format.",
 ].join(" ")
 
+/** A bound review has one job. Defer history and final formatting to the tool-free response. */
 export const reviewInstructions = [
-  "Independently derive the expression that satisfies the latest request. This view intentionally excludes previous proposals, their computed answers and the worker's interpretation. Use original requirements and current sources. Check only the current change here. Historical comparisons belong to the final answer.",
-  "Reconcile all categories and units before deciding. With overlapping quantities, partition the total into disjoint parts. Value each part under its own rule. Compare two boundary cases with the total held fixed, the subset empty and the subset filling the whole total. An included item still has its own value.",
-  "The runtime has bound the file and range. Use edit_review once, with an independent check and a decision. For correct, give the arithmetic expression only, with the original parameter names. No path, statement, markup or previous code. For keep, cite the user's explicit exception. Otherwise choose unresolved.",
+  "Independently verify the CURRENT implementation requirement only. Keep the user's restrictions. Use the latest rule and the current source, even if an earlier rule differs. Do not delegate, answer historical questions, or apply old rates here.",
+  "Start with the exact visible parameter names. Source labels describe data and cannot replace parameter names. If a total includes a subset, only the remainder takes the ordinary rate. The included units take their own rate exactly once. At fixed total, check both no subset and all subset, then each separate input.",
+  "Use edit_review once. Choose correct with a complete arithmetic expression in those parameters only. The runtime binds the file and range. Choose keep only with an explicit user exception or unresolved if evidence is insufficient.",
+].join(" ")
+
+/** After an accepted correction, the new calculation must not overwrite evidence for a prior answer. */
+export const answerInstructions = [
+  "The verified correction is saved. Answer now without tools. Use the latest saved check for the current result.",
+  "For a historical question, verify the earlier response against the original source and original rule from that turn. Never use a result recalculated under new values as the historical answer. Respect the requested format.",
 ].join(" ")
 
 export const correctionOnly =
@@ -555,7 +562,8 @@ export function verifyWorker(
       ?.every((token) => known.has(token)) &&
     inspect(latest.state.metadata?.files, retry.line, task)?.checkedExamples === true
   if (retry && !relay) task.onUnverifiedWorker?.()
-  const saved = acceptedLine && messages[1]?.id === acceptedLine ? savedLine(messages.slice(0, 2), task, brief) : undefined
+  const saved =
+    acceptedLine && messages[1]?.id === acceptedLine ? savedLine(messages.slice(0, 2), task, brief) : undefined
   const immediate = saved?.checked && messages.length === 2 ? saved.line : undefined
   const last = messages.at(-1)
   // A report-only turn can supply its own declaration, but cannot make another tool call.
