@@ -32,6 +32,7 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
         }
       : undefined,
     cost: Money.USD.make(row.cost),
+    billing: row.billing ?? undefined,
     tokens: {
       input: row.tokens_input,
       output: row.tokens_output,

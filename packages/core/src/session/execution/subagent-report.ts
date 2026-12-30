@@ -143,6 +143,9 @@ export const make = (deps: Deps) => {
     if (
       (deps.childReports === "host" ||
         !initial?.parentID ||
+        (jobState.mode === "none" &&
+          SubagentCompletion.hasAutoWaiter(sessionID, initial.parentID) &&
+          (yield* deps.draining).has(initial.parentID)) ||
         Automation.isRunSession(sessionID) ||
         CodeModeAgents.sessionMarker(sessionID, initial.metadata) !== undefined) &&
       jobState.mode === "none"

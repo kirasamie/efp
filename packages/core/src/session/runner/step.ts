@@ -8,6 +8,7 @@ import {
   type ToolCall,
 } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
@@ -16,6 +17,7 @@ import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
+import { bind as bindEdit, wireName as decisionName } from "../efp-decision.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
@@ -42,6 +44,8 @@ export const Outcome = Data.taggedEnum<Outcome>()
 
 interface Input {
   readonly isLocationClosed: () => boolean
+  /** Normalize a narrow worker proposal before publication and authorization, never after approval. */
+  readonly prepareLine?: (call: ToolCall) => ToolCall
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
   /** Whether this server is handing its process daemon over to the next one (see `PersistentPty.handoffPrepared`). */
@@ -100,6 +104,16 @@ export const make = Effect.gen(function* () {
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
+    // A buffered managed response may be interrupted before any content is visible to the runner.
+    const saveAttempt = () => {
+      const finish = publisher.record().finish
+      if (!finish && !input.prepared.mayHaveCharged?.()) return Effect.void
+      return bus.publish(SessionEvent.UsageRecorded, {
+        sessionID: input.sessionID,
+        source: "attempt",
+        ...SessionUsage.record(finish?.usage, input.model.cost, input.model.ref.providerID),
+      })
+    }
     let endsTurn = false
     const toolRuns: Array<{
       readonly call: ToolCall
@@ -131,6 +145,38 @@ export const make = Effect.gen(function* () {
       })
     }
 
+    const launch = Effect.fnUntraced(function* (event: ToolCall) {
+      const cancel = makeCancel()
+      toolRuns.push({
+        call: event,
+        cancel,
+        fiber: yield* Effect.uninterruptibleMask((restore) =>
+          restore(executeTool(event, cancel)).pipe(
+            Effect.flatMap(toolOutput.truncate),
+            Effect.flatMap((outcome) => {
+              if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
+              return publisher.toolExecution(event.id, event.name, outcome)
+            }),
+            Effect.catchTag("Tool.Error", (error) =>
+              publisher
+                .failTool(
+                  event.id,
+                  toSessionError(error),
+                  input.prepared.efpDecision ? { ...error.metadata, efpDecision: true } : error.metadata,
+                )
+                .pipe(Effect.asVoid),
+            ),
+          ),
+        ).pipe(Effect.forkScoped),
+      })
+    })
+    // An Auto review must settle exactly one local decision. Do not execute a
+    // partial or parallel write, or publish free text as a verified conclusion.
+    const review = input.prepared.efpDecision
+    let decision: ToolCall | undefined
+    let finalText = false
+    let invalid = false
+    let decisionID: string | undefined
     // Provider and tool fibers retain per-source order without a shared writer queue.
     // A local execution starts only after its Tool.Called publication completes.
     // Read to the end, not just the finish event, so the next request can reuse this response.
@@ -140,29 +186,74 @@ export const make = Effect.gen(function* () {
       Stream.runForEach((event) =>
         Effect.gen(function* () {
           if (publisher.record().providerFailed) return
+          if (
+            input.prepared.efpFinal &&
+            (event.type === "text-delta" || event.type === "text-end") &&
+            event.text?.trim()
+          )
+            finalText = true
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
-          yield* publisher.publish(event)
+          if (review) {
+            switch (event.type) {
+              case "text-start":
+              case "text-delta":
+              case "text-end":
+                return
+              case "tool-input-delta":
+              case "tool-input-end":
+                if (event.namespace || event.name !== decisionName || event.id !== decisionID) invalid = true
+                return
+              case "tool-input-start":
+                if (
+                  decisionID !== undefined ||
+                  decision ||
+                  event.namespace ||
+                  event.name !== decisionName ||
+                  event.providerExecuted
+                )
+                  invalid = true
+                decisionID = event.id
+                return
+              case "tool-input-error":
+              case "tool-result":
+                invalid = true
+                return
+              case "tool-call":
+                if (
+                  decision ||
+                  event.providerExecuted ||
+                  event.namespace ||
+                  event.name !== decisionName ||
+                  (decisionID !== undefined && decisionID !== event.id)
+                )
+                  invalid = true
+                decision = event
+                return
+            }
+          }
+          const current = event.type === "tool-call" && input.prepareLine ? input.prepareLine(event) : event
+          yield* publisher.publish(current)
           if (firstOutputAt === undefined && publisher.record().outputStarted)
             firstOutputAt = yield* Clock.currentTimeMillis
-          if (event.type !== "tool-call" || event.providerExecuted) return
-          const cancel = makeCancel()
-          toolRuns.push({
-            call: event,
-            cancel,
-            fiber: yield* Effect.uninterruptibleMask((restore) =>
-              restore(executeTool(event, cancel)).pipe(
-                Effect.flatMap(toolOutput.truncate),
-                Effect.flatMap((outcome) => {
-                  if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
-                  return publisher.toolExecution(event.id, event.name, outcome)
-                }),
-                Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
-                ),
-              ),
-            ).pipe(Effect.forkScoped),
-          })
+          if (current.type !== "tool-call" || current.providerExecuted) return
+          yield* launch(current)
+        }),
+      ),
+      Effect.tap(() =>
+        Effect.gen(function* () {
+          if (!review || publisher.record().providerFailed) return
+          if (!decision || invalid || publisher.record().finish?.finish !== "tool-calls") {
+            yield* publisher.failAssistant({
+              type: "tool.result-missing",
+              message: "Verification requires one decision. No correction was applied.",
+            })
+            return
+          }
+          // The review spelling is provider-only. Publish and authorize the underlying edit.
+          const edit = bindEdit(review, decision)
+          yield* publisher.publish(edit)
+          yield* launch(edit)
         }),
       ),
       Effect.ensuring(publisher.flush()),
@@ -174,14 +265,16 @@ export const make = Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
         const streamInterrupted = Exit.hasInterrupts(stream)
-        // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
+        // No assistant step exists before the start snapshot. Only account for a dispatched request.
         if (
           Exit.isFailure(stream) &&
           streamInterrupted &&
           !publisher.hasStarted() &&
           !pendingStartSnapshot.pollUnsafe()
-        )
+        ) {
+          yield* saveAttempt()
           return yield* Effect.failCause(stream.cause)
+        }
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
@@ -201,8 +294,9 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        const recorded = publisher.record()
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           isContextOverflowFailure(streamFailure) &&
           (yield* restore(input.recoverOverflow))
         ) {
@@ -211,10 +305,9 @@ export const make = Effect.gen(function* () {
             model: input.model.ref,
             message: streamFailure?.message,
           })
+          yield* saveAttempt()
           return Outcome.Compacted()
         }
-
-        const recorded = publisher.record()
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
@@ -245,8 +338,10 @@ export const make = Effect.gen(function* () {
           llmFailure?.reason._tag === "Transport" &&
           (llmFailure.reason.recovery === "retry-full" || llmFailure.reason.recovery === "rotate-and-retry-full") &&
           !recorded.outputStarted
-        )
+        ) {
+          yield* saveAttempt()
           return Outcome.RecoverFull()
+        }
         const retry =
           llmFailure && llmError && !isContextOverflowFailure(llmFailure)
             ? yield* restore(
@@ -260,6 +355,7 @@ export const make = Effect.gen(function* () {
             : undefined
         if (llmError && retry?.retry && !recorded.outputStarted) {
           // Retry state projects onto the existing assistant, even before it has produced output.
+          yield* saveAttempt()
           yield* publisher.startAssistant()
           return Outcome.Retry({ error: llmError, decision: retry })
         }
@@ -284,6 +380,28 @@ export const make = Effect.gen(function* () {
               : undefined
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
+        // A rejected conditional edit cannot be converted into a successful free-text reply.
+        const unverifiedWorker = input.prepared.efpUnverifiedWorker?.()
+        if (((review && !review.confirmed()) || unverifiedWorker) && !interrupted && !publisher.record().failure) {
+          yield* publisher.failAssistant({
+            type: "efp.verification-incomplete",
+            message: unverifiedWorker
+              ? "Auto could not confirm the worker result. Inspect the saved change, tool errors and usage before continuing."
+              : "Auto could not verify the correction. The discrepancy remains unresolved. Check the latest file and tool result.",
+          })
+        }
+
+        if (
+          input.prepared.efpFinal &&
+          !interrupted &&
+          !publisher.record().failure &&
+          (!finalText || recorded.finish?.finish !== "stop")
+        ) {
+          yield* publisher.failAssistant({
+            type: "efp.verification-incomplete",
+              message: "The agent did not provide a complete final answer. Check the saved change and usage.",
+          })
+        }
 
         // Parsers may leave unfinished calls without an execution event.
         if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
@@ -304,7 +422,13 @@ export const make = Effect.gen(function* () {
                     .files({ from: startSnapshot, to: snapshot })
                     .pipe(Effect.orElseSucceed(() => undefined))
               : undefined
-          const usage = record.finish ? SessionUsage.record(record.finish.usage, input.model.cost) : undefined
+          // An interrupted stream that already produced output may have been charged. Preserve the gap.
+          const usage =
+            record.finish ||
+            input.prepared.mayHaveCharged?.() ||
+            (record.outputStarted && input.model.ref.providerID === efpDesktopProviderId)
+              ? SessionUsage.record(record.finish?.usage, input.model.cost, input.model.ref.providerID)
+              : undefined
           if (usage) yield* Effect.annotateCurrentSpan("opencode.usage.cost_usd", usage.cost)
           if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files })
           if (record.finish && usage && !record.failure)

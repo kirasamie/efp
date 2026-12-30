@@ -77,7 +77,7 @@ import { EditTool } from "../tool/plugin/edit.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
 import { ImageGenerateTool } from "../tool/plugin/image-generate.js"
-import { EfpProjectImageTool } from "../tool/plugin/efp-project-image.js"
+import { Plugins as EfpProjectImageTools } from "#efp-project-image"
 import { VideoGenerateTool } from "../tool/plugin/video-generate.js"
 import { CdTool } from "../tool/plugin/cd.js"
 import { MachineTools } from "../tool/plugin/machine.js"
@@ -228,7 +228,7 @@ const pre = [
   GlobTool.Plugin,
   GrepTool.Plugin,
   ImageGenerateTool.Plugin,
-  EfpProjectImageTool.Plugin,
+  ...EfpProjectImageTools,
   VideoGenerateTool.Plugin,
   OpenCodeTools.Plugin,
   McpEventTools.Plugin,

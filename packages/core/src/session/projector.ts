@@ -9,6 +9,7 @@ import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { isStagedMediaRevert } from "@opencode/schema/session-revert"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
 import { SessionEvent } from "./event.js"
@@ -18,6 +19,7 @@ import { SessionInbox } from "./inbox.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
 import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable, type SessionPartData } from "./sql.js"
+import * as MediaUndoJournal from "./efp-media-undo-journal.js"
 import { SessionStored } from "./stored.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core/query-builders/update"
@@ -30,6 +32,7 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
+import { SessionUsage } from "./usage.js"
 import { ProjectTable } from "../project/sql.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -44,6 +47,7 @@ const encodeStoredUser = Schema.encodeSync(SessionStored.User)
 export class SessionAlreadyProjected extends Error {}
 
 type Usage = {
+  billing?: Money.Billing
   cost: number
   tokens: TokenUsage.Info
 }
@@ -72,51 +76,113 @@ function setSession(
   return db.update(SessionTable).set(values).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie)
 }
 
-function applyUsage(db: DatabaseService, sessionID: SessionSchema.ID, value: Usage, timeUpdated?: number) {
-  return setSession(db, sessionID, {
-    cost: sql`${SessionTable.cost} + ${value.cost}`,
-    tokens_input: sql`${SessionTable.tokens_input} + ${value.tokens.input}`,
-    tokens_output: sql`${SessionTable.tokens_output} + ${value.tokens.output}`,
-    tokens_reasoning: sql`${SessionTable.tokens_reasoning} + ${value.tokens.reasoning}`,
-    tokens_cache_read: sql`${SessionTable.tokens_cache_read} + ${value.tokens.cache.read}`,
-    tokens_cache_write: sql`${SessionTable.tokens_cache_write} + ${value.tokens.cache.write}`,
-    time_updated: timeUpdated ?? sql`${SessionTable.time_updated}`,
-  })
-}
+// A model/agent preference stays selectable during a protected undo. Do not append a message behind
+// its boundary. Derive this from projected state so replay still agrees after the local backup expires.
+const stagedMedia = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+  db
+    .select({ revert: SessionTable.revert })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => isStagedMediaRevert(row?.revert)),
+    )
+
+/** Read only the current project's ancestor chain. A fork has no parent and starts its own bill. */
+const usageChain = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const seen = new Set<SessionSchema.ID>()
+  const rows = []
+  let current: SessionSchema.ID | null = sessionID
+  while (current && !seen.has(current)) {
+    const id: SessionSchema.ID = current
+    seen.add(id)
+    const row = yield* db
+      .select({
+        id: SessionTable.id,
+        parent: SessionTable.parent_id,
+        project: SessionTable.project_id,
+        workspace: SessionTable.workspace_id,
+        cost: SessionTable.cost,
+        billing: SessionTable.billing,
+        input: SessionTable.tokens_input,
+        output: SessionTable.tokens_output,
+        reasoning: SessionTable.tokens_reasoning,
+        cacheRead: SessionTable.tokens_cache_read,
+        cacheWrite: SessionTable.tokens_cache_write,
+      })
+      .from(SessionTable)
+      .where(eq(SessionTable.id, id))
+      .get()
+      .pipe(Effect.orDie)
+    if (!row) break
+    const origin = rows[0]
+    if (origin && (origin.project !== row.project || origin.workspace !== row.workspace)) break
+    rows.push(row)
+    current = row.parent
+  }
+  return rows
+})
+
+/** The event transaction counts a receipt once per ancestor. Legacy token and USD counters remain local. */
+const applyUsage = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  value: Usage,
+  timeUpdated?: number,
+) {
+  for (const row of yield* usageChain(db, sessionID)) {
+    const previous = row.cost || row.input || row.output || row.reasoning || row.cacheRead || row.cacheWrite
+    const billing = row.billing
+      ? SessionUsage.combine(row.billing, value.billing ?? SessionUsage.unconfirmed)
+      : value.billing && previous
+        ? SessionUsage.combine(SessionUsage.unconfirmed, value.billing)
+        : value.billing
+    if (row.id !== sessionID) {
+      // Keep missing child coverage even if this ancestor's first receipt arrives later.
+      yield* setSession(db, row.id, {
+        billing: billing ?? SessionUsage.unconfirmed,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
+      continue
+    }
+    yield* setSession(db, row.id, {
+      billing,
+      cost: sql`${SessionTable.cost} + ${value.cost}`,
+      tokens_input: sql`${SessionTable.tokens_input} + ${value.tokens.input}`,
+      tokens_output: sql`${SessionTable.tokens_output} + ${value.tokens.output}`,
+      tokens_reasoning: sql`${SessionTable.tokens_reasoning} + ${value.tokens.reasoning}`,
+      tokens_cache_read: sql`${SessionTable.tokens_cache_read} + ${value.tokens.cache.read}`,
+      tokens_cache_write: sql`${SessionTable.tokens_cache_write} + ${value.tokens.cache.write}`,
+      time_updated: timeUpdated ?? sql`${SessionTable.time_updated}`,
+    })
+  }
+})
 
 function touch(db: DatabaseService, event: MessageEvent) {
   return setSession(db, event.data.sessionID, { time_updated: event.created })
 }
 
+/** Publish absolute snapshots so simultaneous clients need neither loaded children nor event deduplication. */
 const publishSessionUsage = Effect.fn("SessionProjector.publishUsage")(function* (
   db: DatabaseService,
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
 ) {
-  const row = yield* db
-    .select({
-      cost: SessionTable.cost,
-      input: SessionTable.tokens_input,
-      output: SessionTable.tokens_output,
-      reasoning: SessionTable.tokens_reasoning,
-      cacheRead: SessionTable.tokens_cache_read,
-      cacheWrite: SessionTable.tokens_cache_write,
+  for (const row of yield* usageChain(db, sessionID)) {
+    if (row.id !== sessionID && !row.billing) continue
+    yield* bus.publish(SessionEvent.UsageUpdated, {
+      sessionID: row.id,
+      cost: Money.USD.make(row.cost),
+      billing: row.billing ?? undefined,
+      tokens: {
+        input: row.input,
+        output: row.output,
+        reasoning: row.reasoning,
+        cache: { read: row.cacheRead, write: row.cacheWrite },
+      },
     })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(Effect.orDie)
-  if (!row) return
-  yield* bus.publish(SessionEvent.UsageUpdated, {
-    sessionID,
-    cost: Money.USD.make(row.cost),
-    tokens: {
-      input: row.input,
-      output: row.output,
-      reasoning: row.reasoning,
-      cache: { read: row.cacheRead, write: row.cacheWrite },
-    },
-  })
+  }
 })
 
 const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
@@ -994,16 +1060,17 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
+        yield* MediaUndoJournal.forget(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
       })
     case SessionEvent.AgentSelected.type:
       return Effect.gen(function* () {
-        yield* run(db, event)
+        if (!(yield* stagedMedia(db, event.data.sessionID))) yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { agent: event.data.agent, time_updated: event.created })
       })
     case SessionEvent.ModelSelected.type:
       return Effect.gen(function* () {
-        yield* run(db, event)
+        if (!(yield* stagedMedia(db, event.data.sessionID))) yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
       })
     case SessionEvent.Renamed.type:
@@ -1117,7 +1184,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
           yield* applyUsage(
             db,
             event.data.sessionID,
-            { cost: event.data.cost, tokens: event.data.tokens },
+            { cost: event.data.cost, billing: event.data.billing, tokens: event.data.tokens },
             event.created,
           )
         else yield* touch(db, event)
@@ -1162,6 +1229,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
+        yield* MediaUndoJournal.forget(db, event.data.sessionID)
       })
     case SessionEvent.EfpProcess.type:
       return Effect.void

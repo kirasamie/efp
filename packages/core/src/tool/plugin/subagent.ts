@@ -11,6 +11,10 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
+import { isEfpReviewRequest } from "../../session/efp-review.js"
+import { StepFailedError } from "../../session/error.js"
+import * as EfpVerification from "../../session/efp-verification.js"
+import { namesFile } from "../../session/efp-worker-edit.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -176,6 +180,22 @@ export const Plugin = {
                 )
               }
 
+              const task = workerPin ? yield* EfpVerification.Current : undefined
+              const verify = task && !isEfpReviewRequest(input.prompt)
+              const assignment = task?.assignment
+              if (
+                assignment &&
+                (!verify ||
+                  agent.id !== "general" ||
+                  !assignment.prompt ||
+                  !namesFile(input.prompt, assignment.file) ||
+                  !task.claim?.())
+              )
+                return yield* new ToolFailure({
+                  message:
+                    "Cannot bind this worker to the user's target and current source. Check the original request and permitted reads before delegating.",
+                })
+              const brief = assignment?.prompt ?? input.prompt
               const model = override ?? agent.model ?? parent.model
               const child =
                 existing ??
@@ -201,9 +221,10 @@ export const Plugin = {
                   sessionID: child.id,
                   text:
                     existing === undefined
-                      ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
-                      : input.prompt,
+                      ? ["You are a subagent spawned by another session.", brief].join("\n")
+                      : brief,
                   efpDelegation: delegation,
+                  ...(workerPin ? { metadata: { efpAutoReview: !verify } } : {}),
                   ...(running && !delegation ? {} : { resume: false }),
                 })
                 .pipe(
@@ -215,9 +236,23 @@ export const Plugin = {
               // A background notification after idle would resume the parent without its active model pin.
               if (delegation) {
                 const role = workerPin ? "Auto worker" : "Manual subagent"
-                yield* sessions.resume(child.id).pipe(
+                const run = sessions.resume(child.id)
+                const line =
+                  verify && existing === undefined ? EfpVerification.lineWaiter(accepted.id, task, brief) : undefined
+                const wait = workerPin
+                  ? SubagentCompletion.awaitAutoWorker(child.id, context.sessionID, run, line)
+                  : run
+                yield* wait.pipe(
                   Effect.onInterrupt(() => sessions.interrupt(child.id)),
-                  Effect.mapError(() => new ToolFailure({ message: `${role} did not complete: ${child.id}` })),
+                  Effect.mapError((error) => {
+                    if (
+                      error instanceof StepFailedError &&
+                      (error.error.type === "provider.content-filter" ||
+                        error.error.type === "efp.verification-incomplete")
+                    )
+                      task?.onUnverifiedWorker?.()
+                    return new ToolFailure({ message: `${role} did not complete: ${child.id}`, error })
+                  }),
                 )
                 const messages = yield* sessions
                   .messages({
@@ -227,17 +262,18 @@ export const Plugin = {
                     cursor: { id: accepted.id, direction: "next" },
                   })
                   .pipe(
-                    Effect.mapError(
-                      () => new ToolFailure({ message: `Could not read ${role} result: ${child.id}` }),
-                    ),
+                    Effect.mapError(() => new ToolFailure({ message: `Could not read ${role} result: ${child.id}` })),
                   )
                 const last = messages.at(-1)
                 if (last?.type !== "assistant" || last.error)
                   return yield* new ToolFailure({ message: `${role} failed: ${child.id}` })
+                const answer = SubagentCompletion.truncate(SubagentCompletion.text(last), 8000)
                 return {
                   sessionID: child.id,
                   status: "completed" as const,
-                  output: SubagentCompletion.truncate(SubagentCompletion.text(last), 8000),
+                  ...(verify
+                    ? EfpVerification.verifyWorker(messages, answer, task, child.id, brief, line?.accepted())
+                    : { output: answer }),
                 }
               }
 
@@ -254,7 +290,27 @@ export const Plugin = {
               Effect.map((output) => ({
                 output,
                 content: output.output,
-                metadata: { sessionID: output.sessionID, status: output.status },
+                metadata: {
+                  sessionID: output.sessionID,
+                  status: output.status,
+                  ...("efpApplied" in output &&
+                  typeof output.efpApplied === "string" &&
+                  "efpReport" in output &&
+                  typeof output.efpReport === "string"
+                    ? {
+                        efpApplied: output.efpApplied,
+                        efpReport: output.efpReport,
+                        ...("efpAnchor" in output && typeof output.efpAnchor === "string"
+                          ? { efpAnchor: output.efpAnchor }
+                          : {}),
+                        ...("efpFile" in output && typeof output.efpFile === "string"
+                          ? { efpFile: output.efpFile }
+                          : {}),
+                        efpExpressionOnly: "efpExpressionOnly" in output && output.efpExpressionOnly === true,
+                        efpNeedsReview: "efpNeedsReview" in output && output.efpNeedsReview === true,
+                      }
+                    : {}),
+                },
               })),
             ),
         }),
@@ -286,19 +342,36 @@ export const Plugin = {
               Permission.evaluate(name, agent.id, selected.permissions).effect !== "deny",
           )
           .toSorted((a, b) => a.id.localeCompare(b.id))
-        if (available.length === 0) return
         const pin = yield* sessions.efpModelPin(event.sessionID)
+        if (pin?.autoEffort) {
+          if (!pin.workerModelId) {
+            // The executor rejects delegation from a worker or when this effort has no worker.
+            delete event.tools[name]
+            return
+          }
+          // This request owns a copy. Do not advertise background continuation or a model override in Auto.
+          tool.input = {
+            type: "object",
+            properties: {
+              agent: { type: "string", description: "Agent ID" },
+              description: { type: "string", description: "Short task label" },
+              prompt: { type: "string", description: "Self-contained brief with paths and acceptance criteria" },
+            },
+            required: ["agent", "description", "prompt"],
+            additionalProperties: false,
+          }
+          tool.description = [
+            "Delegate substantial implementation or verification to a fresh assigned worker. Include the exact requirements, units and edge cases. Waits for the worker. Use returned evidence to avoid redundant reads. Check existing changes after interruption. Handle simple replies yourself.",
+            ...available.map((agent) => `- ${agent.id}: ${agent.description ?? "Only when explicitly requested."}`),
+          ].join("\n")
+          return
+        }
+        if (available.length === 0) return
         tool.description = [
           tool.description,
-          ...(pin?.autoEffort
-            ? pin.workerModelId
-              ? [
-                  "Auto waits for its assigned worker and returns its result before you continue. Delegate substantive implementation or verification in a fresh child session with a focused brief; omit model and sessionID. After an interrupted worker, review any existing changes before retrying. Handle simple replies yourself.",
-                ]
-              : ["This Auto turn has no worker assignment. Do not start a subagent."]
-            : pin
-              ? ["Manual waits for the subagent and uses the selected model for every role. Omit the model argument."]
-              : []),
+          ...(pin
+            ? ["Manual waits for the subagent and uses the selected model for every role. Omit the model argument."]
+            : []),
           "",
           "Available subagents:",
           ...available.map(

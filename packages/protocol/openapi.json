@@ -25333,6 +25333,32 @@
         "required": ["_tag", "providerID", "modelID", "message"],
         "additionalProperties": false
       },
+      "Money.Billing": {
+        "type": "object",
+        "properties": {
+          "amounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "string"
+                }
+              },
+              "required": ["currency", "amount"],
+              "additionalProperties": false
+            }
+          },
+          "partial": {
+            "type": "boolean"
+          }
+        },
+        "required": ["amounts", "partial"],
+        "additionalProperties": false
+      },
       "Money.USD": {
         "type": "number"
       },
@@ -27657,6 +27683,9 @@
           },
           "cost": {
             "$ref": "#/components/schemas/Money.USD"
+          },
+          "billing": {
+            "$ref": "#/components/schemas/Money.Billing"
           },
           "tokens": {
             "$ref": "#/components/schemas/TokenUsage.Info"
@@ -34077,6 +34106,9 @@
               "cost": {
                 "$ref": "#/components/schemas/Money.USD"
               },
+              "billing": {
+                "$ref": "#/components/schemas/Money.Billing"
+              },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
               },
@@ -34160,6 +34192,9 @@
               },
               "cost": {
                 "$ref": "#/components/schemas/Money.USD"
+              },
+              "billing": {
+                "$ref": "#/components/schemas/Money.Billing"
               },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
@@ -35084,10 +35119,13 @@
               },
               "source": {
                 "type": "string",
-                "enum": ["title", "compaction", "generate"]
+                "enum": ["title", "compaction", "generate", "attempt"]
               },
               "cost": {
                 "$ref": "#/components/schemas/Money.USD"
+              },
+              "billing": {
+                "$ref": "#/components/schemas/Money.Billing"
               },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
@@ -35127,6 +35165,9 @@
               },
               "cost": {
                 "$ref": "#/components/schemas/Money.USD"
+              },
+              "billing": {
+                "$ref": "#/components/schemas/Money.Billing"
               },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"

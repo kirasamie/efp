@@ -308,6 +308,14 @@ async function inspectPull(
       { label: "SHA ветки PR изменился", state: "blocked", url },
     ])
   }
+  // Only a merged PR for the already matched repository, branch and head can preserve its historical check.
+  const merged = (): WorkflowGithubPrSnapshot => ({
+    ...snapshot("blocked", input.headSha, [
+      { label: "PR уже в целевой ветке. Проверка открытого PR завершена.", state: "info", url },
+    ]),
+    merged: true,
+  })
+  if (before.merged && !before.draft && before.state === "closed") return merged()
   if (before.base.sha !== baseRevision) {
     return snapshot("stale", input.headSha, [
       { label: "SHA целевой ветки не совпадает с базой запуска", state: "blocked", url },
@@ -334,13 +342,12 @@ async function inspectPull(
     ),
   ])
   const { data: after } = await reader.get(path, decodePull)
+  const mergedDuringCheck = after.merged && after.state === "closed"
   if (
     !matchesPull(after, repository, input.pullNumber, branch, policy.targetBranch) ||
     after.head.sha !== input.headSha ||
-    after.base.sha !== baseRevision ||
     after.draft ||
-    after.state !== "open" ||
-    after.merged
+    (!mergedDuringCheck && (after.base.sha !== baseRevision || after.state !== "open" || after.merged))
   ) {
     const currentSha = shaPattern.test(after.head.sha) ? after.head.sha : null
     return snapshot("stale", currentSha, [{ label: "PR изменился во время проверки", state: "blocked", url }])
@@ -365,6 +372,7 @@ async function inspectPull(
   ]
   if (findings.some(({ state }) => state === "blocked")) return snapshot("blocked", input.headSha, findings)
   if (findings.some(({ state }) => state === "pending")) return snapshot("pending", input.headSha, findings)
+  if (mergedDuringCheck) return merged()
   return snapshot("passed", input.headSha, findings)
 }
 

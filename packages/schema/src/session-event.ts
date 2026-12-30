@@ -162,8 +162,9 @@ export const UsageRecorded = Event.durable({
   ...options,
   schema: {
     ...Base,
-    source: Schema.Literals(["title", "compaction", "generate"]),
+    source: Schema.Literals(["title", "compaction", "generate", "attempt"]),
     cost: Money.USD,
+    billing: Money.Billing.pipe(optional),
     tokens: TokenUsage.Info,
   },
 })
@@ -174,6 +175,7 @@ export const UsageUpdated = Event.ephemeral({
   schema: {
     ...Base,
     cost: Money.USD,
+    billing: Money.Billing.pipe(optional),
     tokens: TokenUsage.Info,
   },
 })
@@ -398,6 +400,7 @@ export namespace Step {
       rawFinish: Schema.String.pipe(optional),
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD,
+      billing: Money.Billing.pipe(optional),
       tokens: TokenUsage.Info,
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
@@ -416,6 +419,7 @@ export namespace Step {
       rawFinish: Schema.String.pipe(optional),
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD.pipe(optional),
+      billing: Money.Billing.pipe(optional),
       tokens: TokenUsage.Info.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),

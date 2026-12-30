@@ -20,6 +20,8 @@ import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
 import { readEfpModelPin, sameEfpModelPin } from "../efp-model-pin.js"
 import { readEfpWorktree } from "../efp-worktree.js"
+import { taskFor, workerCanStop } from "../efp-verification.js"
+import { pendingLine } from "../subagent-completion.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -145,7 +147,10 @@ const layer = Layer.effect(
                 const compacted = yield* restore(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
-                    const selected = yield* context.select(sessionID, yield* readEfpModelPin(db, sessionID, managedModels))
+                    const selected = yield* context.select(
+                      sessionID,
+                      yield* readEfpModelPin(db, sessionID, managedModels),
+                    )
                     const model = yield* context.resolveModel(
                       selected.session,
                       {
@@ -280,6 +285,13 @@ const layer = Layer.effect(
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
         initial = undefined
+        const efpTask = loaded.efpAuto ? taskFor(loaded.messages) : undefined
+        const parent = loaded.session.parentID
+        const line = parent && efpTask?.worker ? pendingLine(sessionID, parent, efpTask.requestID) : undefined
+        if (efpTask?.worker) {
+          if (line?.ready(loaded.messages)) return false
+          if (efpTask.stalled && workerCanStop(loaded.messages, efpTask)) return false
+        }
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
@@ -300,6 +312,8 @@ const layer = Layer.effect(
           .primary({
             session: loaded.session,
             agent: loaded.agent.id,
+            efpAuto: loaded.efpAuto,
+            efpTask,
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
@@ -307,7 +321,7 @@ const layer = Layer.effect(
               ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
               : transcript.messages,
             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached ? "none" : undefined,
+            toolChoice: stepLimitReached || line?.reportOnly() ? "none" : undefined,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -317,7 +331,12 @@ const layer = Layer.effect(
             // so they keep only what they use.
             Effect.map((prepared) => ({
               request: prepared.request,
+              // A truncated report must fail here, before output-limit recovery can reopen the worker's tools.
+              efpFinal: prepared.efpFinal || line?.reportOnly(),
+              efpDecision: prepared.efpDecision,
+              efpUnverifiedWorker: prepared.efpUnverifiedWorker,
               options: prepared.options,
+              mayHaveCharged: prepared.mayHaveCharged,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
@@ -333,6 +352,7 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             handoffPrepared: pty.handoffPrepared,
+            prepareLine: line?.prepare(loaded.messages),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,

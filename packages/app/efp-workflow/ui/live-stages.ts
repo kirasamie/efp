@@ -1,3 +1,4 @@
+import { confirmedPrCheck } from "@opencode/schema/efp-github"
 import type { WorkflowRun, WorkflowRunEvent } from "@opencode/schema/efp-workflow"
 import type { CodeExecution } from "../model/code-execution-client"
 import type { CodeOperation } from "./code-execution-machine"
@@ -62,6 +63,7 @@ export function codePhaseLabel(phase: CodeExecution["phase"]) {
 
 /** A pause request becomes a pause only when the server confirms the checkpoint. */
 export function codeStatus(receipt: CodeExecution, operation?: CodeOperation) {
+  if (operation === "estimate") return "Рассчитываем верхнюю границу расхода…"
   if (operation === "stop") return "Останавливается подготовка правки…"
   if (operation === "resume") return "Возобновляется подготовка правки…"
   if (operation === "pause" || (receipt.status === "running" && receipt.pauseRequested)) return "Пауза после текущего шага"
@@ -99,6 +101,12 @@ export function publicationView(execution?: CodeExecution): PublicationView {
 
   if (snapshot.state === "stale" || (snapshot.headSha && snapshot.headSha !== publication.headSha))
     return { stage: "failed", text: "Ревизия PR или целевой ветки изменилась. Сверь SHA в отчёте.", href }
+
+  if (snapshot.merged && snapshot.headSha === publication.headSha && href) {
+    if (confirmedPrCheck(publication))
+      return { stage: "passed", text: "PR слит. Сохранена успешная проверка этой ревизии до слияния.", href }
+    return { stage: "pending", text: "PR слит. Успешная проверка до слияния не подтверждена.", href }
+  }
 
   if (snapshot.state === "blocked") return { stage: "failed", text: "Есть блокирующие замечания или ошибки CI.", href }
 

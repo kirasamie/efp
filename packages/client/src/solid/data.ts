@@ -45,6 +45,7 @@ import type {
 import { Worktree } from "@opencode/schema/worktree"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { isStagedMediaRevert } from "@opencode/schema/session-revert"
 import {
   ClientError,
   isFormAlreadySettledError,
@@ -931,6 +932,7 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, {
             cost: event.data.cost,
+            billing: event.data.billing,
             tokens: event.data.tokens,
           })
         return
@@ -938,6 +940,7 @@ export function createData(config: CreateDataInput) {
         const previous = store.session.info[event.data.sessionID]?.agent
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "agent", event.data.agent)
+        if (isStagedMediaRevert(store.session.info[event.data.sessionID]?.revert)) return
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "agent-switched",
@@ -951,6 +954,7 @@ export function createData(config: CreateDataInput) {
         const previous = event.data.previous ?? store.session.info[event.data.sessionID]?.model
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "model", event.data.model)
+        if (isStagedMediaRevert(store.session.info[event.data.sessionID]?.revert)) return
         if (!store.session.message[event.data.sessionID]) return
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),

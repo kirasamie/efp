@@ -7,6 +7,9 @@ export type ReadMarkdownImage = (path: string, signal: AbortSignal) => Promise<B
 /** Open a local file path linked from markdown. The path is decoded and may be relative or absolute. */
 export type OpenMarkdownLocalFile = (path: string) => void
 
+/** Open a known project-relative file in its own session without a suffix search. */
+export type OpenProjectFile = (sessionID: string, path: string) => void
+
 /**
  * Whether an inline-code path names a file that exists. Inline code is styled as a file link only when this says yes;
  * without it, inline code stays plain.
@@ -59,6 +62,7 @@ const context = createContext<{
   readonly appLinks?: boolean
   readonly readImage?: ReadMarkdownImage
   readonly openLocalFile?: OpenMarkdownLocalFile
+  readonly openProjectFile?: OpenProjectFile
   readonly localFileExists?: MarkdownLocalFileExists
   readonly openSession?: (sessionID: string) => void
   readonly sessionTitle?: (sessionID: string) => string | undefined
@@ -72,6 +76,7 @@ export function MarkdownProvider(
     appLinks?: boolean
     readImage?: ReadMarkdownImage
     openLocalFile?: OpenMarkdownLocalFile
+    openProjectFile?: OpenProjectFile
     localFileExists?: MarkdownLocalFileExists
     openSession?: (id: string) => void
     sessionTitle?: (id: string) => string | undefined
@@ -95,6 +100,9 @@ export function MarkdownProvider(
         },
         get openLocalFile() {
           return props.openLocalFile
+        },
+        get openProjectFile() {
+          return props.openProjectFile
         },
         get localFileExists() {
           return props.localFileExists ?? parent?.localFileExists

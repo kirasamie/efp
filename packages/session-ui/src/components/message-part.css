@@ -576,6 +576,11 @@
     margin-top: 0;
   }
 
+  /* Keep soft breaks in assistant prose. Markdown owns block spacing and code whitespace. */
+  [data-component="markdown"] p {
+    white-space: pre-line;
+  }
+
   [data-slot="text-part-copy-wrapper"] {
     height: 20px;
     margin-top: 8px;

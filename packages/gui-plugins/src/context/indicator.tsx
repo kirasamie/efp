@@ -7,6 +7,9 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { lastAssistantWithUsage } from "@opencode/client/solid"
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { catalogModel, syncCatalog } from "./catalog"
+import { efpDesktopProviderId } from "@opencode/schema/efp-desktop-runtime"
+import type definition from "./index"
+import { compact, money } from "./billing"
 
 export function SessionContextUsage(props: {
   session: MountedSession
@@ -17,7 +20,7 @@ export function SessionContextUsage(props: {
   /** The button shows only its ring and opens the usage in a menu, so a narrow header keeps room for the title. */
   compact?: boolean
 }) {
-  const ctx = usePlugin()
+  const ctx = usePlugin<typeof definition>()
   const layout = ctx.layout
   const i18n = useI18n()
 
@@ -30,14 +33,6 @@ export function SessionContextUsage(props: {
 
   const messages = createMemo(() =>
     props.session.id ? props.session.server.data.session.message.list(props.session.id) : [],
-  )
-
-  const usd = createMemo(
-    () =>
-      new Intl.NumberFormat(i18n.locale(), {
-        style: "currency",
-        currency: "USD",
-      }),
   )
 
   const info = createMemo(() =>
@@ -73,10 +68,16 @@ export function SessionContextUsage(props: {
   // A root session's cost includes its subagent sessions, as in the TUI.
   const spent = createMemo(() => (props.session.id ? props.session.server.data.session.cost(props.session.id) : 0))
 
-  const cost = createMemo(() => usd().format(spent()))
+  const cost = createMemo(() => {
+    const bill = info()?.billing
+    if (bill?.amounts.length) return compact(bill, ctx.stores.display.value, i18n.locale())
+    const ref = info()?.model ?? messages().findLast((item) => item.type === "assistant")?.model
+    if (ref?.providerID === efpDesktopProviderId) return "—"
+    return money(i18n.locale(), "USD", spent())
+  })
 
   const showCost = createMemo(() => {
-    if (spent() > 0) return true
+    if (info()?.billing?.amounts.length || spent() > 0) return true
     const ref = info()?.model ?? messages().findLast((item) => item.type === "assistant")?.model
 
     if (ref?.providerID === "opencode-go") return false
@@ -150,9 +151,9 @@ export function SessionContextUsage(props: {
         </Menu.Trigger>
       </Tooltip>
       <Menu.Portal>
-        <Menu.Content class="w-[200px] max-w-[calc(100vw-16px)]" aria-label={ctx.t("usage.view")}>
-          {menuRow(ctx.t("usage.tokens"), context()?.total.toLocaleString(i18n.locale()) ?? "0")}
-          <Show when={showCost()}>{menuRow(ctx.t("usage.cost"), cost())}</Show>
+        <Menu.Content class="w-[260px] max-w-[calc(100vw-16px)]" aria-label={ctx.t("usage.view")}>
+          {menuRow(ctx.t("billing.step"), context()?.total.toLocaleString(i18n.locale()) ?? "0")}
+          <Show when={showCost()}>{menuRow(ctx.t("billing.task"), cost())}</Show>
           {menuRow(ctx.t("usage.usage"), `${context()?.usage ?? 0}%`)}
           <Menu.Separator />
           <Menu.Item onSelect={viewContext}>{ctx.t("usage.view")}</Menu.Item>
@@ -179,12 +180,14 @@ export function SessionContextUsage(props: {
               >
                 <span class="flex items-center gap-2 whitespace-nowrap group-active:text-v2-text-text-muted">
                   {compactCircle()}
-                  <span>{tokens()}</span>
+                  <span title={ctx.t("billing.tokens")}>{tokens()}</span>
                   <Show when={showCost()}>
                     <span aria-hidden="true" class="flex w-1.5 shrink-0 items-center justify-center">
                       ·
                     </span>
-                    <span>{cost()}</span>
+                    <span data-slot="task-charge" title={ctx.t("billing.total")}>
+                      {cost()}
+                    </span>
                   </Show>
                 </span>
               </Button>

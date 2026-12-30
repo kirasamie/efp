@@ -1,5 +1,6 @@
 export * as SubagentCompletion from "./subagent-completion.js"
 
+import type { ToolCall } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { BackgroundResult } from "./background-result.js"
 import type { Job } from "../job.js"
@@ -10,6 +11,41 @@ import type { SessionSchema } from "./schema.js"
 export const NO_TEXT = "Subagent completed without a text response."
 
 export type RunningBackgroundItem = SessionBackground.OutstandingItem
+
+// A managed Auto worker has a unique child session. Its caller reads the result
+// synchronously. A later independent resume must still get a background report.
+type PendingLine = {
+  readonly request: string
+  readonly ready: (messages: readonly SessionMessage.Info[]) => boolean
+  readonly reportOnly: () => boolean
+  readonly prepare: (messages: readonly SessionMessage.Info[]) => ((call: ToolCall) => ToolCall) | undefined
+}
+const waiting = new Map<SessionSchema.ID, { parent: SessionSchema.ID; line?: PendingLine }>()
+
+/** Bind preparation and handoff to the caller still awaiting this exact child turn. */
+export function pendingLine(child: SessionSchema.ID, parent: SessionSchema.ID, request: string) {
+  const waiter = waiting.get(child)
+  if (waiter?.parent === parent && waiter.line?.request === request) return waiter.line
+}
+
+export function awaitAutoWorker<A, E, R>(
+  child: SessionSchema.ID,
+  parent: SessionSchema.ID,
+  run: Effect.Effect<A, E, R>,
+  line?: PendingLine,
+) {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => waiting.set(child, { parent, line })),
+    () => run,
+    () =>
+      Effect.sync(() => {
+        waiting.delete(child)
+      }),
+  )
+}
+
+export const hasAutoWaiter = (child: SessionSchema.ID, parent: SessionSchema.ID) =>
+  waiting.get(child)?.parent === parent
 
 /** A Session handle narrow enough for both Session.Service and SessionExecution to deliver a report. */
 export interface SyntheticSession<E = never> {

@@ -4,10 +4,13 @@ import type {
   ProviderCatalogResult,
   ProviderCatalogSnapshot,
   ProviderDirectory,
+  ProviderAgentRequest,
+  ProviderAgentLibrary,
   ProviderRoutingSave,
   ProviderProfile,
   ProviderSave,
 } from "@opencode/schema/efp-desktop-provider"
+import type { EfpWebHistory, EfpWebSpending } from "@opencode/schema/efp-web"
 import type { AsyncStorage, SyncStorage } from "@solid-primitives/storage"
 import type { Accessor } from "solid-js"
 import type { DesktopMenuAction, DesktopZoomLevel } from "@/shell/commands/desktop-menu"
@@ -46,6 +49,12 @@ export type FatalRendererErrorLog = {
 type PlatformBase = {
   /** Available only after the Web gateway has paired this browser with one server and project. */
   efpWeb?: {
+    history?: EfpWebHistory
+    shared?: boolean
+    managed?: boolean
+    spending?: (signal: AbortSignal) => Promise<EfpWebSpending>
+    logout?: () => Promise<void>
+    activity?: () => { dirty: boolean; writing: boolean }
     origin: string
     directory: string
     scope: string
@@ -56,8 +65,11 @@ type PlatformBase = {
   setVoiceCallActive?(active: boolean): Promise<void>
   /** Local AI API settings, available in the EFP desktop only. */
   efpProvider?: {
+    /** Opens the existing loopback gateway in an isolated client, without sharing provider credentials. */
+    openLocalWeb?(): Promise<void>
     directory?(): Promise<ProviderDirectory>
     saveRouting?(input: ProviderRoutingSave): Promise<ProviderDirectory>
+    agentProfiles?(input: ProviderAgentRequest): Promise<ProviderAgentLibrary>
     read(): Promise<ProviderProfile | null>
     save(input: ProviderSave): Promise<ProviderProfile>
     catalog(revision: string, signal?: AbortSignal): Promise<ProviderCatalogResult>

@@ -1,9 +1,12 @@
 import { Context, Effect, Layer, Predicate, Redacted, Schema } from "effect"
+import { mediaRevertMessage } from "@opencode/util/efp-media-revert"
+import { efpDesktopVideoResumeCommand, efpVideoResumeErrors, efpVideoResumeIssue } from "@opencode/schema/efp-desktop-runtime"
 import path from "node:path"
-import { webCatalog, webRoute, webStartup } from "./policy"
+import { videoCommandRoute, webCatalog, webRoute, webStartup } from "./policy"
 import { inWorkspace, projectRoot, sessionBody } from "./scope"
 
 interface WorkspaceOptions {
+  readonly desktop?: boolean
   readonly root: string
   readonly endpoint: URL
   readonly authorization: string
@@ -14,6 +17,7 @@ interface WorkspaceOptions {
 class Workspace extends Context.Service<
   Workspace,
   {
+    readonly desktop: boolean
     readonly root: string
     readonly origin: string
     readonly credential: Redacted.Redacted<string>
@@ -27,6 +31,30 @@ const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "
 
 function failure(status: number, message = "EFP Web request unavailable") {
   return Response.json({ message }, { status, headers: commonHeaders })
+}
+
+/** End the event feed on revocation or shutdown. An unrelated upstream failure still breaks the stream. */
+function eventFeed(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = body.getReader()
+  let cancelled = false
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const result = await reader.read()
+        if (cancelled) return
+        if (result.done || signal.aborted) controller.close()
+        else controller.enqueue(result.value)
+      } catch (error) {
+        if (cancelled) return
+        if (signal.aborted) controller.close()
+        else controller.error(error)
+      }
+    },
+    cancel(reason) {
+      cancelled = true
+      return reader.cancel(reason).catch(() => undefined)
+    },
+  })
 }
 
 /** Bound actual bytes, including requests without Content-Length. Never buffer files or the event feed. */
@@ -59,11 +87,11 @@ const jsonBody = (stream: ReadableStream<Uint8Array>, status: number) =>
 
 /** Forward only the wire fields needed by the OpenCode client. */
 const proxy = Effect.fnUntraced(function* (request: Request) {
-  const { root, origin, credential, signal: lifetime } = yield* Workspace
+  const { root, origin, credential, signal: lifetime, desktop } = yield* Workspace
   if (lifetime.aborted) return failure(503)
   const url = new URL(request.url)
   const route = url.pathname
-  if (request.headers.has("upgrade") || !webRoute(request.method, route)) return failure(403)
+  if (request.headers.has("upgrade") || !webRoute(request.method, route, desktop)) return failure(403)
   const incoming = request.body
   if (incoming && !/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
     return failure(415)
@@ -79,7 +107,7 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
   // The shared client refreshes worktrees on mount. This workspace has no other checkout.
   if (route === "/api/worktree/refresh") return new Response(null, { status: 204, headers: commonHeaders })
   // No raw configuration document, source path or inherited environment belongs in the browser.
-  const startup = webStartup(route, root)
+  const startup = webStartup(route, root, desktop)
   if (startup) return Response.json(startup, { headers: commonHeaders })
 
   const target = new URL(origin)
@@ -102,7 +130,8 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     }
   }
   const create = request.method === "POST" && route === "/api/session"
-  const signal = AbortSignal.any([lifetime, request.signal, ...(event ? [] : [AbortSignal.timeout(60_000)])])
+  const timeout = videoCommandRoute(request.method, route) ? 920_000 : 60_000
+  const signal = AbortSignal.any([lifetime, request.signal, ...(event ? [] : [AbortSignal.timeout(timeout)])])
   // The child can exit between the location check and the write. Never reuse its credentials after that.
   const send = (target: URL, method: string, body?: string) =>
     Effect.tryPromise({
@@ -114,7 +143,7 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     })
 
   if (
-    request.method === "POST" &&
+    (request.method === "POST" || (request.method === "DELETE" && route.endsWith("/revert"))) &&
     route.startsWith("/api/session") &&
     (!route.endsWith("/interrupt") || url.searchParams.get("resume") === "true")
   ) {
@@ -135,6 +164,26 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
   if (body !== undefined) headers.set("content-type", "application/json")
   const upstream = yield* send(target, request.method, body)
   if (!upstream.ok && upstream.status !== 304) {
+    // Rebuild only known, path-free messages. Never pass arbitrary diagnostics to the browser.
+    if (upstream.status === 500 && upstream.body && videoCommandRoute(request.method, route)) {
+      const error = yield* jsonBody(upstream.body, 502)
+      if (Predicate.isObject(error) && error._tag === "CommandExecutionError" &&
+        error.command === efpDesktopVideoResumeCommand && typeof error.message === "string") {
+        const issue = efpVideoResumeIssue(error.message)
+        if (issue) return Response.json({
+          _tag: "CommandExecutionError", command: efpDesktopVideoResumeCommand, message: efpVideoResumeErrors[issue],
+        }, { status: 500, headers: commonHeaders })
+      }
+      return failure(500)
+    }
+    if (upstream.status === 500 && upstream.body && /^\/api\/session\/ses_[\w-]+\/revert(?:\/stage)?$/.test(route)) {
+      const error = yield* jsonBody(upstream.body, 502)
+      if (Predicate.isObject(error) && error._tag === "UnknownError" && typeof error.ref === "string") {
+        const message = mediaRevertMessage(error.ref)
+        if (message) return Response.json({ _tag: "UnknownError", ref: error.ref, message }, { status: 500, headers: commonHeaders })
+      }
+      return failure(500)
+    }
     void upstream.body?.cancel().catch(() => undefined)
     return failure(upstream.status)
   }
@@ -158,7 +207,8 @@ const proxy = Effect.fnUntraced(function* (request: Request) {
     outgoing.set("content-disposition", upstream.headers.get("content-disposition") ?? "attachment")
     outgoing.set("content-security-policy", "default-src 'none'; sandbox")
   }
-  return new Response(upstream.body, { status: upstream.status, headers: outgoing })
+  const stream = event && upstream.body ? eventFeed(upstream.body, signal) : upstream.body
+  return new Response(stream, { status: upstream.status, headers: outgoing })
 })
 
 /** Build the workspace handler behind EFP's same-origin and browser-session checks. */
@@ -179,6 +229,7 @@ export function createWorkspaceProxy(options: WorkspaceOptions): (request: Reque
     throw new Error("Invalid EFP Web workspace settings")
 
   const workspace = Layer.succeed(Workspace, {
+    desktop: options.desktop === true,
     root,
     origin: endpoint.origin,
     credential: Redacted.make(options.authorization),

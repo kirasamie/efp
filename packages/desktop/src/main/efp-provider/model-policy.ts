@@ -53,7 +53,7 @@ function admittedModel(models: readonly ProviderModel[], id: string) {
     matches.length > 0 &&
     matches.every(
       (model) =>
-        !model.conflicting && model.type === "chat" &&
+        !model.offline && !model.conflicting && model.type === "chat" &&
         model.inputModalities?.includes("text") &&
         model.outputModalities?.includes("text") &&
         model.capabilities?.tools === "supported",

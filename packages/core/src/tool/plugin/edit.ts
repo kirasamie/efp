@@ -13,6 +13,10 @@ import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
+import { Bom } from "@opencode/util/bom"
+import { makeCodeRecorder } from "../../session/efp-media-undo.js"
+import * as Verification from "../../session/efp-verification.js"
+import * as WorkerEdit from "../../session/efp-worker-edit.js"
 import { Permission } from "../../permission.js"
 import { fileDiff } from "./file-diff.js"
 
@@ -258,6 +262,7 @@ export const Plugin = {
   effect: Effect.fn("EditTool.Plugin")(function* (ctx: Context) {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
+    const capture = yield* makeCodeRecorder(ctx, name)
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
 
@@ -328,6 +333,17 @@ export const Plugin = {
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
               yield* fileWrite.authorize(target, context, preview)
+              const check = yield* Verification.Current
+              if (
+                check?.decision &&
+                (!check.receipt ||
+                  replacements !== 1 ||
+                  !WorkerEdit.atTarget(check.receipt, source, input.oldString, selected[0]))
+              ) {
+                return yield* new ToolFailure({
+                  message: "The confirmed worker target changed or is ambiguous. No correction applied.",
+                })
+              }
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
@@ -336,6 +352,17 @@ export const Plugin = {
                   save: ["*"],
                   ...Permission.invocation(context),
                 })
+                if (
+                  readable &&
+                  check &&
+                  WorkerEdit.repeats(check.receipt, input) &&
+                  WorkerEdit.hasLine(source, input.newString)
+                ) {
+                  yield* FileMutation.verifyApproval(target, original.revision).pipe(
+                    Effect.mapError((error) => new ToolFailure({ message: error.message })),
+                  )
+                  return yield* new ToolFailure({ message: WorkerEdit.duplicateNotice })
+                }
                 const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
@@ -353,11 +380,13 @@ export const Plugin = {
                     : `No changes to apply: the edit leaves ${input.path} unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.`,
                 })
               }
+              const finish = capture && (yield* capture(context, [{ target, expected: original.revision }]))
               const result = yield* fileWrite.commit(target, replaced, original.revision).pipe(
                 Effect.mapError((error) =>
                   error instanceof FileMutation.ApprovalConflict ? new ToolFailure({ message: error.message }) : error,
                 ),
               )
+              if (finish) yield* finish(() => Bom.join(replaced, result.bom))
               const formatted =
                 result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
               return {

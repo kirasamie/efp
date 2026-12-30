@@ -150,6 +150,8 @@ const layer = Layer.effect(
                     .update(SessionTable)
                     .set({
                       cost: input.data.info.cost,
+                      // A portable transcript cannot establish complete local billing coverage of the original tree.
+                      billing: input.data.info.billing ? { ...input.data.info.billing, partial: true } : undefined,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,
                       tokens_reasoning: input.data.info.tokens.reasoning,

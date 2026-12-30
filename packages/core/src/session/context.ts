@@ -53,6 +53,7 @@ export interface Selection {
 }
 
 export interface Loaded {
+  readonly efpAuto?: boolean
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly model: SessionRunnerModel.Resolved
@@ -276,6 +277,7 @@ const layer = Layer.effect(
       return {
         session: selection.session,
         agent: selection.agent,
+        efpAuto: selection.efpModelPin?.autoEffort !== undefined,
         model,
         initial: history.initial,
         messages: history.entries.map((entry) => entry.message),

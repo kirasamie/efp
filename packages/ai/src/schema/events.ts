@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { LLM } from "@opencode/schema/llm"
+import { Money } from "@opencode/schema/money"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
   AssistantMessage,
@@ -77,6 +78,8 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
    * tokens themselves.
    */
   cost: Schema.optional(Schema.Number),
+  /** Explicit provider unit. Null means the provider's unit or amount was inconsistent. */
+  charge: Schema.optional(Schema.NullOr(Money.Charge)),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {
   /**

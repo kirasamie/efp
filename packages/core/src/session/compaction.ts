@@ -608,7 +608,7 @@ export const layer = Layer.effect(
       const prepared = yield* prepare(context, context.messages, budget, "session")
 
       const toResult = (window: ReadonlyArray<Message>, usage: Usage | undefined) =>
-        spend(context.session.id, usage && SessionUsage.record(usage, context.model.cost)).pipe(
+        spend(context.session.id, usage && SessionUsage.record(usage, context.model.cost, context.model.ref.providerID)).pipe(
           Effect.as<Result>({
             text: "",
             // Plain JSON, not the schema encoder: provider metadata can hold undefined entries, which it rejects.
@@ -842,7 +842,7 @@ export const layer = Layer.effect(
             }
 
             if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
-            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost, context.model.ref.providerID), background?.usage).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {
                   case "unknown":

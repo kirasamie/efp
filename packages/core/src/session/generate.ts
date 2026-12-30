@@ -150,7 +150,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               .pipe(ModelRetry.retry),
           ),
         )
-    const usage = SessionUsage.record(response.usage, prepared.model.cost)
+    const usage = SessionUsage.record(response.usage, prepared.model.cost, prepared.model.ref.providerID)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: prepared.session.id, source: "generate", ...usage })
     const call =
       input.output === undefined

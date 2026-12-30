@@ -102,6 +102,8 @@ export function LivePipeline(props: { runId?: string }) {
     if (receipt?.publication && receipt.humanReview?.decision === "accept") {
       const pr = "PR №" + receipt.publication.pullNumber
 
+      if (receipt.publication.snapshot.merged && states().pr === "passed") return pr + " · проверки пройдены до слияния"
+
       if (states().pr === "passed") return pr + " · проверки пройдены"
 
       if (states().pr === "active") return pr + " · идут проверки"
@@ -340,7 +342,12 @@ export function LivePipeline(props: { runId?: string }) {
               </dl>}
             </Show>
             <Show when={selection() === "pr" && props.runId} keyed>
-              {(id) => <PublicationPanel runId={id} receipt={execution()} onReceipt={receive} />}
+              {(id) => <PublicationPanel
+                runId={id}
+                accepted={view() === "ready" && run()?.runId === id && run()?.status === "accepted"}
+                receipt={execution()}
+                onReceipt={receive}
+              />}
             </Show>
             <Show when={states()[selection()] === "pending" && selection() !== "pr" && selection() !== "code" && selection() !== "analysis"}>
               <p class="pipeline-inspector-empty">Подтверждённого результата пока нет.</p>

@@ -342,12 +342,21 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.efpMedia.edit": "Send the image and instructions to Venice for editing? Estimated cost ${{usd}}",
   "desktop.efpMedia.generate": "Generate one image with Venice? Estimated cost ${{usd}}",
   "desktop.efpMedia.video": "Generate a video with Venice? Estimated cost ${{usd}}",
+  "desktop.efpMedia.resume": "Retrieve the existing video from Venice?",
+  "desktop.efpMedia.resumeNotice": "Only the model and saved job ID will be sent for retrieval. The original estimate was ${{usd}}. EFP will save a new MP4 without requesting another generation.",
+  "desktop.efpMedia.retrieve": "Retrieve video",
   "desktop.efpMedia.source": "Project file for upload · {{path}}",
   "desktop.efpMedia.noSource": "Only the description will be sent.",
   "desktop.efpMedia.notice": "Venice may process the request through another provider. EFP saves a new file without replacing the original.",
   "desktop.efpMedia.instruction": "Description to send",
   "desktop.efpMedia.cancel": "Cancel",
   "desktop.efpMedia.send": "Send · ≈ ${{usd}}",
+  "desktop.efpShared.title": "EFP Web",
+  "desktop.efpShared.pair": "New pairing code",
+  "desktop.efpShared.revoke": "Disconnect all clients and issue a new code",
+  "desktop.efpShared.hint":
+    "Open the address in a browser and enter this single-use code within five minutes. Do not share the code.",
+  "desktop.efpShared.failed": "Could not connect to the shared workspace. Check the project, Web build and server settings.",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

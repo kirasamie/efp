@@ -1,4 +1,5 @@
 import { Tool } from "@opencode/schema/tool"
+import { Money } from "@opencode/schema/money"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
 import { Media } from "../media.js"
@@ -48,13 +49,51 @@ export const lenient = <const S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(
     Schema.UndefinedOr(schema).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   )
-/** A billed amount in USD; a malformed or negative one decodes as absent. */
+/** A malformed or negative price is never a confirmed charge. */
 const billedAmount = lenient(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
 
-/** Billing an endpoint reports beside its token usage: `cost` is the USD it charged (OpenRouter, LiteLLM, OpenCode Zen). */
+/** Generic cost defaults to the protocol's USD convention only in the absence of an explicit unit. */
 export const ReportedBilling = Schema.Struct({
   cost: billedAmount,
 })
+
+/** Compatible providers can report a local currency alongside (or instead of) the generic cost. */
+const CurrencyBilling = Schema.Struct({
+  ...ReportedBilling.fields,
+  cost_rub: Schema.optional(Schema.Unknown),
+  cost_usd: Schema.optional(Schema.Unknown),
+  currency: Schema.optional(Schema.Unknown),
+  cost_currency: Schema.optional(Schema.Unknown),
+})
+
+const decodeBilling = Schema.decodeUnknownOption(CurrencyBilling)
+const decodeCharge = Schema.decodeUnknownOption(Money.Charge)
+const currencies = new Set(Intl.supportedValuesOf("currency"))
+
+/** Reject conflicting units instead of silently assigning one amount to another currency. */
+function explicitCharge(bill: typeof CurrencyBilling.Type) {
+  const hints = [
+    bill.cost_rub != null ? "RUB" : undefined,
+    bill.cost_usd != null ? "USD" : undefined,
+    bill.currency,
+    bill.cost_currency,
+  ].filter((value) => value != null)
+  if (hints.length === 0) return
+  const codes = new Set(hints.map((value) => (typeof value === "string" ? value.trim().toUpperCase() : "")))
+  const [currency] = codes
+  if (codes.size !== 1 || !currencies.has(currency)) return null
+  const amount = bill.cost_rub ?? bill.cost_usd ?? bill.cost
+  if (currency === "USD" && amount === undefined) return
+  return Option.getOrNull(decodeCharge({ currency, amount }))
+}
+
+/** The managed chat endpoint accepts ISO-tagged prices. Other protocols retain their own merge rules. */
+export function reportedChatBilling(usage: unknown, frame: unknown) {
+  const bill = Option.getOrUndefined(decodeBilling(usage))
+  const charge = bill && explicitCharge(bill)
+  if (charge === undefined) return reportedBilling(usage, frame)
+  return charge?.currency === "USD" ? { charge, cost: charge.amount } : { charge }
+}
 
 /**
  * GitHub Copilot reports its charge beside usage on the frame that carries it, as `copilot_usage.total_nano_aiu`:
