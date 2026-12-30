@@ -220,7 +220,9 @@ export const Plugin = {
               // A background notification after idle would resume the parent without its active model pin.
               if (delegation) {
                 const role = workerPin ? "Auto worker" : "Manual subagent"
-                yield* sessions.resume(child.id).pipe(
+                const run = sessions.resume(child.id)
+                const wait = workerPin ? SubagentCompletion.awaitAutoWorker(child.id, context.sessionID, run) : run
+                yield* wait.pipe(
                   Effect.onInterrupt(() => sessions.interrupt(child.id)),
                   Effect.mapError(() => new ToolFailure({ message: `${role} did not complete: ${child.id}` })),
                 )

@@ -11,6 +11,27 @@ export const NO_TEXT = "Subagent completed without a text response."
 
 export type RunningBackgroundItem = SessionBackground.OutstandingItem
 
+// A managed Auto worker has a unique child session. Its caller reads the result
+// synchronously. A later independent resume must still get a background report.
+const waiting = new Map<SessionSchema.ID, SessionSchema.ID>()
+
+export function awaitAutoWorker<A, E, R>(
+  child: SessionSchema.ID,
+  parent: SessionSchema.ID,
+  run: Effect.Effect<A, E, R>,
+) {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => waiting.set(child, parent)),
+    () => run,
+    () =>
+      Effect.sync(() => {
+        waiting.delete(child)
+      }),
+  )
+}
+
+export const hasAutoWaiter = (child: SessionSchema.ID, parent: SessionSchema.ID) => waiting.get(child) === parent
+
 /** A Session handle narrow enough for both Session.Service and SessionExecution to deliver a report. */
 export interface SyntheticSession<E = never> {
   readonly synthetic: (input: {
