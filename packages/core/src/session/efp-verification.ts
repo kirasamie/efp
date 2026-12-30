@@ -4,6 +4,7 @@ import { Context, Option, Predicate, Schema } from "effect"
 import type { Tool } from "../tool.js"
 import type { SessionMessage } from "./message.js"
 import { expressionEvidence, inlineReturn } from "./efp-expression.js"
+import * as Handoff from "./efp-handoff.js"
 import * as WorkerEdit from "./efp-worker-edit.js"
 import { isEfpReviewRequest } from "./efp-review.js"
 
@@ -46,6 +47,8 @@ export const stalledInstructions =
   "Two edits of the same text failed without progress. Tools are now disabled. Report the last confirmed result and any unresolved issues. Do not claim the rejected edits changed a file."
 
 type Task = {
+  readonly assignment?: Handoff.Assignment
+  readonly claim?: () => boolean
   readonly decision?: boolean
   readonly onUnverifiedWorker?: () => void
   readonly receipt?: WorkerEdit.Receipt
@@ -59,6 +62,7 @@ export const Current = Context.Reference<Task | undefined>("@opencode/EfpVerific
 })
 
 export type Turn = {
+  readonly source?: Handoff.Source
   readonly requestID: string
   readonly text: string
   readonly worker: boolean
@@ -154,6 +158,7 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
   return {
     text,
     requestID: request.id,
+    source: !worker && text ? Handoff.source(request, messages.slice(end + 1)) : undefined,
     worker,
     reports: new Set<string>(
       messages.flatMap((message) =>
@@ -207,7 +212,12 @@ function remember(known: Set<string>, text: string) {
 }
 
 /** Collect bounded, model-visible evidence. No additional read or cross-session lookup. */
-export function prepare(examples: string, messages: LLMRequest["messages"], receipt?: WorkerEdit.Receipt): Task {
+export function prepare(
+  examples: string,
+  messages: LLMRequest["messages"],
+  receipt?: WorkerEdit.Receipt,
+  source?: Handoff.Source,
+): Task {
   let visible: WorkerEdit.Receipt | undefined
   let bound = false
   let calls = 0
@@ -244,7 +254,12 @@ export function prepare(examples: string, messages: LLMRequest["messages"], rece
         visible = receipt
     }
   }
-  return { examples, signatures, receipt: calls === 1 && results === 1 ? visible : undefined }
+  return {
+    examples,
+    signatures,
+    receipt: calls === 1 && results === 1 ? visible : undefined,
+    assignment: source && Handoff.bind(source, messages, examples),
+  }
 }
 
 const mutations = new Set(["edit", "patch", "write"])

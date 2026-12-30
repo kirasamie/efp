@@ -14,6 +14,7 @@ import { SessionSchema } from "../../session/schema.js"
 import { isEfpReviewRequest } from "../../session/efp-review.js"
 import { StepFailedError } from "../../session/error.js"
 import * as EfpVerification from "../../session/efp-verification.js"
+import { namesFile } from "../../session/efp-worker-edit.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
@@ -179,6 +180,22 @@ export const Plugin = {
                 )
               }
 
+              const task = workerPin ? yield* EfpVerification.Current : undefined
+              const verify = task && !isEfpReviewRequest(input.prompt)
+              const assignment = task?.assignment
+              if (
+                assignment &&
+                (!verify ||
+                  agent.id !== "general" ||
+                  !assignment.prompt ||
+                  !namesFile(input.prompt, assignment.file) ||
+                  !task.claim?.())
+              )
+                return yield* new ToolFailure({
+                  message:
+                    "Cannot bind this worker to the user's target and current source. Check the original request and permitted reads before delegating.",
+                })
+              const brief = assignment?.prompt ?? input.prompt
               const model = override ?? agent.model ?? parent.model
               const child =
                 existing ??
@@ -199,15 +216,13 @@ export const Plugin = {
               // owns the start, so the period cannot run before its boundary is registered.
               yield* context.progress({ sessionID: child.id, status: "running" })
 
-              const task = workerPin ? yield* EfpVerification.Current : undefined
-              const verify = task && !isEfpReviewRequest(input.prompt)
               const accepted = yield* sessions
                 .prompt({
                   sessionID: child.id,
                   text:
                     existing === undefined
-                      ? ["You are a subagent spawned by another session.", input.prompt].join("\n")
-                      : input.prompt,
+                      ? ["You are a subagent spawned by another session.", brief].join("\n")
+                      : brief,
                   efpDelegation: delegation,
                   ...(workerPin ? { metadata: { efpAutoReview: !verify } } : {}),
                   ...(running && !delegation ? {} : { resume: false }),
@@ -223,9 +238,7 @@ export const Plugin = {
                 const role = workerPin ? "Auto worker" : "Manual subagent"
                 const run = sessions.resume(child.id)
                 const line =
-                  verify && existing === undefined
-                    ? EfpVerification.lineWaiter(accepted.id, task, input.prompt)
-                    : undefined
+                  verify && existing === undefined ? EfpVerification.lineWaiter(accepted.id, task, brief) : undefined
                 const wait = workerPin
                   ? SubagentCompletion.awaitAutoWorker(child.id, context.sessionID, run, line)
                   : run
@@ -259,7 +272,7 @@ export const Plugin = {
                   sessionID: child.id,
                   status: "completed" as const,
                   ...(verify
-                    ? EfpVerification.verifyWorker(messages, answer, task, child.id, input.prompt, line?.accepted())
+                    ? EfpVerification.verifyWorker(messages, answer, task, child.id, brief, line?.accepted())
                     : { output: answer }),
                 }
               }

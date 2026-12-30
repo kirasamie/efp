@@ -21,9 +21,9 @@ const scales = new Map([
 ])
 
 /** Accept only a single explicitly selected row in a plain, uniformly scaled table. */
-function table(lines: readonly string[], request: string, params: readonly string[]) {
+function table(lines: readonly string[], request: string, arity?: number) {
   const [header, ...rows] = lines.map((line) => line.slice(line.indexOf(": ") + 2).split(","))
-  if (!header || header.length !== params.length + 1 || !/^[a-zA-Z_]\w*$/.test(header[0])) return
+  if (!header || (arity !== undefined && header.length !== arity + 1) || !/^[a-zA-Z_]\w*$/.test(header[0])) return
   const names: string[] = []
   const units = new Set<string>()
   for (const column of header.slice(1)) {
@@ -36,16 +36,34 @@ function table(lines: readonly string[], request: string, params: readonly strin
   const scale = scales.get(header[1].slice(names[0].length).split("_")[2])
   if (!scale) return
   const keys = new Set(request.match(/[a-zA-Z0-9_][\w-]*/g))
-  const selected: { key: string; values: number[] }[] = []
+  const selected: { key: string; cells: string[]; values: number[] }[] = []
   for (const [key, ...cells] of rows) {
-    if (!/^[\w-]{1,80}$/.test(key) || cells.length !== params.length) return
+    if (!/^[\w-]{1,80}$/.test(key) || cells.length !== names.length) return
     if (!keys.has(key)) continue
     if (!cells.every((v) => /^(?:0|[1-9]\d{0,11})(?:\.\d{1,12})?$/.test(v))) return
-    selected.push({ key, values: cells.map(Number) })
+    selected.push({ key, cells, values: cells.map(Number) })
   }
   if (selected.length !== 1) return
 
   return { names, header, scale, ...selected[0] }
+}
+
+/** A filename, column or arbitrary word must never select a row for another recipient. */
+export function requestedRate(request: string) {
+  const key =
+    /(?:^|\s)(?:тариф(?:а|у|е|ом)?|цены|ставки|tariff|plan|(?:prices?|rates?)(?: for)?)\s+([\w-]{1,80})(?=$|[\s,!?;]|\.(?!\w))/giu
+  const keys = new Set(Array.from(request.matchAll(key), (m) => m[1]))
+  if (keys.size === 1) return [...keys][0]
+}
+
+/** Only the requested numeric record and its units may cross into a worker's brief. */
+export function selectedRates(text: string, path: string, request: string) {
+  const page = snapshot(text)
+  const key = requestedRate(request)
+  if (!key || !page || page.header !== "Read file " + path + ", lines 1-" + page.lines.length) return
+  const row = table(page.lines, key)
+  if (!row || row.names.length > 12 || row.header[0].length > 80) return
+  return [row.header.join(","), [row.key, ...row.cells].join(",")].join("\n")
 }
 
 /** Collect bounded, model-visible textual results only. */
@@ -90,7 +108,7 @@ function align(
     (line) => line.replace(/^\d+: \s*(?:export\s+)?function\s+/, "").replace(/\s/g, "") === signature + "{",
   )
   if (visible.length !== 1) return
-  const previous = table(sources[0].lines, row.key, params)
+  const previous = table(sources[0].lines, row.key, params.length)
   if (!previous || previous.header.join(",") !== row.header.join(",")) return
   const reports = results(history, "subagent")
   if (reports.length !== 1 || reports[0] !== receipt.report) return
@@ -140,7 +158,7 @@ export function rateEvidence(
   })
   if (sources.length !== 1) return null
   const page = snapshot(sources[0].value)
-  const row = page && table(page.lines, request, params)
+  const row = page && table(page.lines, request, params.length)
   if (!row) return null
   const order = align(row, sources[0].path, signature, params, history, file, previous)
   if (!order) return null

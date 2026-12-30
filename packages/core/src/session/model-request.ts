@@ -386,7 +386,7 @@ export const layer = Layer.effect(
       )
       const auto = managed && input.efpAuto && kind === "primary"
       const turn = auto ? input.efpTask : undefined
-      const task = turn ? EfpVerification.prepare(turn.text, messages, turn.receipt) : undefined
+      const task = turn ? EfpVerification.prepare(turn.text, messages, turn.receipt, turn.source) : undefined
       // Never restore a hidden, renamed or narrowed tool. Final, tool-free steps stay tool-free.
       const edit = hooked.get("edit")
       const decision =
@@ -556,6 +556,8 @@ export const layer = Layer.effect(
 
       let confirmed = false
       let unverifiedWorker = false
+      // Parallel subagent tools share this step. Claim before yielding to child creation.
+      let claimed = false
       return {
         event: shaped,
         request,
@@ -603,6 +605,11 @@ export const layer = Layer.effect(
               task && {
                 ...task,
                 decision: !!decision,
+                claim: () => {
+                  if (claimed) return false
+                  claimed = true
+                  return true
+                },
                 onUnverifiedWorker: () => {
                   unverifiedWorker = true
                 },
