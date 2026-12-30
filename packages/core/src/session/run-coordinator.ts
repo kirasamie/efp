@@ -1,6 +1,6 @@
 export * as SessionRunCoordinator from "./run-coordinator.js"
 
-import { Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
+import { type Cause, Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
 import type { Promotable } from "./inbox.js"
 
 /** Serializes execution for each key while allowing different keys to run concurrently. */
@@ -40,7 +40,7 @@ type Execution<E, Reason> = {
   readonly done: Deferred.Deferred<void, E>
   owner?: Fiber.Fiber<void>
   scope: Promotable
-  pendingWake?: Promotable
+  pendingWake?: { readonly scope: Promotable }
   stopping: boolean
   interruptionReason?: Reason
 }
@@ -60,6 +60,8 @@ export const make = <Key, E, Reason = never>(options: {
   readonly drain: (key: Key, force: boolean, scope: Promotable) => Effect.Effect<void, E>
   /** Runs once when a process-local busy period begins, before its first drain. */
   readonly started?: (key: Key) => Effect.Effect<void>
+  /** A failed drain may already have consumed the work behind its coalesced wake. */
+  readonly retryWake?: (key: Key, cause: Cause.Cause<E>, scope: Promotable) => Effect.Effect<boolean>
   /**
    * Runs in the execution fiber for every exit, including interruption, after the final
    * drain and before the execution settles (waiters resolve after it completes).
@@ -75,7 +77,7 @@ export const make = <Key, E, Reason = never>(options: {
         Effect.andThen(
           Effect.suspend(() => {
             if (execution.stopping || execution.pendingWake === undefined) return Effect.void
-            execution.scope = execution.pendingWake
+            execution.scope = execution.pendingWake.scope
             execution.pendingWake = undefined
             // Trampoline so drains that complete synchronously cannot grow the stack.
             return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false)))
@@ -102,6 +104,15 @@ export const make = <Key, E, Reason = never>(options: {
               execution.owner = undefined
             }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
           ),
+          Effect.onExit((exit) =>
+            Effect.gen(function* () {
+              const pending = execution.pendingWake
+              if (!pending || !options.retryWake || Exit.isSuccess(exit) || execution.stopping) return
+              const keep = yield* options.retryWake(key, exit.cause, pending.scope)
+              // A new wake (even with identical scope) or an interrupt wins over this snapshot.
+              if (!keep && execution.pendingWake === pending) execution.pendingWake = undefined
+            }).pipe(Effect.ignoreCause({ log: "Error", message: "Failed to recheck Session wake" })),
+          ),
           Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
           Effect.exit,
           Effect.asVoid,
@@ -113,7 +124,7 @@ export const make = <Key, E, Reason = never>(options: {
     // A doorbell that survives the execution loop (rung after the loop decided to end, or
     // during failure or interruption cleanup) starts a fresh execution for the remaining work.
     const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) => {
-      if (execution.pendingWake) start(key, false, execution.pendingWake)
+      if (execution.pendingWake) start(key, false, execution.pendingWake.scope)
       else executions.delete(key)
       Deferred.doneUnsafe(execution.done, exit)
     }
@@ -137,7 +148,7 @@ export const make = <Key, E, Reason = never>(options: {
         const execution = executions.get(key)
         if (execution !== undefined) {
           // Coalesced wakes keep the widest scope: "input" subsumes "steer".
-          execution.pendingWake = execution.pendingWake === "input" ? "input" : scope
+          execution.pendingWake = { scope: execution.pendingWake?.scope === "input" ? "input" : scope }
           return
         }
         start(key, false, scope)

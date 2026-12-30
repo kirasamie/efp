@@ -7,6 +7,7 @@ import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { StepFailedError } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
@@ -149,6 +150,17 @@ const executionLayer = (childReports: "parent" | "host") => Layer.effect(
           }),
         ),
       drain: (sessionID, force, promotable) => drain(sessionID, { _tag: "Fresh", forced: force }, promotable),
+      retryWake: (sessionID, cause, promotable) => {
+        const error = Cause.squash(cause)
+        if (!(error instanceof StepFailedError) || error.error.type !== "efp.verification-incomplete")
+          return Effect.succeed(true)
+        // Do not publish a second, empty success over a rejected correction. Use the same
+        // eligibility rule as the fresh, unforced runner, including queued controls.
+        const reach = SessionRunner.reach({ _tag: "Fresh", forced: false }, true, promotable)
+        return SessionInbox.boundary(db, sessionID, reach).pipe(
+          Effect.map((next) => next._tag !== "Empty" && next._tag !== "Parked"),
+        )
+      },
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
