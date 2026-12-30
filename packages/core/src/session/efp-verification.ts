@@ -39,6 +39,7 @@ export const stalledInstructions =
 
 type Task = {
   readonly decision?: boolean
+  readonly onUnverifiedWorker?: () => void
   readonly receipt?: WorkerEdit.Receipt
   readonly examples: string
   readonly signatures: ReadonlySet<string>
@@ -261,6 +262,51 @@ export function verifyWrite(
   }
 }
 
+// A pair of rejected identical edits is not a second write. Only finish the worker locally
+// when each retry followed a full read of the saved line and its exact surrounding hunk.
+function savedRetry(messages: readonly SessionMessage.Info[], brief: string) {
+  if (messages.length < 5 || messages.length > 64) return
+  const calls: SessionMessage.AssistantTool[] = []
+  for (const message of messages) {
+    if (message.type !== "assistant" || message.error) return
+    const tools = message.content.filter((part) => part.type === "tool")
+    if (tools.length !== 1 || tools[0].executed) return
+    calls.push(tools[0])
+  }
+  const last = messages.at(-1)
+  if (last?.type !== "assistant" || last.content.some((part) => part.type === "text" && part.text.trim())) return
+  const edit = calls.at(-5)
+  if (edit?.name !== "edit" || edit.state.status !== "completed") return
+  const { path, newString } = edit.state.input
+  if (typeof path !== "string" || typeof newString !== "string" || !WorkerEdit.namesFile(brief, path)) return
+  if (!/^\s*return[ \t]+[\w$+*/(). \t-]+;?$/.test(newString) || newString.length > 512 || /[\r\n]/.test(newString))
+    return
+  if (calls.slice(0, -5).some((part) => part.name !== "read" || part.state.status !== "completed")) return
+  const receipt = WorkerEdit.receipt("", brief, newString, edit, true)
+  if (!receipt?.anchor) return
+  for (const index of [calls.length - 4, calls.length - 2]) {
+    const read = calls[index]
+    const noop = emptyEdit(calls[index + 1])
+    if (noop?.path !== path || noop.text !== newString || read.name !== "read") return
+    const result = read.state
+    if (result.status !== "completed" || result.input.path !== path || result.metadata?.truncated !== false) return
+    const [content] = result.content
+    if (result.content.length !== 1 || content?.type !== "text" || content.text.length > 65536) return
+    const [header, ...lines] = content.text.split("\n")
+    if (header !== "Read file " + path + ", lines 1-" + lines.length) return
+    if (lines.some((line, i) => !line.startsWith(i + 1 + ": "))) return
+    const source = lines.map((line) => line.slice(line.indexOf(": ") + 2)).join("\n")
+    const start = source.indexOf(newString)
+    if (start < 0 || !WorkerEdit.atTarget(receipt, source, newString, { start, end: start + newString.length })) return
+  }
+  return { edit, line: newString.trim(), path }
+}
+
+export function workerCanStop(messages: readonly SessionMessage.Info[], turn: Turn) {
+  const start = messages.findLastIndex((message) => message.type === "user")
+  return turn.worker && turn.stalled && start >= 0 && !!savedRetry(messages.slice(start + 1), turn.text)
+}
+
 /** Summarize only recorded local outcomes. An assistant's assertion alone is not proof of a file change. */
 export function verifyWorker(
   messages: readonly SessionMessage.Info[],
@@ -280,23 +326,40 @@ export function verifyWorker(
   // The built-in edit rejects identical strings before touching the filesystem.
   // Keep the rejection visible alongside the last substantive write, including any failure.
   const latest = writes.findLast((part) => !emptyEdit(part))
+  const retry = savedRetry(messages, brief)
+  // Never recover arbitrary source from the diff. Only relay arithmetic over names and
+  // numbers the parent already supplied, for an explicitly named file and visible signature.
+  const known = new Set((brief + "\n" + task.examples).match(/[a-zA-Z_$][\w$]*|\d+(?:\.\d+)?/g))
+  const relay =
+    retry &&
+    latest === retry.edit &&
+    latest.state.status === "completed" &&
+    WorkerEdit.namesFile(task.examples, retry.path) &&
+    retry.line
+      .slice(6)
+      .match(/[\w$.]+/g)
+      ?.every((token) => known.has(token)) &&
+    inspect(latest.state.metadata?.files, retry.line, task)?.checkedExamples === true
+  if (retry && !relay) task.onUnverifiedWorker?.()
+  const report = relay && retry ? retry.line : answer
   const summary = ["Worker writes completed " + completed.length + "/" + writes.length + "."]
+  if (retry) summary.push("Worker stopped after repeated no-op edits. Verify the saved change before answering.")
   if (latest !== writes.at(-1)) summary.push("Identical replacements rejected.")
   let needsReview = false
   if (latest?.state.status !== "completed") {
     summary.push("Last write unconfirmed. Verify state before retrying.")
   } else {
-    const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, answer, task) : undefined
+    const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, report, task) : undefined
     needsReview = evidence?.needsReview === true
     summary.push(evidence?.text ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
   }
   // A read-back by the worker is a verification, not a second write. edit will still
   // authorize and check the current on-disk revision before declaring a duplicate.
   const applied =
-    latest && writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)
-      ? WorkerEdit.receipt(child, brief, answer, latest, needsReview)
+    latest && (relay || (writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)))
+      ? WorkerEdit.receipt(child, brief, report, latest, needsReview)
       : undefined
-  const output = answer + marker + summary.join(" ")
+  const output = report + marker + summary.join(" ")
   return {
     output,
     ...(applied

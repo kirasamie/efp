@@ -371,11 +371,13 @@ export const make = Effect.gen(function* () {
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
         // A rejected conditional edit cannot be converted into a successful free-text reply.
-        if (review && !review.confirmed() && !interrupted && !publisher.record().failure) {
+        const unverifiedWorker = input.prepared.efpUnverifiedWorker?.()
+        if (((review && !review.confirmed()) || unverifiedWorker) && !interrupted && !publisher.record().failure) {
           yield* publisher.failAssistant({
             type: "efp.verification-incomplete",
-            message:
-              "Auto could not verify the correction. The discrepancy remains unresolved. Check the latest file and tool result.",
+            message: unverifiedWorker
+              ? "The worker saved an edit but stopped after repeated no-op attempts. Auto could not verify the result."
+              : "Auto could not verify the correction. The discrepancy remains unresolved. Check the latest file and tool result.",
           })
         }
 

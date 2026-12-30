@@ -65,7 +65,12 @@ function hunkAnchor(patch: string) {
 }
 
 /** Called after authorization on the very snapshot used to compute the preview. */
-export function atTarget(receipt: Receipt, source: string, old: string, match: { start: number; end: number }) {
+export function atTarget(
+  receipt: Pick<Receipt, "anchor" | "expressionOnly">,
+  source: string,
+  old: string,
+  match: { start: number; end: number },
+) {
   if (!receipt.anchor || source.slice(match.start, match.end) !== old) return false
   const text = old.trim()
   // Expression-only edits must preserve both delimiters of the return statement.
@@ -177,7 +182,7 @@ export function matches(receipt: Receipt, path: string, target: string) {
 }
 
 /** A suffix of another path does not identify a file in the user's request. */
-function namesFile(request: string, path: string) {
+export function namesFile(request: string, path: string) {
   if (!path || path.trim() !== path || /[\u0000-\u001f]/.test(path)) return false
   // Quoted names may contain whitespace. Never treat a word inside them as a separate path.
   const tokens = /"([^"\r\n]*)"|'([^'\r\n]*)'|\x60([^\x60\r\n]*)\x60|«([^»\r\n]*)»|[^\s"'\x60«»]+/g

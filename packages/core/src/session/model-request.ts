@@ -78,6 +78,7 @@ export interface Prepared<Event = SessionRequest> {
   readonly request: LLMRequest
   /** One local conditional edit, delayed until the complete model response is known. */
   readonly efpDecision?: Decision.Binding
+  readonly efpUnverifiedWorker?: () => boolean
   readonly options: StreamOptions
   /** True once a managed request may have incurred a charge, even if its buffered response never arrives. */
   readonly mayHaveCharged?: () => boolean
@@ -537,6 +538,7 @@ export const layer = Layer.effect(
           : undefined
 
       let confirmed = false
+      let unverifiedWorker = false
       return {
         event: shaped,
         request,
@@ -546,6 +548,7 @@ export const layer = Layer.effect(
               confirmed: () => confirmed,
             }
           : undefined,
+        efpUnverifiedWorker: () => unverifiedWorker,
         mayHaveCharged: () => sent,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
@@ -570,7 +573,16 @@ export const layer = Layer.effect(
               allowed: resolved.allowed,
             })
           }).pipe(
-            Effect.provideService(EfpVerification.Current, task && decision ? { ...task, decision: true } : task),
+            Effect.provideService(
+              EfpVerification.Current,
+              task && {
+                ...task,
+                decision: !!decision,
+                onUnverifiedWorker: () => {
+                  unverifiedWorker = true
+                },
+              },
+            ),
             Effect.map((outcome) => {
               if (!task) return outcome
               const name = hooked.get(call.call.name)?.name ?? call.call.name
