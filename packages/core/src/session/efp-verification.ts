@@ -9,30 +9,29 @@ import { isEfpReviewRequest } from "./efp-review.js"
 
 /** Auto checks are evidence for the next ordinary step, never authority to run tools. */
 export const instructions = [
-  "EFP Auto verification. Check the actual change and an edge case. For overlapping quantities, count each part once at its own rate. Normalize units first. Verify scale against one whole unit.",
-  "Fix a demonstrated error within permissions, then recheck. Stop after two failed corrections and report unresolved issues. Never bypass a denial, run forbidden commands or repeat an uncertain write.",
+  "EFP Auto verification. Compare the saved change with the original requirements and an edge case. Distinguish an included part from a free one. For overlapping quantities, separate the ordinary remainder from the subset and apply each rule once. Verify scale against one whole unit.",
+  "Fix a demonstrated error within permissions, then recheck the saved change. Stop after two failed corrections and report unresolved issues. Never bypass a denial, run forbidden commands or repeat an uncertain write.",
 ].join(" ")
 
 export const leadInstructions = [
-  "Delegate the change itself, not a suggestion. Give the worker exact constraints, units, and any allowed example calls verbatim. Request the declaration and saved line.",
-  "Preserve the user's rules and exceptions in the brief, including each distinct rate. Let the worker derive the solution independently. Do not prescribe an unverified formula or discard a condition because two quantities overlap.",
-  "A worker writes directly to the shared project. Review its result. If correct, answer immediately without tools. Never apply the worker's patch a second time.",
-  "Compute the requested answers independently for each version, respecting the requested format. Do not copy previous claims.",
+  "Delegate implementation. Quote the user's operative requirements and examples verbatim in their language. Include observed values and units, without giving the worker a proposed solution or telling it which inputs to discard.",
+  "When a rule changes, preserve all categories the user still requires. Removing an overlap must not erase the contribution of the included category. Ask for the exact saved line with its declaration when allowed.",
+  "Review the worker's actual change. Do not copy it to the file again. If correct, finish immediately without using tools. Review evidence is about the current file. Use the original evidence for historical comparisons. Give the requested answer with exact units and format.",
 ].join(" ")
 
 export const reviewInstructions = [
-  "This is an independent review of what the worker has ALREADY saved. Older versions in the conversation are not the current target. The last observed result triggered this review. A correction must change that behavior.",
-  "If a total includes a differently valued component, separate the ordinary remainder by subtracting that component from the total. Value the remainder and the component separately. Check the extremes of no overlap and complete overlap. Inclusion never makes a differently valued component free.",
-  "Use edit_review once. Supply a check, a decision, and the proposed arithmetic expression for correct. The target is already bound. No path, statements or previous code. Respect restrictions on further reads. Choose keep only for a deliberate exception, or unresolved if evidence is missing. Verify the saved result before answering.",
+  "Independently derive the expression that satisfies the latest request. This view intentionally excludes previous proposals, their computed answers and the worker's interpretation. Use original requirements and current sources. Check only the current change here. Historical comparisons belong to the final answer.",
+  "Reconcile all categories and units before deciding. With overlapping quantities, partition the total into disjoint parts. Value each part under its own rule. Compare two boundary cases with the total held fixed, the subset empty and the subset filling the whole total. An included item still has its own value.",
+  "The runtime has bound the file and range. Use edit_review once, with an independent check and a decision. For correct, give the arithmetic expression only, with the original parameter names. No path, statement, markup or previous code. For keep, cite the user's explicit exception. Otherwise choose unresolved.",
 ].join(" ")
 
 export const correctionOnly =
   "The worker already saved its reported change. Edit only to correct a specific verified defect. Do not target pre-edit text."
 
 export const workerInstructions = [
-  "Preserve names from the source even if the brief uses different terms. Make the smallest requested change. For one expression use values directly.",
-  "A successful write is already applied. Check the change. If correct, finish immediately. Never confirm by editing, or replace text with itself.",
-  "Return the exact saved lines, including the function declaration when allowed. Do not paraphrase code.",
+  "Read the target before editing. Derive the solution from the requirements and source. Test boundary cases. A category included in a total can still have a distinct value. Preserve the contribution of each required input. Resolve any conflict with the original instructions in favor of those instructions.",
+  "Make the smallest requested change. Inspect the result of your write. Never edit again to confirm a successful write. Correct only a demonstrated defect.",
+  "Report the exact function declaration and saved line when permitted. Do not paraphrase code.",
 ].join(" ")
 
 export const stalledInstructions =
@@ -51,11 +50,13 @@ export const Current = Context.Reference<Task | undefined>("@opencode/EfpVerific
 })
 
 export type Turn = {
+  readonly requestID: string
   readonly text: string
   readonly worker: boolean
   readonly stalled: boolean
   readonly duplicate: boolean
   readonly stoppedReview: boolean
+  readonly reports: ReadonlySet<string>
   readonly receipt?: WorkerEdit.Receipt
 }
 
@@ -132,7 +133,13 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
     )
   return {
     text,
+    requestID: request.id,
     worker,
+    reports: new Set<string>(
+      messages.flatMap((message) =>
+        message.type === "synthetic" && message.metadata?.source === "subagent" ? [message.id] : [],
+      ),
+    ),
     stoppedReview: !!review && WorkerEdit.recent(messages, messages.length - 1)?.needsReview === true,
     stalled: repeatedFailedEdit(messages),
     duplicate: !worker && WorkerEdit.skipped(messages),
@@ -239,16 +246,19 @@ export function verifyWrite(
   input: unknown,
   result: Tool.NormalizedResult,
   task: Task,
-): Tool.NormalizedResult {
-  if (!mutations.has(name) || result.content.length !== 1) return result
+): { output: Tool.NormalizedResult; verified: boolean } {
+  if (!mutations.has(name) || result.content.length !== 1) return { output: result, verified: false }
   const part = result.content[0]
-  if (part.type !== "text") return result
+  if (part.type !== "text") return { output: result, verified: false }
   const proof =
     name === "edit" && Predicate.isObject(input) && typeof input.newString === "string"
       ? inspect(result.metadata?.files, input.newString, task)
       : undefined
   const check = proof?.text ?? "Saved. Check against the task. If correct, finish without editing again."
-  return { ...result, content: [{ ...part, text: part.text + marker + check }] }
+  return {
+    output: { ...result, content: [{ ...part, text: part.text + marker + check }] },
+    verified: proof?.checkedExamples === true && !proof.needsReview,
+  }
 }
 
 /** Summarize only recorded local outcomes. An assistant's assertion alone is not proof of a file change. */

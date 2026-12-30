@@ -1,63 +1,76 @@
-import { AssistantMessage, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
+import { AssistantMessage, ToolMessage, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import { Predicate } from "effect"
 import { expressionEvidence, numericReplacement } from "./efp-expression.js"
 import { matches, target, type Receipt } from "./efp-worker-edit.js"
 
 /** A wire name disambiguates this one request from ordinary edits in the history. */
 export const wireName = "edit_review"
-const omitted =
-  "Unverified delegation omitted for independent review. Use the original user request and observed source data."
 
-/** Omit the lead's proposed solution only from this review, never from the stored turn. */
-export function independentView(messages: LLMRequest["messages"], receipt: Receipt, request: string) {
-  if (!request) return messages
+/**
+ * Independent proposal, for this request only. Keep the user's constraints and
+ * the complete read pairs from this turn. Never reuse an assistant's draft or
+ * the synthetic copy of the worker result as evidence of the intended behavior.
+ */
+export function independentView(
+  messages: LLMRequest["messages"],
+  request: string,
+  requestID: string,
+  reports: ReadonlySet<string>,
+) {
   const from = messages.findLastIndex(
-    (message) => message.role === "user" && message.content.some((p) => p.type === "text" && p.text.includes(request)),
+    (message) =>
+      message.role === "user" &&
+      message.id === requestID &&
+      request.length > 0 &&
+      message.content.some((p) => p.type === "text" && p.text.includes(request)),
   )
-  if (from < 0) return messages
-  const index = messages.findLastIndex((message) => message.role === "assistant")
-  const message = messages[index]
-  if (index <= from || message.role !== "assistant" || message.id !== receipt.messageID || message.providerMetadata)
-    return messages
-  const calls = message.content.filter((part) => part.type === "tool-call")
-  if (calls.length !== 1) return messages
-  const call = calls[0]
-  if (
-    call.name !== "subagent" ||
-    call.id !== receipt.callID ||
-    call.providerExecuted ||
-    call.namespace ||
-    call.providerMetadata
-  )
-    return messages
-  const input = call.input
-  if (!Predicate.isObject(input) || Array.isArray(input) || typeof input.prompt !== "string") return messages
-  const content = message.content.map((part) =>
-    part === call
-      ? {
-          ...call,
-          input: {
-            ...input,
-            prompt: omitted,
-            ...(typeof input.description === "string" ? { description: omitted } : {}),
-          },
-        }
-      : part,
-  )
-  return messages.map((entry, i) => (i === index ? new AssistantMessage({ ...message, content }) : entry))
+  const view: LLMRequest["messages"][number][] = []
+  const pending = new Set<string>()
+  let complete = from >= 0
+  for (const [i, message] of messages.entries()) {
+    if (message.role !== "tool" && pending.size) {
+      complete = false
+      pending.clear()
+    }
+    if (message.role === "system" || message.role === "user") {
+      if (message.role !== "user" || !message.id || !reports.has(message.id)) view.push(message)
+      continue
+    }
+    if (from < 0 || i <= from) continue
+    if (message.role === "assistant") {
+      const calls = message.content
+        .filter((part) => part.type === "tool-call")
+        .filter((part) => part.name === "read" && !part.providerExecuted && !part.namespace)
+      if (!calls.length) continue
+      for (const call of calls) {
+        if (pending.has(call.id)) complete = false
+        pending.add(call.id)
+      }
+      view.push(new AssistantMessage({ ...message, content: calls }))
+      continue
+    }
+    const results = message.content.filter((part) => part.name === "read" && !part.providerExecuted && !part.namespace)
+    if (!results.length) continue
+    for (const part of results) {
+      if (!pending.delete(part.id) || part.result.type !== "text") complete = false
+    }
+    view.push(new ToolMessage({ ...message, content: results }))
+  }
+  return { messages: view, complete: complete && !pending.size }
 }
 
 /** One conditional edit, with an explicit way to abstain. No new tool or file authority. */
 export const description =
-  "Resolve the discrepancy in the LAST saved return expression. The file and range are already bound. Derive a replacement independently from the latest user rules and source values. Treat older assistant claims as unverified. Only correct requests a write."
+  "Perform one independent review of the current rule. Compute a replacement from the source values and user requirements, avoiding any assumption about what the worker wrote. Only correct requests a write."
 
+/** No path or original code is accepted from a reviewer. */
 export const inputSchema = {
   type: "object",
   properties: {
     check: {
       type: "string",
       description:
-        "State the applicable rule and the expected value at a boundary. If the subset fills the entire total, which rate applies?",
+        "Give the expected behavior at both boundaries. Identify how changing the previously omitted input alone changes the result, with units.",
     },
     decision: {
       type: "string",
@@ -68,7 +81,7 @@ export const inputSchema = {
     expression: {
       type: "string",
       description:
-        "For correct, supply a NEW arithmetic expression with the required inputs, units and current values. No return keyword, path, semicolon or markup. For keep or unresolved use an empty string.",
+        "For correct, return the whole arithmetic expression using every required input at its applicable value. Preserve units. No return keyword, path, semicolon or markup. Otherwise use an empty string.",
     },
     exception: {
       type: "string",
@@ -94,23 +107,19 @@ function declaration(receipt: Receipt, signatures: ReadonlySet<string>) {
   return { signature, missing }
 }
 
+/** Carry forward only a previously visible signature, even for value-only discrepancies. */
 export function describe(receipt: Receipt, signatures: ReadonlySet<string>) {
   const info = declaration(receipt, signatures)
-  if (!info?.missing.length) return description
-  return (
-    description +
-    " Visible signature: " +
-    info.signature +
-    ". Current expression ignores: " +
-    info.missing.join(", ") +
-    "."
-  )
+  if (!info) return description
+  const label = description + " Visible signature: " + info.signature + "."
+  return info.missing.length ? label + " Current expression ignores: " + info.missing.join(", ") + "." : label
 }
 
 const reportedFields = new Set(["check", "decision", "exception", "path", "oldString", "newString"])
 
 export type Binding = {
   readonly target?: ReturnType<typeof target>
+  readonly confirmed: () => boolean
 }
 
 /** Only an arithmetic expression comes from the model. The checked receipt supplies the rest. */
@@ -174,7 +183,8 @@ export function decide(receipt: Receipt, request: string, signatures: ReadonlySe
   )
     return { error: invalid }
   if (x.decision === "unresolved") return { error: unresolved }
-  if (x.decision === "keep") return { error: exception(receipt, request, signatures, x.exception) ? kept : unresolved }
+  if (x.decision === "keep")
+    return exception(receipt, request, signatures, x.exception) ? { error: kept, kept: true } : { error: unresolved }
   const { path, oldString, newString } = x
   if (
     x.decision !== "correct" ||

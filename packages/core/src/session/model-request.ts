@@ -411,7 +411,10 @@ export const layer = Layer.effect(
             ...(turn.stalled ? [SystemPart.make(EfpVerification.stalledInstructions)] : []),
           ]
         : shaped.system
-      const view = decision ? Decision.independentView(messages, decision.receipt, decision.request) : messages
+      const view =
+        decision && turn
+          ? Decision.independentView(messages, decision.request, turn.requestID, turn.reports)
+          : undefined
       const base = ai.request({
         model: model.model,
         http: {
@@ -432,7 +435,7 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
-        messages: auto ? compactRepeatedReads(view) : view,
+        messages: auto ? compactRepeatedReads(view?.messages ?? messages) : messages,
         tools: decision
           ? [
               {
@@ -533,10 +536,16 @@ export const layer = Layer.effect(
             )
           : undefined
 
+      let confirmed = false
       return {
         event: shaped,
         request,
-        efpDecision: decision ? { target: reviewTarget(decision.receipt, decision.request) } : undefined,
+        efpDecision: decision
+          ? {
+              target: view?.complete ? reviewTarget(decision.receipt, decision.request) : undefined,
+              confirmed: () => confirmed,
+            }
+          : undefined,
         mayHaveCharged: () => sent,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
@@ -548,8 +557,12 @@ export const layer = Layer.effect(
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           Effect.suspend(() => {
             if (!decision) return tools.execute({ ...call, definitions: available })
+            if (!view?.complete) return Effect.fail(new Tool.Error({ message: Decision.invalid }))
             const resolved = Decision.decide(decision.receipt, decision.request, decision.signatures, call.call)
-            if (resolved.error !== undefined) return Effect.fail(new Tool.Error({ message: resolved.error }))
+            if (resolved.error !== undefined) {
+              confirmed = resolved.kept === true
+              return Effect.fail(new Tool.Error({ message: resolved.error }))
+            }
             return tools.execute({
               ...call,
               call: { ...call.call, input: resolved.input },
@@ -561,7 +574,9 @@ export const layer = Layer.effect(
             Effect.map((outcome) => {
               if (!task) return outcome
               const name = hooked.get(call.call.name)?.name ?? call.call.name
-              return EfpVerification.verifyWrite(name, call.call.input, outcome, task)
+              const checked = EfpVerification.verifyWrite(name, call.call.input, outcome, task)
+              if (decision) confirmed = checked.verified
+              return checked.output
             }),
             Effect.catchCauseFilter(
               (cause) => {

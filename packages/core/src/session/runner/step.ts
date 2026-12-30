@@ -370,6 +370,14 @@ export const make = Effect.gen(function* () {
               : undefined
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
+        // A rejected conditional edit cannot be converted into a successful free-text reply.
+        if (review && !review.confirmed() && !interrupted && !publisher.record().failure) {
+          yield* publisher.failAssistant({
+            type: "efp.verification-incomplete",
+            message:
+              "Auto could not verify the correction. The discrepancy remains unresolved. Check the latest file and tool result.",
+          })
+        }
 
         // Parsers may leave unfinished calls without an execution event.
         if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
