@@ -17,6 +17,7 @@ export type RunningBackgroundItem = SessionBackground.OutstandingItem
 type PendingLine = {
   readonly request: string
   readonly ready: (messages: readonly SessionMessage.Info[]) => boolean
+  readonly reportOnly: () => boolean
   readonly prepare: (messages: readonly SessionMessage.Info[]) => ((call: ToolCall) => ToolCall) | undefined
 }
 const waiting = new Map<SessionSchema.ID, { parent: SessionSchema.ID; line?: PendingLine }>()

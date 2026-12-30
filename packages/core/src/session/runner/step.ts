@@ -399,7 +399,7 @@ export const make = Effect.gen(function* () {
         ) {
           yield* publisher.failAssistant({
             type: "efp.verification-incomplete",
-            message: "The lead did not provide a complete final answer. Check the saved change and usage.",
+              message: "The agent did not provide a complete final answer. Check the saved change and usage.",
           })
         }
 

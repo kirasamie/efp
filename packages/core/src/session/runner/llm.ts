@@ -321,7 +321,7 @@ const layer = Layer.effect(
               ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
               : transcript.messages,
             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached ? "none" : undefined,
+            toolChoice: stepLimitReached || line?.reportOnly() ? "none" : undefined,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -331,7 +331,8 @@ const layer = Layer.effect(
             // so they keep only what they use.
             Effect.map((prepared) => ({
               request: prepared.request,
-              efpFinal: prepared.efpFinal,
+              // A truncated report must fail here, before output-limit recovery can reopen the worker's tools.
+              efpFinal: prepared.efpFinal || line?.reportOnly(),
               efpDecision: prepared.efpDecision,
               efpUnverifiedWorker: prepared.efpUnverifiedWorker,
               options: prepared.options,

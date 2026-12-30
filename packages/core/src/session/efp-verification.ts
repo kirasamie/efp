@@ -15,7 +15,8 @@ export const instructions = [
 
 export const leadInstructions = [
   "Delegate implementation. Quote the user's operative requirements and examples verbatim in their language. Include observed values and units, without giving the worker a proposed solution or telling it which inputs to discard.",
-  "When a rule changes, preserve all categories the user still requires. Removing an overlap must not erase the contribution of the included category. Ask for the exact saved line with its declaration when allowed.",
+  "For a delegated numeric example, establish the exact function declaration before editing. Use a permitted initial read before delegation or ask the worker for the declaration with the saved line when allowed. Never invent or rename inputs. Do not restrict the report to just a line unless the user requires it.",
+  "When a rule changes, preserve all categories the user still requires. Removing an overlap must not erase the contribution of the included category.",
   "Review the worker's actual change. Do not copy it to the file again. If correct, finish immediately without using tools. Review evidence is about the current file. Use the original evidence for historical comparisons. Give the requested answer with exact units and format.",
 ].join(" ")
 
@@ -30,7 +31,7 @@ export const correctionOnly =
 
 export const workerInstructions = [
   "Read the target before editing. Derive the solution from the requirements and source. Test boundary cases. A category included in a total can still have a distinct value. Preserve the contribution of each required input. Resolve any conflict with the original instructions in favor of those instructions.",
-  "Make the smallest requested change. Inspect the result of your write. Never edit again to confirm a successful write. Correct only a demonstrated defect.",
+  "Make the smallest requested change. Preserve the declaration and guards when editing a return expression. An unused argument is a reason to check the formula, never permission to delete the argument. Never edit again to confirm a successful write.",
   "Report the exact function declaration and saved line when permitted. Do not paraphrase code.",
 ].join(" ")
 
@@ -312,20 +313,26 @@ function singleTarget(task: Task, brief: string, path: string) {
     const targets = text.match(/[\w/-]+\.[a-z][\w-]{0,15}\b(?!\s*\()/gi) ?? []
     for (const file of new Set(targets)) {
       if (file === path) continue
-      const prefixes = task.examples
-        .split(file)
-        .slice(0, -1)
-        .map((part) => part.slice(-80))
-      if (!prefixes.some((part) => /(?:прочита(?:й|ть)|читай|\bread)\s+(?:the\s+)?$/iu.test(part))) return
-      if (
-        text
-          .split(file)
-          .slice(0, -1)
-          .some((part) =>
-            /(?:создай|обнови|измени|сохрани|запиши|update|edit|write|create)\s+(?:the\s+)?$/iu.test(part),
+      const read = /(?:^|\s)(?:прочита(?:й|ть)|читай|read)\s+(?:the\s+)?$/iu
+      const prefixes = task.examples.split(file).slice(0, -1)
+      if (!prefixes.some((part) => read.test(part))) return false
+      // An earlier read must not excuse a later request to change the same file.
+      const mentions = text.split(file)
+      for (const [index, prefix] of mentions.slice(0, -1).entries()) {
+        if (read.test(prefix)) continue
+        if (/(?:^|[.!?\n])\s*я (?:также )?(?:изменил[аи]?|обновил[аи]?) [^.!?\n]{0,40} в $/iu.test(prefix)) continue
+        const suffix = mentions[index + 1]
+        if (text === brief && /\s(?:из|from) $/iu.test(prefix) && /^[.:](?:\s|$)/.test(suffix)) continue
+        if (
+          text === brief &&
+          /(?:^|[.!?\n])\s*в файле $/iu.test(prefix) &&
+          /^\s+(?:найден[аоы]?|указан[аоы]?|для [\p{L}\d_-]+ (?:[\p{L}\d_-]+ )?(?:актуальн|текущ)[а-я]+)\s/iu.test(
+            suffix,
           )
-      )
-        return
+        )
+          continue
+        return false
+      }
     }
   }
   return true
@@ -435,25 +442,32 @@ function savedLine(messages: readonly SessionMessage.Info[], task: Task, brief: 
       ?.every((token) => known.has(token))
   )
     return
-  if (!inspect(edit.state.metadata?.files, line, task)?.checkedExamples) return
-  return line
+  const evidence = inspect(edit.state.metadata?.files, line, task)
+  if (evidence) return { line, checked: evidence.checkedExamples === true }
 }
 
 /** A steer, a new worker or any intervening operation invalidates the narrow completion rule. */
 export function lineWaiter(request: string, task: Task, brief: string) {
   if (!lineRequest(task.examples)) return
   let accepted: string | undefined
+  let reportOnly = false
   return {
     request,
     accepted: () => accepted,
+    reportOnly: () => reportOnly,
     prepare: (messages: readonly SessionMessage.Info[]) => prepareLine(messages, request, task, brief),
     ready(messages: readonly SessionMessage.Info[]) {
+      // Keep the write barrier through retries and compaction in this exact child turn.
+      if (reportOnly) return false
       const start = messages.findLastIndex((message) => message.type === "user")
       accepted = undefined
-      if (start < 0 || messages[start].id !== request || !savedLine(messages.slice(start + 1), task, brief))
-        return false
+      if (start < 0 || messages[start].id !== request) return false
+      const saved = savedLine(messages.slice(start + 1), task, brief)
+      if (!saved) return false
       accepted = messages[start + 2].id
-      return true
+      // Only the worker may supply missing context, through its normal answer. Never infer it from the patch.
+      reportOnly = !saved.checked
+      return saved.checked
     },
   }
 }
@@ -518,7 +532,10 @@ export function verifyWorker(
       : [],
   )
   const writes = calls.filter((part) => mutations.has(part.name))
-  if (!writes.length) return { output: answer }
+  if (!writes.length) {
+    if (acceptedLine) task.onUnverifiedWorker?.()
+    return { output: answer }
+  }
   const completed = writes.filter((part) => part.state.status === "completed")
   // The built-in edit rejects identical strings before touching the filesystem.
   // Keep the rejection visible alongside the last substantive write, including any failure.
@@ -538,11 +555,20 @@ export function verifyWorker(
       ?.every((token) => known.has(token)) &&
     inspect(latest.state.metadata?.files, retry.line, task)?.checkedExamples === true
   if (retry && !relay) task.onUnverifiedWorker?.()
-  const immediate = acceptedLine && messages.at(-1)?.id === acceptedLine ? savedLine(messages, task, brief) : undefined
-  if (acceptedLine && !immediate) task.onUnverifiedWorker?.()
+  const saved = acceptedLine && messages[1]?.id === acceptedLine ? savedLine(messages.slice(0, 2), task, brief) : undefined
+  const immediate = saved?.checked && messages.length === 2 ? saved.line : undefined
+  const last = messages.at(-1)
+  // A report-only turn can supply its own declaration, but cannot make another tool call.
+  const reported =
+    saved &&
+    !saved.checked &&
+    messages.length === 3 &&
+    last?.type === "assistant" &&
+    !last.error &&
+    !last.content.some((part) => part.type === "tool") &&
+    answer.split("\n").some((text) => text.trim() === saved.line)
   const report = immediate ?? (relay && retry ? retry.line : answer)
   const summary = ["Worker writes completed " + completed.length + "/" + writes.length + "."]
-  if (immediate) summary.push("Requested line saved. Check it against the original request.")
   if (retry) summary.push("Worker stopped after repeated no-op edits. Verify the saved change before answering.")
   if (latest !== writes.at(-1)) summary.push("Identical replacements rejected.")
   let needsReview = false
@@ -550,6 +576,13 @@ export function verifyWorker(
     summary.push("Last write unconfirmed. Verify state before retrying.")
   } else {
     const evidence = latest.name === "edit" ? inspect(latest.state.metadata?.files, report, task) : undefined
+    if (acceptedLine) {
+      if ((immediate || reported) && evidence?.checkedExamples) {
+        summary.push("Requested line saved. Check it against the original request.")
+      } else {
+        task.onUnverifiedWorker?.()
+      }
+    }
     needsReview = evidence?.needsReview === true
     summary.push(evidence?.text ?? "Check the reported change. Exact content unverified. Never guess replacement text.")
   }
@@ -559,6 +592,7 @@ export function verifyWorker(
     latest && (relay || (writes.length === 1 && WorkerEdit.onlyReadBack(calls, latest)))
       ? WorkerEdit.receipt(child, brief, report, latest, needsReview)
       : undefined
+  if (acceptedLine && !applied) task.onUnverifiedWorker?.()
   const output = report + marker + summary.join(" ")
   return {
     output,
