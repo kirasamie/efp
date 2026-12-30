@@ -117,12 +117,13 @@ export function protocol(
   request: string,
   signatures: ReadonlySet<string>,
   view: ReturnType<typeof independentView>,
+  previous?: Receipt,
 ) {
   const info = declaration(receipt, signatures)
   if (!info || !view.complete) return { description, inputSchema, rates: null }
   const label = description + " Visible signature: " + info.signature + "."
   const text = info.missing.length ? label + " Current expression ignores: " + info.missing.join(", ") + "." : label
-  const rates = rateEvidence(request, info.signature, info.params, view.messages, view.history, receipt.file)
+  const rates = rateEvidence(request, info.signature, info.params, view.messages, view.history, receipt.file, previous)
   if (!rates) return { description: text, inputSchema, rates }
   const { params, total, part, scale } = rates
   const unitResults = {

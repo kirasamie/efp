@@ -1,7 +1,7 @@
 import type { LLMRequest } from "@opencode/ai/effect"
 import { unitValues } from "./efp-expression.js"
 import { snapshot } from "./efp-read-context.js"
-import { namesFile } from "./efp-worker-edit.js"
+import { matches, namesFile, type Receipt } from "./efp-worker-edit.js"
 
 /** Extra evidence can veto a proposed correction, never select a file or authorize a write. */
 export type Rates = {
@@ -76,10 +76,11 @@ function align(
   params: readonly string[],
   history: LLMRequest["messages"],
   file?: string,
+  receipt?: Receipt,
 ) {
   const order = params.map((p) => row.names.indexOf(p))
   if (!order.includes(-1)) return order
-  if (!file || history.length > 24) return
+  if (!file || !receipt || receipt.needsReview || receipt.expressionOnly || history.length > 24) return
   const pages = results(history, "read").map(snapshot)
   const sources = pages.filter((page) => page?.header.startsWith("Read file " + path + ", lines "))
   const declarations = pages.filter((page) => page?.header.startsWith("Read file " + file + ", lines "))
@@ -91,9 +92,10 @@ function align(
   const previous = table(sources[0].lines, row.key, params)
   if (!previous || previous.header.join(",") !== row.header.join(",")) return
   const reports = results(history, "subagent")
-  if (reports.length !== 1) return
+  if (reports.length !== 1 || reports[0] !== receipt.report) return
   const [line, note] = reports[0].split("\n\n[EFP check] ")
   if (
+    !matches(receipt, file, line) ||
     !note?.startsWith("Worker writes completed 1/1.") ||
     !note.includes("Static return expression only. " + signature.split("(")[0] + "(")
   )
@@ -120,6 +122,7 @@ export function rateEvidence(
   messages: LLMRequest["messages"],
   history: LLMRequest["messages"],
   file?: string,
+  previous?: Receipt,
 ) {
   const relation =
     /(?<![\w$.])([a-zA-Z_$][\w$]*)\s+(?:(?:already|уже)\s+)?(?:includes|contains|включает)\s+([a-zA-Z_$][\w$]*)(?![\w$]|\.\w)/giu
@@ -138,7 +141,7 @@ export function rateEvidence(
   const page = snapshot(sources[0].value)
   const row = page && table(page.lines, request, params)
   if (!row) return null
-  const order = align(row, sources[0].path, signature, params, history, file)
+  const order = align(row, sources[0].path, signature, params, history, file, previous)
   if (!order) return null
   const prices = order.map((column) => row.values[column])
   return { params, total, part, scale: row.scale, prices }

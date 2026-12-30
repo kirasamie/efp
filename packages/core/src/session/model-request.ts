@@ -425,8 +425,12 @@ export const layer = Layer.effect(
         decision && turn
           ? Decision.independentView(messages, decision.request, turn.requestID, turn.reports)
           : undefined
+      const previous =
+        view && turn?.previous ? EfpVerification.prepare("", view.history, turn.previous).receipt : undefined
       const protocol =
-        decision && view ? Decision.protocol(decision.receipt, decision.request, decision.signatures, view) : undefined
+        decision && view
+          ? Decision.protocol(decision.receipt, decision.request, decision.signatures, view, previous)
+          : undefined
       const lineFinal =
         !!turn?.answeredReview || (!!task && input.toolChoice === undefined && EfpVerification.lineDelivered(task))
       const base = ai.request({

@@ -68,6 +68,7 @@ export type Turn = {
   readonly answeredReview: boolean
   readonly reports: ReadonlySet<string>
   readonly receipt?: WorkerEdit.Receipt
+  readonly previous?: WorkerEdit.Receipt
 }
 
 function emptyEdit(tool: SessionMessage.AssistantTool) {
@@ -141,6 +142,15 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
         part.state.status === "error" &&
         part.state.metadata?.efpDecision === true,
     )
+  const receipt = worker ? undefined : WorkerEdit.recent(messages)
+  // Look back at most one visible user turn for an earlier worker receipt. Never use a later draft.
+  const end = messages.lastIndexOf(request)
+  const prior = receipt?.needsReview ? messages.slice(Math.max(0, end - 24), end) : []
+  const start = prior.findLastIndex((message) => message.type === "user")
+  const owner = prior.findLastIndex(
+    (message) =>
+      message.type === "assistant" && message.content.some((p) => p.type === "tool" && p.name === "subagent"),
+  )
   return {
     text,
     requestID: request.id,
@@ -166,7 +176,8 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
       WorkerEdit.recent(messages, messages.length - 1)?.needsReview === true,
     stalled: repeatedFailedEdit(messages),
     duplicate: !worker && WorkerEdit.skipped(messages),
-    receipt: worker ? undefined : WorkerEdit.recent(messages),
+    receipt,
+    previous: start >= 0 && owner > start ? WorkerEdit.recent(prior, owner + 1) : undefined,
   } satisfies Turn
 }
 
