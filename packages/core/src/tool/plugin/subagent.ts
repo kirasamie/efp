@@ -12,6 +12,7 @@ import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { isEfpReviewRequest } from "../../session/efp-review.js"
+import { StepFailedError } from "../../session/error.js"
 import * as EfpVerification from "../../session/efp-verification.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -221,10 +222,24 @@ export const Plugin = {
               if (delegation) {
                 const role = workerPin ? "Auto worker" : "Manual subagent"
                 const run = sessions.resume(child.id)
-                const wait = workerPin ? SubagentCompletion.awaitAutoWorker(child.id, context.sessionID, run) : run
+                const line =
+                  verify && existing === undefined
+                    ? EfpVerification.lineWaiter(accepted.id, task, input.prompt)
+                    : undefined
+                const wait = workerPin
+                  ? SubagentCompletion.awaitAutoWorker(child.id, context.sessionID, run, line)
+                  : run
                 yield* wait.pipe(
                   Effect.onInterrupt(() => sessions.interrupt(child.id)),
-                  Effect.mapError(() => new ToolFailure({ message: `${role} did not complete: ${child.id}` })),
+                  Effect.mapError((error) => {
+                    if (
+                      error instanceof StepFailedError &&
+                      (error.error.type === "provider.content-filter" ||
+                        error.error.type === "efp.verification-incomplete")
+                    )
+                      task?.onUnverifiedWorker?.()
+                    return new ToolFailure({ message: `${role} did not complete: ${child.id}`, error })
+                  }),
                 )
                 const messages = yield* sessions
                   .messages({
@@ -244,7 +259,7 @@ export const Plugin = {
                   sessionID: child.id,
                   status: "completed" as const,
                   ...(verify
-                    ? EfpVerification.verifyWorker(messages, answer, task, child.id, input.prompt)
+                    ? EfpVerification.verifyWorker(messages, answer, task, child.id, input.prompt, line?.accepted())
                     : { output: answer }),
                 }
               }

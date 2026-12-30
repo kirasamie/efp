@@ -57,6 +57,7 @@ export type Turn = {
   readonly stalled: boolean
   readonly duplicate: boolean
   readonly stoppedReview: boolean
+  readonly answeredReview: boolean
   readonly reports: ReadonlySet<string>
   readonly receipt?: WorkerEdit.Receipt
 }
@@ -142,10 +143,34 @@ export function taskFor(messages: readonly SessionMessage.Info[]) {
       ),
     ),
     stoppedReview: !!review && WorkerEdit.recent(messages, messages.length - 1)?.needsReview === true,
+    answeredReview:
+      !worker &&
+      !!lineRequest(text) &&
+      last?.type === "assistant" &&
+      last.content.some(
+        (part) =>
+          part.type === "tool" &&
+          !part.executed &&
+          part.name === "edit" &&
+          part.state.status === "completed" &&
+          part.state.input.decision === "correct",
+      ) &&
+      WorkerEdit.recent(messages, messages.length - 1)?.needsReview === true,
     stalled: repeatedFailedEdit(messages),
     duplicate: !worker && WorkerEdit.skipped(messages),
     receipt: worker ? undefined : WorkerEdit.recent(messages),
   } satisfies Turn
+}
+
+/** Only a bound receipt for this one-line request can make the next response read-only. */
+export function lineDelivered(task: Task) {
+  const receipt = task.receipt
+  return (
+    !!receipt &&
+    !receipt.needsReview &&
+    !!lineRequest(task.examples) &&
+    receipt.report.includes(marker + "Worker writes completed 1/1. Requested line saved. ")
+  )
 }
 
 /** A signature is usable only if the recipient already saw its exact name and parameter order. */
@@ -262,6 +287,106 @@ export function verifyWrite(
   }
 }
 
+/** Opt in only for a delegated final line with a concrete example and a single source file. */
+function lineRequest(request: string) {
+  if (
+    !/(?:верн(?:и|уть)|пришл[иё]|показать|покажи|return|report|send)\s+(?:the\s+)?(?:итоговую|сохранённую|final|saved)\s+(?:строку|line)/iu.test(
+      request,
+    )
+  )
+    return false
+  if (!/(?:\bone\b|одн(?:ому|ого|ой))[^.!?\n]{0,40}(?:worker|agent|агент|исполнител|general)/iu.test(request))
+    return false
+  if (/(?:\b(?:no|not|never)\b|(?:^|\s)не)\s+[^.!?\n]{0,45}(?:верн|пришл|покаж|return|report|send)/iu.test(request))
+    return false
+  if (/(?:строку|line)\s*[,;&]?\s+(?:и|затем|and|then)\s+/iu.test(request)) return false
+  const files = request.match(/[\w./-]+\.[cm]?[jt]sx?\b/gi)
+  return !!files && new Set(files).size === 1 && /\w+\(\s*[-+]?\d/.test(request)
+}
+
+/** A synchronous worker can hand back one recorded hunk, never arbitrary file text or an assumed success. */
+function savedLine(messages: readonly SessionMessage.Info[], task: Task, brief: string) {
+  if (!lineRequest(task.examples) || messages.length !== 2) return
+  const [before, after] = messages
+  if (before.type !== "assistant" || after.type !== "assistant" || before.error || after.error) return
+  const [read, ...others] = before.content.filter((part) => part.type === "tool")
+  const [edit, ...extra] = after.content.filter((part) => part.type === "tool")
+  if (
+    others.length ||
+    extra.length ||
+    read?.name !== "read" ||
+    read.executed ||
+    read.state.status !== "completed" ||
+    read.state.metadata?.truncated !== false ||
+    edit?.name !== "edit" ||
+    edit.executed ||
+    edit.state.status !== "completed"
+  )
+    return
+  const { path, newString } = edit.state.input
+  if (
+    typeof path !== "string" ||
+    path !== read.state.input.path ||
+    typeof newString !== "string" ||
+    !WorkerEdit.namesFile(brief, path) ||
+    !WorkerEdit.namesFile(task.examples, path) ||
+    !WorkerEdit.receipt("", brief, newString, edit, true)?.anchor
+  )
+    return
+  // A second filename is allowed only as an explicitly read-only source in the parent request.
+  for (const text of [task.examples, brief]) {
+    const targets = text.match(/[\w/-]+\.[a-z][\w-]{0,15}\b(?!\s*\()/gi) ?? []
+    for (const file of new Set(targets)) {
+      if (file === path) continue
+      const prefixes = task.examples
+        .split(file)
+        .slice(0, -1)
+        .map((part) => part.slice(-80))
+      if (!prefixes.some((part) => /(?:прочита(?:й|ть)|читай|\bread)\s+(?:the\s+)?$/iu.test(part))) return
+      if (
+        text
+          .split(file)
+          .slice(0, -1)
+          .some((part) =>
+            /(?:создай|обнови|измени|сохрани|запиши|update|edit|write|create)\s+(?:the\s+)?$/iu.test(part),
+          )
+      )
+        return
+    }
+  }
+  const line = newString.trim()
+  if (!/^return[ \t]+[\w$+*/(). \t-]+;?$/.test(line) || line.length > 512) return
+  // Only return identifiers and literals the parent supplied. Never recover a withheld rate or signature.
+  const known = new Set((brief + "\n" + task.examples).match(/[a-zA-Z_$][\w$]*|\d+(?:\.\d+)?/g))
+  if (
+    !line
+      .slice(6)
+      .match(/[\w$.]+/g)
+      ?.every((token) => known.has(token))
+  )
+    return
+  if (!inspect(edit.state.metadata?.files, line, task)?.checkedExamples) return
+  return line
+}
+
+/** A steer, a new worker or any intervening operation invalidates the narrow completion rule. */
+export function lineWaiter(request: string, task: Task, brief: string) {
+  if (!lineRequest(task.examples)) return
+  let accepted: string | undefined
+  return {
+    request,
+    accepted: () => accepted,
+    ready(messages: readonly SessionMessage.Info[]) {
+      const start = messages.findLastIndex((message) => message.type === "user")
+      accepted = undefined
+      if (start < 0 || messages[start].id !== request || !savedLine(messages.slice(start + 1), task, brief))
+        return false
+      accepted = messages[start + 2].id
+      return true
+    },
+  }
+}
+
 // A pair of rejected identical edits is not a second write. Only finish the worker locally
 // when each retry followed a full read of the saved line and its exact surrounding hunk.
 function savedRetry(messages: readonly SessionMessage.Info[], brief: string) {
@@ -314,6 +439,7 @@ export function verifyWorker(
   task: Task,
   child: string,
   brief: string,
+  acceptedLine?: string,
 ) {
   const calls = messages.flatMap((message) =>
     message.type === "assistant"
@@ -341,8 +467,11 @@ export function verifyWorker(
       ?.every((token) => known.has(token)) &&
     inspect(latest.state.metadata?.files, retry.line, task)?.checkedExamples === true
   if (retry && !relay) task.onUnverifiedWorker?.()
-  const report = relay && retry ? retry.line : answer
+  const immediate = acceptedLine && messages.at(-1)?.id === acceptedLine ? savedLine(messages, task, brief) : undefined
+  if (acceptedLine && !immediate) task.onUnverifiedWorker?.()
+  const report = immediate ?? (relay && retry ? retry.line : answer)
   const summary = ["Worker writes completed " + completed.length + "/" + writes.length + "."]
+  if (immediate) summary.push("Requested line saved. Check it against the original request.")
   if (retry) summary.push("Worker stopped after repeated no-op edits. Verify the saved change before answering.")
   if (latest !== writes.at(-1)) summary.push("Identical replacements rejected.")
   let needsReview = false

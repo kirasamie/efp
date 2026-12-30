@@ -13,15 +13,31 @@ export type RunningBackgroundItem = SessionBackground.OutstandingItem
 
 // A managed Auto worker has a unique child session. Its caller reads the result
 // synchronously. A later independent resume must still get a background report.
-const waiting = new Map<SessionSchema.ID, SessionSchema.ID>()
+type PendingLine = {
+  readonly request: string
+  readonly ready: (messages: readonly SessionMessage.Info[]) => boolean
+}
+const waiting = new Map<SessionSchema.ID, { parent: SessionSchema.ID; line?: PendingLine }>()
+
+/** Only the currently waiting parent may accept a result from this exact child turn. */
+export function acceptsLine(
+  child: SessionSchema.ID,
+  parent: SessionSchema.ID,
+  request: string,
+  messages: readonly SessionMessage.Info[],
+) {
+  const waiter = waiting.get(child)
+  return waiter?.parent === parent && waiter.line?.request === request && waiter.line.ready(messages)
+}
 
 export function awaitAutoWorker<A, E, R>(
   child: SessionSchema.ID,
   parent: SessionSchema.ID,
   run: Effect.Effect<A, E, R>,
+  line?: PendingLine,
 ) {
   return Effect.acquireUseRelease(
-    Effect.sync(() => waiting.set(child, parent)),
+    Effect.sync(() => waiting.set(child, { parent, line })),
     () => run,
     () =>
       Effect.sync(() => {
@@ -30,7 +46,8 @@ export function awaitAutoWorker<A, E, R>(
   )
 }
 
-export const hasAutoWaiter = (child: SessionSchema.ID, parent: SessionSchema.ID) => waiting.get(child) === parent
+export const hasAutoWaiter = (child: SessionSchema.ID, parent: SessionSchema.ID) =>
+  waiting.get(child)?.parent === parent
 
 /** A Session handle narrow enough for both Session.Service and SessionExecution to deliver a report. */
 export interface SyntheticSession<E = never> {

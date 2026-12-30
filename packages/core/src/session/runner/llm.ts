@@ -21,6 +21,7 @@ import { SessionContext } from "../context.js"
 import { readEfpModelPin, sameEfpModelPin } from "../efp-model-pin.js"
 import { readEfpWorktree } from "../efp-worktree.js"
 import { taskFor, workerCanStop } from "../efp-verification.js"
+import { acceptsLine } from "../subagent-completion.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
@@ -285,7 +286,11 @@ const layer = Layer.effect(
         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
         initial = undefined
         const efpTask = loaded.efpAuto ? taskFor(loaded.messages) : undefined
-        if (efpTask?.worker && efpTask.stalled && workerCanStop(loaded.messages, efpTask)) return false
+        if (efpTask?.worker) {
+          const parent = loaded.session.parentID
+          if (parent && acceptsLine(sessionID, parent, efpTask.requestID, loaded.messages)) return false
+          if (efpTask.stalled && workerCanStop(loaded.messages, efpTask)) return false
+        }
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
@@ -325,6 +330,7 @@ const layer = Layer.effect(
             // so they keep only what they use.
             Effect.map((prepared) => ({
               request: prepared.request,
+              efpFinal: prepared.efpFinal,
               efpDecision: prepared.efpDecision,
               efpUnverifiedWorker: prepared.efpUnverifiedWorker,
               options: prepared.options,

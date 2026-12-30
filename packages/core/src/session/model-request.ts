@@ -78,6 +78,8 @@ export interface Prepared<Event = SessionRequest> {
   readonly request: LLMRequest
   /** One local conditional edit, delayed until the complete model response is known. */
   readonly efpDecision?: Decision.Binding
+  /** A verified single-line handoff still needs a nonempty answer from the lead. */
+  readonly efpFinal?: boolean
   readonly efpUnverifiedWorker?: () => boolean
   readonly options: StreamOptions
   /** True once a managed request may have incurred a charge, even if its buffered response never arrives. */
@@ -416,6 +418,8 @@ export const layer = Layer.effect(
         decision && turn
           ? Decision.independentView(messages, decision.request, turn.requestID, turn.reports)
           : undefined
+      const lineFinal =
+        !!turn?.answeredReview || (!!task && input.toolChoice === undefined && EfpVerification.lineDelivered(task))
       const base = ai.request({
         model: model.model,
         http: {
@@ -453,7 +457,7 @@ export const layer = Layer.effect(
                 : {}),
             })),
         toolChoice:
-          turn?.stalled || turn?.duplicate || turn?.stoppedReview
+          turn?.stalled || turn?.duplicate || turn?.stoppedReview || lineFinal
             ? "none"
             : decision
               ? { type: "required", disableParallelToolUse: true }
@@ -542,6 +546,7 @@ export const layer = Layer.effect(
       return {
         event: shaped,
         request,
+        efpFinal: lineFinal,
         efpDecision: decision
           ? {
               target: view?.complete ? reviewTarget(decision.receipt, decision.request) : undefined,

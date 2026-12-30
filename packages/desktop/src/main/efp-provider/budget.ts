@@ -38,7 +38,8 @@ function textOnly(message: Schema.Json) {
   })
 }
 
-const finished = new Set(["stop", "end", "length", "tool_calls", "function_call", "model_context_window_exceeded"])
+// A filtered completion can be billed even though it failed. Require the same complete, consistent usage below.
+const finished = new Set(["stop", "end", "length", "tool_calls", "function_call", "model_context_window_exceeded", "content_filter"])
 
 /** A breakdown is a subset of its billed total. Alternate names for the same counter must agree. */
 function consistent(report: Record<string, Schema.Json>, input: number, output: number) {

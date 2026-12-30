@@ -172,6 +172,7 @@ export const make = Effect.gen(function* () {
     // partial or parallel write, or publish free text as a verified conclusion.
     const review = input.prepared.efpDecision
     let decision: ToolCall | undefined
+    let finalText = false
     let invalid = false
     let decisionID: string | undefined
     // Provider and tool fibers retain per-source order without a shared writer queue.
@@ -183,6 +184,12 @@ export const make = Effect.gen(function* () {
       Stream.runForEach((event) =>
         Effect.gen(function* () {
           if (publisher.record().providerFailed) return
+          if (
+            input.prepared.efpFinal &&
+            (event.type === "text-delta" || event.type === "text-end") &&
+            event.text?.trim()
+          )
+            finalText = true
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           if (review) {
@@ -376,8 +383,20 @@ export const make = Effect.gen(function* () {
           yield* publisher.failAssistant({
             type: "efp.verification-incomplete",
             message: unverifiedWorker
-              ? "The worker saved an edit but stopped after repeated no-op attempts. Auto could not verify the result."
+              ? "Auto could not confirm the worker result. Inspect the saved change, tool errors and usage before continuing."
               : "Auto could not verify the correction. The discrepancy remains unresolved. Check the latest file and tool result.",
+          })
+        }
+
+        if (
+          input.prepared.efpFinal &&
+          !interrupted &&
+          !publisher.record().failure &&
+          (!finalText || recorded.finish?.finish !== "stop")
+        ) {
+          yield* publisher.failAssistant({
+            type: "efp.verification-incomplete",
+            message: "The lead did not provide a complete final answer. Check the saved change and usage.",
           })
         }
 
